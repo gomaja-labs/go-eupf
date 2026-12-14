@@ -1,4 +1,4 @@
-FROM golang:1.27.4-bookworm
+FROM golang:1.27.5-bookworm
 
 RUN groupadd -g 10001 build \
     && useradd -m -u 10001 -g build build \
