@@ -18,7 +18,7 @@ func usageReferences(session *Session) map[uint32]bool {
 	return refs
 }
 
-// TS 29.244 V20.1.0 clause 5.2.2.3.1: dissociation from the last
+// TS 29.244 V20.2.0 clause 5.2.2.3.1: dissociation from the last
 // PDR stops measurement and retains a reset URR. Read/reset happens after the
 // PDR operations, after the reclamation grace period, under the same map journal.
 func (conn *PfcpConnection) planStoppedUsage(pool *OperationPool, session *Session, previous map[uint32]bool, reports *[]*ie.IE) {
@@ -37,7 +37,7 @@ func (conn *PfcpConnection) planStoppedUsage(pool *OperationPool, session *Sessi
 			up := counters.UplinkVolume - old.UrrInfo.UplinkVolume + old.UnreportedUplink
 			down := counters.DownlinkVolume - old.UrrInfo.DownlinkVolume + old.UnreportedDownlink
 			if up != 0 || down != 0 || replacement != 0 {
-				// TS 29.244 V20.1.0 table 7.5.5.2-1.
+				// TS 29.244 V20.2.0 table 7.5.5.2-1.
 				*reports = append(*reports, ie.NewUsageReportWithinSessionModificationResponse(ie.NewURRID(id), conn.profile.URSEQN(old.ReportSeqNumber), ie.NewUsageReportTrigger(0, 1<<3, 0), ie.NewStartTime(old.measurementStart()), ie.NewEndTime(time.Now()), ie.NewVolumeMeasurement(7, up+down, up, down, 0, 0, 0)))
 			}
 		}

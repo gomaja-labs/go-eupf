@@ -22,7 +22,7 @@ const AssociationCleanupTimeout = 3 * time.Second
 // rounded up to the IE's two-second units, with a two-to-eight-second bound.
 // AssociationReleaseWaitTimeout adds the delivery window; process shutdown
 // reserves a further four seconds for listener and map teardown.
-// TS 29.244 V20.1.0 clauses 6.2.7.3.1 and 8.2.78.
+// TS 29.244 V20.2.0 clauses 6.2.7.3.1 and 8.2.78.
 func (conn *PfcpConnection) AssociationReleaseTimeout() time.Duration {
 	if conn == nil {
 		return 0
@@ -39,7 +39,7 @@ func (conn *PfcpConnection) releasePeriod() time.Duration {
 }
 
 // AssociationReleaseWaitTimeout bounds delivery attempts plus the CP's full
-// advertised period. TS 29.244 V20.1.0 clauses 6.2.7.3.2 and 6.4.
+// advertised period. TS 29.244 V20.2.0 clauses 6.2.7.3.2 and 6.4.
 func (conn *PfcpConnection) AssociationReleaseWaitTimeout() time.Duration {
 	if conn == nil {
 		return 0
@@ -140,7 +140,7 @@ func (conn *PfcpConnection) prepareAssociationReleaseLocked(assoc *NodeAssociati
 	assoc.releaseRetryAt = now.Add(100 * time.Millisecond)
 	// The association stays established after Update completion. Only CP Release
 	// or expiry of this advertised period starts cleanup (6.2.7.3.1 / 6.2.8).
-	request := message.NewAssociationUpdateRequest(0, conn.profile.NodeID(conn.nodeId), ie.NewPFCPAssociationReleaseRequest(1, 0), ie.NewGracefulReleasePeriod(period))
+	request := message.NewAssociationUpdateRequest(0, conn.profile.NodeID(conn.nodeId), ie.NewPFCPAssociationReleaseRequest(true, false), ie.NewGracefulReleasePeriod(period))
 	peer, err := net.ResolveUDPAddr("udp", assoc.endpoint)
 	if err != nil {
 		return nil, err
@@ -204,7 +204,7 @@ func (conn *PfcpConnection) serviceReleasesLocked(now time.Time) []admittedReque
 	return outgoing
 }
 
-// TS 29.244 V20.1.0 clause 6.2.8.3: accept CP Release and delete its
+// TS 29.244 V20.2.0 clause 6.2.8.3: accept CP Release and delete its
 // sessions. The bounded retry/fatal policy retains IDs on data-plane failure.
 func (conn *PfcpConnection) beginAssociationCleanupLocked(assoc *NodeAssociation, now time.Time) {
 	if assoc.cleaning {
@@ -243,7 +243,7 @@ func (conn *PfcpConnection) finishAssociationCleanupLocked(assoc *NodeAssociatio
 	}
 }
 
-// TS 29.244 V20.1.0 clause 6.2.6.2.2; TS 23.527 V20.0.0 clause
+// TS 29.244 V20.2.0 clause 6.2.6.2.2; TS 23.527 V20.0.0 clause
 // 4.4.2.1: contexts become invalid before their asynchronous rule reclamation.
 func (conn *PfcpConnection) retireAssociationLocked(assoc *NodeAssociation) {
 	if len(assoc.Sessions) == 0 {
@@ -402,7 +402,7 @@ func (conn *PfcpConnection) cleanupPending() bool {
 }
 
 // BeginShutdown latches Setup refusal across the shared process resource domain.
-// TS 29.244 V20.1.0 clauses 6.2.6 and 6.2.7.3.1.
+// TS 29.244 V20.2.0 clauses 6.2.6 and 6.2.7.3.1.
 func (conn *PfcpConnection) BeginShutdown() {
 	if conn == nil {
 		return
@@ -443,7 +443,7 @@ func (conn *PfcpConnection) recordReleaseTransmission(wire []byte) {
 	if len(wire) < 8 || wire[1] != message.MsgTypeAssociationUpdateRequest {
 		return
 	}
-	// Node header sequence field: TS 29.244 V20.1.0 clause 7.2.2.2.
+	// Node header sequence field: TS 29.244 V20.2.0 clause 7.2.2.2.
 	sequence := uint32(wire[4])<<16 | uint32(wire[5])<<8 | uint32(wire[6])
 	conn.transport.mu.Lock()
 	defer conn.transport.mu.Unlock()

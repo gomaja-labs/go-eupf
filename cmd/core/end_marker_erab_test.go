@@ -11,7 +11,7 @@ import (
 	"github.com/gomaja-labs/go-pfcp/message"
 )
 
-// TS 29.244 V20.1.0 clause 5.17.3 (EPS to 5GS): one PDR and one QER per
+// TS 29.244 V20.2.0 clause 5.17.3 (EPS to 5GS): one PDR and one QER per
 // E-RAB, all associated with one per-PDU-session forwarding FAR.
 // TS 29.281 V19.2.0 clause 7.3.2.3: End Markers on that 5GS forwarding
 // tunnel carry the QFI of one QoS flow mapped to the same E-RAB.
@@ -31,9 +31,9 @@ func TestGeneratedMarkerCoversEveryERAB(t *testing.T) {
 		ie.NewCreateQER(ie.NewQERID(1), ie.NewGateStatus(0, 0), ie.NewQFI(5)),
 		ie.NewCreateQER(ie.NewQERID(2), ie.NewGateStatus(0, 0), ie.NewQFI(9)),
 		ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(1), ie.NewPDI(ie.NewSourceInterface(ie.SrcInterfaceAccess), ie.NewFTEID(5, 0, nil, nil, 0)),
-			ie.NewOuterHeaderRemoval(0, 0), ie.NewFARID(1), ie.NewQERID(1)),
+			ie.NewOuterHeaderRemoval(0), ie.NewFARID(1), ie.NewQERID(1)),
 		ie.NewCreatePDR(ie.NewPDRID(2), ie.NewPrecedence(2), ie.NewPDI(ie.NewSourceInterface(ie.SrcInterfaceAccess), ie.NewFTEID(5, 0, nil, nil, 0)),
-			ie.NewOuterHeaderRemoval(0, 0), ie.NewFARID(1), ie.NewQERID(2)))
+			ie.NewOuterHeaderRemoval(0), ie.NewFARID(1), ie.NewQERID(2)))
 	reply, _, err := HandlePfcpSessionEstablishmentRequest(conn, req, "127.0.0.1")
 	if err != nil {
 		t.Fatal(err)

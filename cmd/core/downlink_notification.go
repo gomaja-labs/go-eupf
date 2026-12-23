@@ -67,7 +67,7 @@ func (state *downlinkFARState) set(qfi uint8, present, value bool) {
 	}
 }
 
-// TS 29.244 V20.1.0 clause 5.2.3.1: EPC coalesces per FAR and 5GC
+// TS 29.244 V20.2.0 clause 5.2.3.1: EPC coalesces per FAR and 5GC
 // per QoS flow/FAR. A present QFI zero is distinct from an unavailable QFI.
 // The ordered buffer consumer supplies the first admitted packet of each flow.
 func (conn *PfcpConnection) noteDownlinkPacketLocked(session *Session, farID uint32, record ebpf.BufferRecord, arrived time.Time) {
@@ -158,7 +158,7 @@ func markSuppressionEnd(state *downlinkNotifications, now time.Time) {
 	}
 }
 
-// TS 29.244 V20.1.0 clause 5.2.4.2: extended buffering suppresses
+// TS 29.244 V20.2.0 clause 5.2.4.2: extended buffering suppresses
 // further notifications unless EDBNC is supported, which is not advertised.
 func (conn *PfcpConnection) applyDownlinkDurationLocked(session *Session, now time.Time) {
 	state := session.downlink
@@ -226,7 +226,7 @@ func (conn *PfcpConnection) endDownlinkDurationLocked(session *Session, now time
 
 // One endpoint service loop admits reports; network writes happen after stateMu
 // is released. Retransmission and every terminal result belong to the existing
-// originated-request machinery (TS 29.244 V20.1.0 clauses 6.4, 7.5.8).
+// originated-request machinery (TS 29.244 V20.2.0 clauses 6.4, 7.5.8).
 func (conn *PfcpConnection) serviceDownlinkNotifications(now time.Time) {
 	conn.stateMu.Lock()
 	var outgoing []admittedRequest
@@ -264,7 +264,7 @@ func (conn *PfcpConnection) serviceDownlinkNotifications(now time.Time) {
 				continue
 			}
 			children := []*ie.IE{ie.NewPDRID(notice.pdrID)}
-			// TS 29.244 V20.1.0 table 7.5.8.2-1; RFC 2474 section 3
+			// TS 29.244 V20.2.0 table 7.5.8.2-1; RFC 2474 section 3
 			// (updated by RFC 3168): carry the triggering packet's six-bit
 			// DSCP, independently of the ECN bits and optional QFI.
 			qfi := uint8(0)
@@ -272,7 +272,7 @@ func (conn *PfcpConnection) serviceDownlinkNotifications(now time.Time) {
 				qfi = notice.qfi
 			}
 			children = append(children, ie.NewDownlinkDataServiceInformation(true, notice.qfiPresent, notice.dscp, qfi))
-			report := message.NewSessionReportRequest(session.RemoteSEID, 0, ie.NewReportType(0, 0, 0, 1), ie.NewDownlinkDataReport(children...))
+			report := message.NewSessionReportRequest(session.RemoteSEID, 0, ie.NewReportType(ie.ReportTypeDLDR), ie.NewDownlinkDataReport(children...))
 			peer := &net.UDPAddr{IP: cloneIP(session.controlIP(conn)), Port: 8805}
 			socket := conn.socket()
 			wire, err := conn.prepareRequestContext(report, peer, session.Traced, socket, assoc.sessionEntities[id], assoc, id)

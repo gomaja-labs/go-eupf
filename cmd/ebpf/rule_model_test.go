@@ -12,7 +12,7 @@ import (
 )
 
 func TestDatapathAdditionalSdfPreservesExistingRule(t *testing.T) {
-	// TS 29.244 V20.1.0 clause 5.2.1: independently provisioned PDRs
+	// TS 29.244 V20.2.0 clause 5.2.1: independently provisioned PDRs
 	// sharing a session key must both remain selectable.
 	b := loadDatapath(t)
 	if err := b.DeletePdrUplink(10, 0, 1); err != nil {

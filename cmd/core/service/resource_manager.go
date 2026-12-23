@@ -199,7 +199,7 @@ func (pool *IPAM) record(owner uint64, ip net.IP) {
 }
 
 // ReserveIP keeps explicit addresses out of the allocation pool as well.
-// TS 29.244 V20.1.0 clauses 5.2.1 and 5.21.
+// TS 29.244 V20.2.0 clauses 5.2.1 and 5.21.
 func (pool *IPAM) ReserveIP(owner uint64, ip net.IP) error {
 	if pool.parent != nil {
 		if err := pool.parent.ReserveIP(owner, ip); err != nil {
@@ -377,7 +377,7 @@ func (pool *FTEIDM) ReleaseTEID(owner uint64) {
 }
 
 // ReleaseUnused frees a shared F-TEID only after its final PDR reference.
-// TS 29.244 V20.1.0 clause 5.5.3.
+// TS 29.244 V20.2.0 clause 5.5.3.
 func (pool *FTEIDM) ReleaseUnused(owner uint64, active map[uint32]uint32) {
 	pool.Lock()
 	defer pool.Unlock()
@@ -408,7 +408,7 @@ func (pool *FTEIDM) ReleaseUnused(owner uint64, active map[uint32]uint32) {
 
 // ReserveIPv6Prefix claims the UE prefix, even for uplink-only PDRs. Exact
 // address reservations alone cannot prevent another session taking its subnet.
-// TS 29.244 V20.1.0 clauses 5.21 and 8.2.62.
+// TS 29.244 V20.2.0 clauses 5.21 and 8.2.62.
 func (pool *IPAM) ReserveIPv6Prefix(owner uint64, ip net.IP, mask net.IPMask) error {
 	if pool.parent != nil {
 		if err := pool.parent.ReserveIPv6Prefix(owner, ip, mask); err != nil {
@@ -495,7 +495,7 @@ func (pool *IPAM) ReleaseUnusedPrefixes(owner uint64, active []net.IPNet) {
 
 // NextSessionID allocates a process-lifetime identity across every PFCP endpoint
 // sharing this forwarding plane. Zero signals exhaustion; live IDs never wrap.
-// TS 29.244 V20.1.0 clauses 5.2.1 and 5.6.2.
+// TS 29.244 V20.2.0 clauses 5.2.1 and 5.6.2.
 func (manager *ResourceManager) NextSessionID() uint64 {
 	for {
 		previous := manager.nextSEID.Load()

@@ -148,7 +148,7 @@ func validateRuleCapability(rule *ie.IE, views *ruleViews) error {
 				if err != nil {
 					return err
 				}
-				// TS 29.244 V20.1.0 clauses 8.2.31 and 7.5.4.3:
+				// TS 29.244 V20.2.0 clauses 8.2.31 and 7.5.4.3:
 				// only SNDEM applies inside Update Forwarding Parameters.
 				if flags&0x7d != 0 {
 					return unsupportedRuleIE(ie.PFCPSMReqFlags)
@@ -279,7 +279,7 @@ func validateSupportedAction(action *ie.IE) error {
 	if flags[0]&^uint8(15) != 0 {
 		return unsupportedRuleIE(ie.ApplyAction)
 	}
-	// TS 29.244 V20.1.0 clause 8.2.26: exactly one base action;
+	// TS 29.244 V20.2.0 clause 8.2.26: exactly one base action;
 	// NOCP can accompany only BUFF. Unsupported actions remain rejected above.
 	base := flags[0] & 7
 	if base == 0 || base&(base-1) != 0 || flags[0]&8 != 0 && base != 4 {
@@ -302,7 +302,7 @@ func validateForwardingCapability(fields interface{}, destination, policy *ie.IE
 		if err != nil {
 			return err
 		}
-		// TS 29.244 V20.1.0 clause 5.3.1: N4-u/Sx-u uses GTP-U
+		// TS 29.244 V20.2.0 clause 5.3.1: N4-u/Sx-u uses GTP-U
 		// forwarding with CP-function Source/Destination Interface values.
 		if value > ie.DstInterfaceCPFunction {
 			return unsupportedRuleIE(ie.DestinationInterface)
@@ -314,21 +314,15 @@ func validateGate(gate *ie.IE) error {
 	if gate == nil || isNullIE(gate) {
 		return nil
 	}
-	ul, err := gate.GateStatusUL()
-	if err != nil {
+	// TS 29.244 V20.2.0 Tables 8.2.7-1 and 8.2.7-2 map reserved received values
+	// 2 and 3 to CLOSED (1), handled by GateStatus(). Validate framing here.
+	if _, err := gate.GateStatus(); err != nil {
 		return err
-	}
-	dl, err := gate.GateStatusDL()
-	if err != nil {
-		return err
-	}
-	if ul > 1 || dl > 1 {
-		return invalidRequestIE(ie.GateStatus, fmt.Errorf("reserved gate status"))
 	}
 	return nil
 }
 
-// TS 29.244 V20.1.0 clauses 5.2.2.2.1 and 5.2.2.3.1: the supported
+// TS 29.244 V20.2.0 clauses 5.2.2.2.1 and 5.2.2.3.1: the supported
 // subset measures post-QoS octets, a positive total-volume threshold and final
 // reports. No duration/event/packet/quota/periodic/linked measurement is claimed.
 func validateURRSubset(method, triggers, volume *ie.IE, create bool) error {
@@ -377,11 +371,11 @@ func validateURRSubset(method, triggers, volume *ie.IE, create bool) error {
 
 // validateSessionCapability rejects requested procedures without a runtime
 // implementation. Descriptive subscriber/network metadata does not request one.
-// TS 29.244 V20.1.0 clause 7.5 and Table 8.2.1-1 (Service not supported).
+// TS 29.244 V20.2.0 clause 7.5 and Table 8.2.1-1 (Service not supported).
 func validateSessionCapability(request interface{}) error {
 	switch r := request.(type) {
 	case *message.SessionEstablishmentRequest:
-		// TS 29.244 V20.1.0 clauses 5.11.2 and 8.2.83: this is the
+		// TS 29.244 V20.2.0 clauses 5.11.2 and 8.2.83: this is the
 		// session timer. URR/per-PDR timers remain rejected above.
 		if err := rejectUnsupportedFields(r, "NodeID", "CPFSEID", "CreatePDR", "CreateFAR", "CreateQER", "CreateURR", "CreateBAR", "PDNType", "FQCSID", "UserID", "TraceInformation", "APNDNN", "SNSSAI", "HPLMNSNSSAI", "RATType", "RecoveryTimeStamp", "PFCPSEReqFlags", "UserPlaneInactivityTimer"); err != nil {
 			return err
@@ -404,7 +398,7 @@ func validateSessionCapability(request interface{}) error {
 			if err != nil {
 				return err
 			}
-			// TS 29.244 V20.1.0 clause 8.2.31: only session-level
+			// TS 29.244 V20.2.0 clause 8.2.31: only session-level
 			// DROBU is supported. SNDEM is valid inside forwarding parameters.
 			if flags&0x7e != 0 {
 				return unsupportedRuleIE(ie.PFCPSMReqFlags)
@@ -420,12 +414,9 @@ func validateOuterRemoval(field *ie.IE) error {
 	}
 	value, err := field.OuterHeaderRemovalDescription()
 	if err != nil {
-		return err
-	}
-	// TS 29.244 V20.1.0 table 8.2.64-1 NOTE 7: unknown
-	// descriptions are incorrect, rather than assigned unsupported formats.
-	if value >= 9 {
-		return &requestIEError{ie.CauseMandatoryIEIncorrect, ie.OuterHeaderRemoval, ie.ErrInvalidValue}
+		// TS 29.244 V20.2.0 Table 8.2.64-1 note 7 treats unknown
+		// descriptions as incorrect. The decoder rejects them here.
+		return invalidRequestIE(ie.OuterHeaderRemoval, err)
 	}
 	if value != 0 && value != 6 {
 		return unsupportedRuleIE(ie.OuterHeaderRemoval)
@@ -446,7 +437,7 @@ func validateSessionRuleShapes(conn *PfcpConnection, session *Session) error {
 		}
 	}
 
-	// TS 29.244 V20.1.0 clause 5.3.1: the uniquely allocated N4-u TEID
+	// TS 29.244 V20.2.0 clause 5.3.1: the uniquely allocated N4-u TEID
 	// identifies CP ingress. It cannot also identify a different source side.
 	sources := make(map[uint32]uint8)
 	for id, pdr := range session.PDRs {
@@ -500,7 +491,7 @@ func validateSessionRuleShapes(conn *PfcpConnection, session *Session) error {
 	return nil
 }
 
-// TS 29.244 V20.1.0 tables 7.5.2.4-1 and 7.5.4.4-1: zero flags keep
+// TS 29.244 V20.2.0 tables 7.5.2.4-1 and 7.5.4.4-1: zero flags keep
 // ordinary post-QoS octet measurement. Every active flag changes measurement.
 func validateMeasurementInformation(field *ie.IE) error {
 	if field == nil || isNullIE(field) {
@@ -518,7 +509,7 @@ func validateMeasurementInformation(field *ie.IE) error {
 
 // validateRuleNetworkInstances applies the single-domain alias admission policy
 // consistently to PDI and FAR provisioning, including modifications.
-// TS 29.244 V20.1.0 tables 7.5.2.2-2, 7.5.2.3-2 and 7.5.4.3-2.
+// TS 29.244 V20.2.0 tables 7.5.2.2-2, 7.5.2.3-2 and 7.5.4.3-2.
 func validateRuleNetworkInstances(conn *PfcpConnection, views *ruleViews, groups ...[]*ie.IE) error {
 	for _, rules := range groups {
 		for _, rule := range rules {

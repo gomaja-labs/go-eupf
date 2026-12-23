@@ -140,7 +140,7 @@ static __always_inline int match_assigned(const struct pdr_entry *entry, const s
     return entry->assigned_ip6_present && !((address ^ value) & mask);
 }
 
-// TS 29.244 V20.1.0 clause 5.2.1. This memory-only subprogram is
+// TS 29.244 V20.2.0 clause 5.2.1. This memory-only subprogram is
 // verified independently: packet parsing is complete before PDR selection.
 int match_pdr_entry(const struct pdr_entry *entry, const struct pdi_packet *packet) {
     if (!entry || !packet) return 0;
@@ -273,14 +273,14 @@ static __always_inline const struct pdr* check_sdf_filters_gtp(struct packet_con
     return found;
 }
 
-// TS 29.244 V20.1.0 clause 5.4.4: apply every QER in CP binding
+// TS 29.244 V20.2.0 clause 5.4.4: apply every QER in CP binding
 // order. The first QER carrying QFI supplies QFI/RQI and DSCP marking.
 // Verify one QER independently; carrying each policer branch through the whole
 // binding loop otherwise exceeds the verifier's state bound on Linux 5.15.
 int apply_qer(struct qer_info *qer, __u64 packet_size, __u32 uplink) {
     if (!qer) return -1;
     if (uplink ? qer->ul_gate_status != GATE_STATUS_OPEN : qer->dl_gate_status != GATE_STATUS_OPEN) return -1;
-    // TS 29.244 V20.1.0 clause 5.4.4: old and replacement QERs meter
+    // TS 29.244 V20.2.0 clause 5.4.4: old and replacement QERs meter
     // the same flow. Keep their atomic policer state in the initial slot;
     // that anchor is reserved until the logical QER is finally removed.
     struct qer_info *state=qer;
@@ -462,7 +462,7 @@ static __noinline enum xdp_action handle_n6_packet_ipv6(struct packet_context *c
     const struct pdr *pdr=0;
     if (ctx->locally_generated) {
         // RFC 4861 sections 4.2 and 6.2.6 choose the IPv6 destination;
-        // TS 29.244 V20.1.0 clause 5.2.1 keeps the return tunnel tied to
+        // TS 29.244 V20.2.0 clause 5.2.1 keeps the return tunnel tied to
         // the originating PFCP session, including link-local/multicast RAs.
         pdr=ctx->return_pdr;ctx->nr_flag=ctx->return_nr_flag;
     } else {
@@ -503,7 +503,7 @@ static __noinline enum xdp_action handle_gtp_packet(struct packet_context *ctx) 
     }
 
     ctx->source_interface = ctx->ip4->daddr == global_config.n9_ipv4_address && global_config.n9_ipv4_address != global_config.n3_ipv4_address ? 1 : 0;
-    // TS 29.244 V20.1.0 clause 5.3.1: the UP-allocated N4-u TEID
+    // TS 29.244 V20.2.0 clause 5.3.1: the UP-allocated N4-u TEID
     // identifies the CP-side ingress context, even on the same local address.
     for (int i=0; i<PDR_LIST_SIZE; i++) {
         if (i>=session->count) break;
@@ -546,7 +546,7 @@ static __noinline enum xdp_action handle_gtp_packet(struct packet_context *ctx) 
      */
     const __u64 packet_size=ctx->tpdu_length;
     int from_cp=ctx->source_interface==3;
-    // TS 29.244 V20.1.0 clause 5.4.4: CP-to-Access is DL,
+    // TS 29.244 V20.2.0 clause 5.4.4: CP-to-Access is DL,
     // CP-to-Core/SGi/N6 is UL. The TEID identifies CP ingress, not direction.
     int uplink=ctx->source_interface==0 ||
         (from_cp && far->destination_interface_present &&
@@ -571,7 +571,7 @@ static __noinline enum xdp_action handle_gtp_packet(struct packet_context *ctx) 
             if (remove_gtp_header(ctx)) return XDP_ABORTED;
             return send_to_gtp_tunnel(ctx,global_config.n3_ipv4_address,far->remoteip,tos,marking&0x7f,far->teid,ctx->nr_flag && (marking&0x80));
         }
-        // TS 29.244 V20.1.0 clause 5.17.3 applies the same container
+        // TS 29.244 V20.2.0 clause 5.17.3 applies the same container
         // mapping to G-PDUs and End Markers on forwarding tunnels.
         if (pdr->gtp_extension_header_deletion & 1) {
             if (delete_gtp_container(ctx)) return XDP_DROP;
@@ -664,7 +664,7 @@ static __noinline enum xdp_action handle_router_solicitation(struct packet_conte
     return UPF_DOWNLINK_IP6;
 }
 
-// TS 29.244 V20.1.0 clauses 5.17.3 and 5.2.3.1 NOTE 4: End
+// TS 29.244 V20.2.0 clauses 5.17.3 and 5.2.3.1 NOTE 4: End
 // Markers select the E-RAB by ingress interface and QFI, without a T-PDU,
 // QoS policing, usage accounting or downlink-data notification.
 static __noinline enum xdp_action handle_end_marker(struct packet_context *ctx) {
@@ -898,7 +898,7 @@ int upf_router_solicitation_func(struct xdp_md *ctx) {
 #if defined(BUFFER_ADMISSION) || defined(BUFFER_CONTINUATION)
 // Buffering is reached only from the base FORW rejection. Neither binding
 // lookup nor notification/accounting state is touched by a plain FORW packet.
-// TS 29.244 V20.1.0 clauses 5.2.3.1 and 5.2.4.2.
+// TS 29.244 V20.2.0 clauses 5.2.3.1 and 5.2.4.2.
 static __always_inline enum xdp_action buffer_n6_packet(struct packet_context *ctx, const struct pdr *pdr, const struct far_info *far) {
     if (!(far->action & FAR_BUFF)) return XDP_DROP;
     __u64 size;
@@ -959,7 +959,7 @@ static __always_inline enum xdp_action finish_gtp_forwarding(struct packet_conte
             if (!output) increment_counter(ctx->n3_n6_counter,tx_n3);
             return route_ipv4(ctx, output);
         }
-        // TS 29.244 V20.1.0 clause 5.17.3 applies the same container
+        // TS 29.244 V20.2.0 clause 5.17.3 applies the same container
         // mapping to G-PDUs and End Markers on forwarding tunnels.
         if (((removal>>16)&0xff) & 1) {
             if (delete_gtp_container(ctx)) return XDP_DROP;

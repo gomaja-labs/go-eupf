@@ -41,7 +41,7 @@ func TestRESTHeartbeatTimeoutChangesRetransmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = peer.Close() }()
-	// TS 29.244 V20.1.0 clause 6.4: the retry uses the edited T1 interval
+	// TS 29.244 V20.2.0 clause 6.4: the retry uses the edited T1 interval
 	// and retains the original request bytes and sequence number.
 	if err = conn.SendMessageWithTrace(message.NewHeartbeatRequest(0, ie.NewRecoveryTimeStamp(time.Unix(1700000000, 0))), peer.LocalAddr().(*net.UDPAddr), false); err != nil {
 		t.Fatal(err)

@@ -5,7 +5,7 @@
 // Private BPF_PROG_TEST_RUN renderer. The prefix has the buffer record's scalar
 // header; pdr_id carries the pinned current FAR slot on input, length carries
 // the resolved interface on output, and reserved carries the forwarding action.
-// TS 29.244 V20.1.0 clause 5.2.4.2: buffered packets have already undergone
+// TS 29.244 V20.2.0 clause 5.2.4.2: buffered packets have already undergone
 // classification, QER policing and URR accounting. Native inner TTL/Hop Limit
 // was also processed before admission; only the resulting outer route remains.
 #ifdef BUFFER_CONTINUATION

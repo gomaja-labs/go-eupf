@@ -19,7 +19,7 @@ func admittedIdentityReport(t *testing.T) (*PfcpConnection, *NodeAssociation, *n
 	assoc.Sessions[11] = session
 	conn.NodeAssociations[assoc.ID] = assoc
 	conn.requestTimeout = time.Millisecond
-	request := message.NewSessionReportRequest(77, 0, ie.NewReportType(0, 0, 0, 1))
+	request := message.NewSessionReportRequest(77, 0, ie.NewReportType(ie.ReportTypeDLDR))
 	if err := conn.sendAssociationRequest(request, assoc.ID, false, 11); err != nil {
 		t.Fatal(err)
 	}

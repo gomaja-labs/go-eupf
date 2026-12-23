@@ -372,7 +372,7 @@ func (bpfObjects *BpfObjects) NewUrr(urrInfo UrrInfo) (uint32, error) {
 func (bpfObjects *BpfObjects) UpdateUrr(internalId uint32, urrInfo UrrInfo) error {
 	log.Debug().Msgf("EBPF: Update URR: internalId=%d, urrInfo=%+v", internalId, urrInfo)
 
-	// TS 29.244 V20.1.0 clause 5.2.2.2.1: a URR configuration update
+	// TS 29.244 V20.2.0 clause 5.2.2.2.1: a URR configuration update
 	// must preserve traffic counted since the last report. Thresholds live
 	// in the control plane; only creation/deletion may initialize counters.
 	if internalId == 0 {

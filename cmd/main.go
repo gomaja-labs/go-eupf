@@ -66,7 +66,7 @@ func waitForAllAssocReleases(ctx context.Context, conns ...*core.PfcpConnection)
 }
 
 // safeReleaseConn starts the CP Release procedure and keeps associations and
-// rules until CP Release or the bounded graceful period (TS 29.244 V20.1.0
+// rules until CP Release or the bounded graceful period (TS 29.244 V20.2.0
 // clause 6.2.7.3.1). Optional Sxa/Sxb connections may be nil.
 func safeReleaseConn(conn *core.PfcpConnection) {
 	if conn != nil {

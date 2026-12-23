@@ -10,7 +10,7 @@ import (
 	"github.com/gopacket/gopacket/layers"
 )
 
-// TS 29.244 V20.1.0 clause 5.2.3.1: NOCP observes receipt, including
+// TS 29.244 V20.2.0 clause 5.2.3.1: NOCP observes receipt, including
 // packets which cannot be retained. A different QoS flow remains eligible.
 func TestBufferNoticeSurvivesEveryStorageBound(t *testing.T) {
 	for _, bound := range []string{"session", "bar", "pool", "ring"} {
@@ -119,7 +119,7 @@ func TestBufferOversizeDropStillNotifies(t *testing.T) {
 	}
 }
 
-// TS 29.244 V20.1.0 clauses 8.2.30 and 8.2.100: lowering a suggested
+// TS 29.244 V20.2.0 clauses 8.2.30 and 8.2.100: lowering a suggested
 // count constrains later admissions; already retained packets stay intact.
 func TestBufferLowerBARCountPreservesRetainedPackets(t *testing.T) {
 	b := loadDatapath(t)

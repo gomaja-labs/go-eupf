@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"net"
 	"testing"
 	"time"
@@ -20,6 +21,9 @@ func TestAddresslessCPFSEID(t *testing.T) {
 			request := sessionLimitRequest(node, 2, 1)
 			// A raw IE bypasses the encoder's address check.
 			invalid := ie.New(ie.FSEID, []byte{0, 0, 0, 0, 0, 0, 0, 0, 99})
+			if _, err := invalid.FSEID(); !errors.Is(err, ie.ErrInvalidValue) {
+				t.Fatalf("address-less F-SEID decode error = %v", err)
+			}
 			var response message.Message
 			var offending *ie.IE
 			switch procedure {

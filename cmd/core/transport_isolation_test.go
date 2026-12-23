@@ -280,7 +280,7 @@ func TestBundledRetransmissionReplaysStandalone(t *testing.T) {
 
 func TestBundlingUsesStandardFeatureOctets(t *testing.T) {
 	conn := newProtocolConnection(t)
-	// Feature octets include the four-octet IE header: TS 29.244 V20.1.0
+	// Feature octets include the four-octet IE header: TS 29.244 V20.2.0
 	// tables 8.2.25-1 (7/7) and 8.2.58-1 (5/5).
 	if len(conn.featuresOctets) < 3 || conn.featuresOctets[2]&0x40 == 0 {
 		t.Error("UP BUNDL is not in IE octet 7")

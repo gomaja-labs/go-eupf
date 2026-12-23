@@ -21,7 +21,7 @@ from conftest import far, pdr, get_json, uplink_far, uplink_pdr, TunnelTraffic
 
 
 def test_heartbeat_missing_recovery_does_not_crash(peer):
-    # TS 29.244 V20.1.0 clause 7.6.6 exempts Heartbeat from Cause responses.
+    # TS 29.244 V20.2.0 clause 7.6.6 exempts Heartbeat from Cause responses.
     packet = pfcp.PFCP(version=1, S=0, seq=100) / pfcp.PFCPHeartbeatRequest(IE_list=[])
     peer.sock.sendto(bytes(packet), ("127.0.0.1", 8805))
     time.sleep(0.1)
@@ -33,14 +33,14 @@ def test_heartbeat_missing_recovery_does_not_crash(peer):
 
 
 def test_missing_source_interface_is_rejected(peer):
-    # TS 29.244 V20.1.0 table 7.5.2.2-2 and clause 7.6.6.
+    # TS 29.244 V20.2.0 table 7.5.2.2-2 and clause 7.6.6.
     response = peer.establish([far(), pdr(source=False)])
     assert response[pfcp.IE_Cause].cause == 66
     assert response[pfcp.IE_OffendingIE].type == 20
 
 
 def test_sdf_length_does_not_crash(peer):
-    # TS 29.244 V20.1.0 clauses 7.6.8 and 8.2.5.
+    # TS 29.244 V20.2.0 clauses 7.6.8 and 8.2.5.
     malformed = pfcp.IE_NotImplemented(ietype=23, data=b"\x01\x00\xff\xfeA")
     response = peer.establish([far(), pdr(sdf=malformed)])
     assert peer.process.poll() is None
@@ -48,7 +48,7 @@ def test_sdf_length_does_not_crash(peer):
 
 
 def test_truncated_outer_header_is_rejected(peer):
-    # TS 29.244 V20.1.0 clauses 7.6.8 and 8.2.56.
+    # TS 29.244 V20.2.0 clauses 7.6.8 and 8.2.56.
     truncated = pfcp.IE_NotImplemented(ietype=84, data=b"\x01\x00\x00\x00\x00\x01")
     response = peer.establish([far(outer=truncated), pdr()])
     assert response[pfcp.IE_Cause].cause == 73
@@ -57,7 +57,7 @@ def test_truncated_outer_header_is_rejected(peer):
 
 
 def test_valid_create_far_modification_does_not_crash(peer):
-    # TS 29.244 V20.1.0 table 7.5.4.1-1; OHC format in clause 8.2.56.
+    # TS 29.244 V20.2.0 table 7.5.4.1-1; OHC format in clause 8.2.56.
     seid = peer.session()
     outer = pfcp.IE_OuterHeaderCreation(GTPUUDPIPV4=1, TEID=1234, ipv4="192.0.2.20")
     downlink = pdr(identifier=2)
@@ -71,7 +71,7 @@ def test_valid_create_far_modification_does_not_crash(peer):
 
 
 def test_unknown_far_removal_preserves_other_session(peer):
-    # TS 29.244 V20.1.0 table 7.5.4.7-1: FAR ID identifies the FAR to delete.
+    # TS 29.244 V20.2.0 table 7.5.4.7-1: FAR ID identifies the FAR to delete.
     peer.session()
     second_pdr = pdr(identifier=2)
     second_pdr[pfcp.IE_FAR_Id].id = 2
@@ -91,7 +91,7 @@ def test_unknown_far_removal_preserves_other_session(peer):
 
 
 def test_malformed_optional_sdf_is_ignored(peer):
-    # TS 29.244 V20.1.0 clause 7.6.8 and Table 7.5.2.2-2.
+    # TS 29.244 V20.2.0 clause 7.6.8 and Table 7.5.2.2-2.
     before = get_json("/api/v1/pfcp_sessions") or []
     for _ in range(3):
         response = peer.establish([
@@ -106,7 +106,7 @@ def test_malformed_optional_sdf_is_ignored(peer):
 
 
 def test_semantically_incorrect_sdf_is_ignored(peer):
-    # TS 29.212 V20.0.0 clause 5.4.2 and TS 29.244 V20.1.0 clause 7.6.8.
+    # TS 29.212 V20.0.0 clause 5.4.2 and TS 29.244 V20.2.0 clause 7.6.8.
     response = peer.establish([
         far(), pdr(sdf=pfcp.IE_SDF_Filter(
             FD=1, flow_description=b"permit out tcp from any to assigned established")),
@@ -116,7 +116,7 @@ def test_semantically_incorrect_sdf_is_ignored(peer):
 
 
 def test_unidentifiable_pdr_is_not_silently_accepted(peer):
-    # TS 29.244 V20.1.0 clause 5.2.1: a PDR must identify its session.
+    # TS 29.244 V20.2.0 clause 5.2.1: a PDR must identify its session.
     seid = peer.session()
     response = peer.request(pfcp.PFCPSessionModificationRequest(IE_list=[
         pdr(identifier=5, address=False,
@@ -173,19 +173,19 @@ def test_unknown_predefined_rule_is_rejected(peer):
 
 @pytest.mark.parametrize("case,cause,offending,rule_kind,rule_id", [
     ("conditional",67,31,3,9),
-    ("gate",69,25,2,9),
+    ("method",69,62,3,9),
     ("policy",70,41,1,1),
     ("allocation",71,21,0,1),
     ("capacity",75,None,0,1),
     ("unsupported",76,62,3,9),
 ])
 def test_rule_rejection_details_and_atomicity(peer,case,cause,offending,rule_kind,rule_id):
-    # TS 29.244 V20.1.0 Table 8.2.1-1, clauses 8.2.22 and 8.2.80.
+    # TS 29.244 V20.2.0 Table 8.2.1-1, clauses 8.2.22 and 8.2.80.
     rules=[far(),pdr()]
     if case=="conditional":
         rules.append(pfcp.IE_CreateURR(IE_list=[pfcp.IE_URR_Id(id=9),pfcp.IE_MeasurementMethod(VOLUM=1),pfcp.IE_ReportingTriggers(volume_threshold=1)]))
-    elif case=="gate":
-        rules.append(pfcp.IE_CreateQER(IE_list=[pfcp.IE_QER_Id(id=9),pfcp.IE_GateStatus(ul=2,dl=0)]))
+    elif case=="method":
+        rules.append(pfcp.IE_CreateURR(IE_list=[pfcp.IE_URR_Id(id=9),pfcp.IE_MeasurementMethod(),pfcp.IE_ReportingTriggers(volume_threshold=1)]))
     elif case=="policy":
         rules[0][pfcp.IE_ForwardingParameters].IE_list.append(pfcp.IE_ForwardingPolicy(policy_identifier=b"undefined"))
     elif case=="allocation":
@@ -205,8 +205,30 @@ def test_rule_rejection_details_and_atomicity(peer,case,cause,offending,rule_kin
     assert (get_json("/api/v1/pfcp_sessions") or [])==before
 
 
+def test_reserved_gate_status_maps_to_closed(peer):
+    # TS 29.244 V20.2.0 Tables 8.2.7-1 and 8.2.7-2: received reserved values 2 and 3
+    # are interpreted as CLOSED (1). Verify both PFCP acceptance and XDP enforcement.
+    response=peer.establish([
+        uplink_far(),
+        pfcp.IE_CreateQER(IE_list=[pfcp.IE_QER_Id(id=1),pfcp.IE_GateStatus(ul=2,dl=0)]),
+        uplink_pdr(qers=(1,)),
+    ])
+    assert response[pfcp.IE_Cause].cause==1
+    seid=response[pfcp.IE_FSEID].seid
+    traffic=TunnelTraffic(response[pfcp.IE_FTEID].TEID)
+    try:
+        traffic.send("reserved-ul-gate-closed-drop",False)
+        reopen=peer.request(pfcp.PFCPSessionModificationRequest(IE_list=[
+            pfcp.IE_UpdateQER(IE_list=[pfcp.IE_QER_Id(id=1),pfcp.IE_GateStatus(ul=0,dl=0)]),
+        ]),seid)
+        assert reopen[pfcp.IE_Cause].cause==1
+        traffic.send("reopened-ul-gate-delivered")
+    finally:
+        traffic.close()
+
+
 def test_final_usage_in_modification_and_deletion(peer):
-    # TS 29.244 V20.1.0 clauses 5.2.2.3.1, 7.5.5 and 7.5.7.
+    # TS 29.244 V20.2.0 clauses 5.2.2.3.1, 7.5.5 and 7.5.7.
     detection=uplink_pdr(urrs=(11,22))
     usage=lambda identifier:pfcp.IE_CreateURR(IE_list=[pfcp.IE_URR_Id(id=identifier),pfcp.IE_MeasurementMethod(VOLUM=1),pfcp.IE_ReportingTriggers(volume_threshold=1),pfcp.IE_VolumeThreshold(TOVOL=1,total=1000)])
     response=peer.establish([uplink_far(),usage(11),usage(22),detection])
@@ -260,7 +282,7 @@ def test_kernel_write_failure_restores_previous_rules(peer,evidence):
 
 
 def test_live_precedence_qers_and_unmatched_drop(peer):
-    # TS 29.244 V20.1.0 clauses 5.2.1 and 5.4.4. Capture pairs each
+    # TS 29.244 V20.2.0 clauses 5.2.1 and 5.4.4. Capture pairs each
     # negative packet with delivered controls through the same real XDP hook.
     qer=lambda identifier:pfcp.IE_CreateQER(IE_list=[pfcp.IE_QER_Id(id=identifier),pfcp.IE_GateStatus(ul=0,dl=0)])
     response=peer.establish([uplink_far(),qer(1),qer(2),uplink_pdr(qers=(1,2))])
@@ -309,7 +331,7 @@ def test_sdf_protocol_number_establishment(peer, protocol):
 
 @pytest.mark.parametrize("v4,v6,cause", [(1, 0, 1), (1, 1, 1), (0, 1, 76)])
 def test_fteid_choose_offered_families(peer, v4, v6, cause):
-    # TS 29.244 V20.1.0 clause 8.2.3: V4/V6 are offers when CHOOSE is set.
+    # TS 29.244 V20.2.0 clause 8.2.3: V4/V6 are offers when CHOOSE is set.
     rule = uplink_pdr()
     tunnel = rule[pfcp.IE_FTEID]
     tunnel.CH, tunnel.V4, tunnel.V6 = 1, v4, v6
@@ -331,7 +353,7 @@ def test_semantically_incorrect_sdf_option_is_ignored(peer, option):
 
 
 def test_ignored_sdf_metric_counts_each_filter(peer):
-    # TS 29.244 V20.1.0 clause 7.6.8: ignoring an optional filter is observable.
+    # TS 29.244 V20.2.0 clause 7.6.8: ignoring an optional filter is observable.
     def count():
         with urllib.request.urlopen("http://127.0.0.1:19090/metrics", timeout=2) as response:
             for line in response.read().decode().splitlines():

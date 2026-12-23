@@ -47,7 +47,7 @@ func NewNodeAssociation(remoteNodeID, addr string) *NodeAssociation {
 }
 
 // newLocalSEID runs under stateMu, like the session registry it consults.
-// TS 29.244 V20.1.0 clause 5.6.2: a SEID identifies a session at the UPF's
+// TS 29.244 V20.2.0 clause 5.6.2: a SEID identifies a session at the UPF's
 // address, independently of the CP peer that owns the session.
 func (conn *PfcpConnection) newLocalSEID() uint64 {
 	if conn.ResourceManager != nil {

@@ -11,7 +11,7 @@ import (
 )
 
 func TestMalformedBundleRespondsToEveryFailedRequest(t *testing.T) {
-	// TS 29.244 V20.1.0 clauses 6.5, 7.6.2, 7.6.3 and 7.6.7.
+	// TS 29.244 V20.2.0 clauses 6.5, 7.6.2, 7.6.3 and 7.6.7.
 	for _, terminal := range []string{"ie", "length", "version"} {
 		t.Run(terminal, func(t *testing.T) {
 			conn := newProtocolConnection(t)

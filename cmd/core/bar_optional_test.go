@@ -9,7 +9,7 @@ import (
 	"github.com/gomaja-labs/go-pfcp/message"
 )
 
-// TS 29.244 V20.1.0 table 7.5.9.2-1 and clause 7.6.8.
+// TS 29.244 V20.2.0 table 7.5.9.2-1 and clause 7.6.8.
 func TestBARIncorrectOptionalCountKeepsReportInstructions(t *testing.T) {
 	for _, provisioned := range []bool{false, true} {
 		t.Run(map[bool]string{false: "absent", true: "provisioned"}[provisioned], func(t *testing.T) {

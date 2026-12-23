@@ -19,6 +19,11 @@ var (
 	PfcpRequestTimeouts        = promauto.NewCounterVec(prometheus.CounterOpts{Name: "upf_pfcp_request_timeouts", Help: "PFCP requests that exhausted the retransmission budget"}, []string{"message_name"})
 	PfcpAssociationPrunes      = promauto.NewCounter(prometheus.CounterOpts{Name: "upf_pfcp_association_prunes", Help: "PFCP associations removed after the configured unreachable period"})
 
+	PfcpDatagramParseErrors = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "upf_pfcp_datagram_parse_errors_total",
+		Help: "PFCP datagrams with a parse error, counted once per datagram",
+	}, []string{"reason"})
+
 	PfcpMessageRx = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "upf_pfcp_rx",
 		Help: "The total number of received PFCP messages",

@@ -404,7 +404,7 @@ func TestLocalReleaseCrossingRequestsFromAdditionalCPAddress(t *testing.T) {
 	}
 }
 
-// TS 29.244 V20.1.0 table 7.5.8.1-1 and clause 6.3.5.2.
+// TS 29.244 V20.2.0 table 7.5.8.1-1 and clause 6.3.5.2.
 func TestLocalReleasePSDBURequiresNegotiatedEPFAR(t *testing.T) {
 	for _, cpSupport := range []bool{false, true} {
 		for _, upSupport := range []bool{false, true} {

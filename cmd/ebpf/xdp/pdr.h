@@ -36,7 +36,7 @@ struct pdr {
     __u8 gtp_extension_header_deletion;
 };
 
-// TS 29.244 V20.1.0 clauses 5.2.1 and 8.2.11: one independently
+// TS 29.244 V20.2.0 clauses 5.2.1 and 8.2.11: one independently
 // replaceable entry per PDR, ordered by increasing numeric Precedence.
 #define PDR_LIST_SIZE 4
 #define QFI_LIST_SIZE 8
@@ -190,7 +190,7 @@ struct
     __uint(map_flags, BPF_F_MMAPABLE);
 } far_map SEC(".maps");
 
-// TS 29.244 V20.1.0 clause 5.11.2: observe received matching user packets,
+// TS 29.244 V20.2.0 clause 5.11.2: observe received matching user packets,
 // including packets subsequently discarded by their FAR or QoS rules.
 // Slot zero disables monitoring. Packet writes never touch journal images.
 struct {

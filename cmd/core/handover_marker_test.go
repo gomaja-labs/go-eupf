@@ -13,14 +13,14 @@ import (
 	"github.com/gomaja-labs/go-pfcp/message"
 )
 
-// TS 29.244 V20.1.0 clauses 5.17.3, 5.6.3 and 8.2.64.
+// TS 29.244 V20.2.0 clauses 5.17.3, 5.6.3 and 8.2.64.
 func TestHandoverContainerDeletionSurvivesPDRTransactions(t *testing.T) {
 	conn := newProtocolConnection(t)
 	conn.ResourceManager, _ = service.NewResourceManager("", 32)
 	associationSetup(t, conn, "127.0.0.1", 1)
 	req := message.NewSessionEstablishmentRequest(0, 2, ie.NewNodeIDFQDN("synthetic.example"), ie.NewFSEID(77, net.IPv4(127, 0, 0, 1), nil),
 		ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(2), ie.NewForwardingParameters(ie.NewDestinationInterface(1), ie.NewOuterHeaderCreation(0x100, 200, "127.0.0.30", "", 0, 0, 0))),
-		ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(1), ie.NewPDI(ie.NewSourceInterface(0), ie.NewFTEID(5, 0, nil, nil, 0), ie.NewQFI(9)), ie.NewOuterHeaderRemoval(0, 0xff), ie.NewFARID(1)))
+		ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(1), ie.NewPDI(ie.NewSourceInterface(0), ie.NewFTEID(5, 0, nil, nil, 0), ie.NewQFI(9)), ie.New(ie.OuterHeaderRemoval, []byte{0, 0xff}), ie.NewFARID(1)))
 	reply, _, err := HandlePfcpSessionEstablishmentRequest(conn, req, "127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
@@ -37,7 +37,7 @@ func TestHandoverContainerDeletionSurvivesPDRTransactions(t *testing.T) {
 	if session.PDRs[1].PdrInfo.GtpExtensionHeaderDeletion != 1 {
 		t.Fatal("deletion instruction or spare-bit handling lost")
 	}
-	for index, removal := range []*ie.IE{nil, ie.NewOuterHeaderRemoval(6, 0), ie.NewOuterHeaderRemoval(0, 1), ie.New(ie.OuterHeaderRemoval, nil)} {
+	for index, removal := range []*ie.IE{nil, ie.NewOuterHeaderRemoval(6), ie.NewOuterHeaderRemovalWithExtHeaderDeletion(0, 1), ie.New(ie.OuterHeaderRemoval, nil)} {
 		fields := []*ie.IE{ie.NewPDRID(1)}
 		if removal != nil {
 			fields = append(fields, removal)
@@ -154,18 +154,18 @@ func TestHandoverMarkerMappingDistinguishesZeroAndAbsentQFI(t *testing.T) {
 	}
 }
 
-// TS 29.244 V20.1.0 table 8.2.64-1 NOTE 7 distinguishes unknown
+// TS 29.244 V20.2.0 table 8.2.64-1 NOTE 7 distinguishes unknown
 // descriptions from assigned header formats outside this implementation.
 func TestUnknownOuterRemovalUsesMandatoryIEIncorrect(t *testing.T) {
 	for _, description := range []uint8{9, 255} {
-		fields := ruleFailureIEs(validateOuterRemoval(ie.NewOuterHeaderRemoval(description, 0)))
+		fields := ruleFailureIEs(validateOuterRemoval(ie.New(ie.OuterHeaderRemoval, []byte{description})))
 		cause, err := fields[0].Cause()
 		if err != nil || cause != ie.CauseMandatoryIEIncorrect {
 			t.Fatalf("description %d: cause=%d err=%v", description, cause, err)
 		}
 	}
 	for _, description := range []uint8{1, 2, 3, 4, 5, 7, 8} {
-		fields := ruleFailureIEs(validateOuterRemoval(ie.NewOuterHeaderRemoval(description, 0)))
+		fields := ruleFailureIEs(validateOuterRemoval(ie.NewOuterHeaderRemoval(description)))
 		cause, err := fields[0].Cause()
 		if err != nil || cause != ie.CauseServiceNotSupported {
 			t.Fatalf("assigned unsupported description %d: cause=%d err=%v", description, cause, err)
@@ -236,7 +236,7 @@ func TestForwardingLabelControlsContainerInsertion(t *testing.T) {
 		want  bool
 	}{
 		{ie.NewTGPPInterfaceType(ie.TGPPInterfaceTypeN3ForDataForwarding), true},
-		{ie.NewTGPPInterfaceType(63), true},
+		{ie.New(ie.TGPPInterfaceType, []byte{63}), true},
 		{nil, true},
 		{ie.New(ie.TGPPInterfaceType, nil), false},
 		{ie.NewTGPPInterfaceType(ie.TGPPInterfaceTypeN9DataForwarding), true},

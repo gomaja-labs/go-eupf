@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-// TS 29.244 V20.1.0 clause 5.17.3: only a labelled EPS-to-5GS
+// TS 29.244 V20.2.0 clause 5.17.3: only a labelled EPS-to-5GS
 // forwarding tunnel inserts a DL container. Ordinary N9/N4-u relays retain it.
 func TestOrdinaryRelayPreservesGTPOptions(t *testing.T) {
 	for _, destination := range []uint8{1, 3} {

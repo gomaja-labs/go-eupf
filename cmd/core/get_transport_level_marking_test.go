@@ -10,7 +10,7 @@ import (
 )
 
 func TestGetTransportLevelMarking(t *testing.T) {
-	// TS 29.244 V20.1.0 Table 7.5.2.3-2: marking belongs inside Forwarding Parameters.
+	// TS 29.244 V20.2.0 Table 7.5.2.3-2: marking belongs inside Forwarding Parameters.
 	CreateFAR := ie.NewCreateFAR(
 		ie.NewFARID(10),
 		ie.NewForwardingParameters(ie.NewTransportLevelMarking([]byte{0, 55})),

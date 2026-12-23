@@ -26,10 +26,20 @@ func (handlerMap PfcpHandlerMap) Handle(conn *PfcpConnection, buf []byte, addr *
 	log.Debug().Msgf("Handling PFCP message from %s", addr)
 	bundled := len(buf) > 0 && buf[0]>>5 == 1 && buf[0]&4 != 0
 
-	incoming, parseErr := message.ParseDatagram(buf)
+	opts := message.ParseOptions{
+		IE:        ie.DecodeOptions{MaxGroupedDepth: 8, MaxIEs: 8192},
+		MaxFrames: 256,
+	}
+	incoming, parseErr := opts.ParseDatagram(buf)
 	var results []error
 	if parseErr != nil {
-		log.Warn().Err(parseErr).Str("peer", addr.String()).Msg("Invalid PFCP datagram")
+		if errors.Is(parseErr, ie.ErrLimitExceeded) {
+			// The codec returns the successfully parsed prefix. Reject the
+			// whole datagram before dispatching or replying to any frame.
+			PfcpDatagramParseErrors.WithLabelValues("budget").Inc()
+			return parseErr
+		}
+		PfcpDatagramParseErrors.WithLabelValues("malformed").Inc()
 		results = append(results, parseErr)
 		var failures message.DatagramErrors
 		_ = errors.As(parseErr, &failures)
@@ -45,12 +55,12 @@ func (handlerMap PfcpHandlerMap) Handle(conn *PfcpConnection, buf []byte, addr *
 			var length *message.InvalidLengthError
 			switch {
 			case errors.As(failure.Err, &version):
-				// TS 29.244 V20.1.0 clauses 7.6.2 and 7.4.4.7.
+				// TS 29.244 V20.2.0 clauses 7.6.2 and 7.4.4.7.
 				if err := conn.SendMessage(message.NewVersionNotSupportedResponse(version.Header.Sequence()), addr); err != nil {
 					results = append(results, err)
 				}
 			case failure.Header != nil && errors.As(failure.Err, &length) && failure.Header.IsRequest():
-				// TS 29.244 V20.1.0 clause 7.6.3. Heartbeat has no Cause
+				// TS 29.244 V20.2.0 clause 7.6.3. Heartbeat has no Cause
 				// IE and is discarded, consistent with 7.6.6/7.6.7 exemptions.
 				if failure.Header.Type == message.MsgTypeHeartbeatRequest {
 					continue
@@ -68,7 +78,7 @@ func (handlerMap PfcpHandlerMap) Handle(conn *PfcpConnection, buf []byte, addr *
 					}
 				}
 			case failure.Header != nil && failure.Header.IsRequest() && errors.As(failure.Err, &decode) && failure.Header.Type != message.MsgTypeHeartbeatRequest:
-				// TS 29.244 V20.1.0 clause 7.6.7: malformed IE framing requires Cause 68.
+				// TS 29.244 V20.2.0 clause 7.6.7: malformed IE framing requires Cause 68.
 				var offending *ie.IE
 				if !decode.TypeUnknown {
 					offending = ie.NewOffendingIE(decode.Type)
@@ -120,7 +130,7 @@ func (handlerMap PfcpHandlerMap) Handle(conn *PfcpConnection, buf []byte, addr *
 }
 
 func (handlerMap PfcpHandlerMap) handleMessage(conn *PfcpConnection, incomingMsg message.Message, buf []byte, addr *net.UDPAddr, local netip.AddrPort, contexts ...*NodeAssociation) error {
-	// TS 29.244 V20.1.0 clauses 6.4 and 7.6.5: discard unmatched responses.
+	// TS 29.244 V20.2.0 clauses 6.4 and 7.6.5: discard unmatched responses.
 	var completed *pendingRequest
 	if !incomingMsg.IsRequest() {
 		completed = conn.takeResponse(incomingMsg.MessageType(), incomingMsg.Sequence(), addr)
@@ -168,7 +178,7 @@ func (handlerMap PfcpHandlerMap) handleMessage(conn *PfcpConnection, incomingMsg
 	if !incomingMsg.IsRequest() {
 		handlerErr = validateIncomingResponse(incomingMsg)
 		// An accepted Report Response identifies the UP session originally
-		// addressed by this procedure (TS 29.244 V20.1.0 clause 7.2.2.4.1).
+		// addressed by this procedure (TS 29.244 V20.2.0 clause 7.2.2.4.1).
 		if handlerErr == nil && incomingMsg.MessageType() == message.MsgTypeSessionReportResponse && completed.localSEID != 0 && incomingMsg.SEID() != completed.localSEID {
 			handlerErr = errors.New("PFCP Session Report Response has a different local SEID")
 		}
@@ -310,7 +320,7 @@ func (handlerMap PfcpHandlerMap) handleMessage(conn *PfcpConnection, incomingMsg
 // A normal standalone datagram already has canonical framing. Hash its received
 // bytes without allocating another IE tree encoding. Bundles and ignored header
 // bits still use the codec to obtain canonical standalone framing (TS 29.244
-// V20.1.0 clauses 6.4, 6.5 and 7.2.2.1 through 7.2.2.4.1).
+// V20.2.0 clauses 6.4, 6.5 and 7.2.2.1 through 7.2.2.4.1).
 func requestDigest(msg message.Message, wire []byte) ([32]byte, error) {
 	if canonicalStandaloneHeader(wire) {
 		return sha256.Sum256(wire), nil
@@ -344,7 +354,7 @@ func setBit(n uint8, pos uint) uint8 {
 }
 
 // Association procedures run under the connection state lock in dispatch.
-// TS 29.244 V20.1.0 clauses 6.2.6, 6.2.7 and 6.2.8.
+// TS 29.244 V20.2.0 clauses 6.2.6, 6.2.7 and 6.2.8.
 func HandlePfcpAssociationUpdateResponse(_ *PfcpConnection, _ message.Message, _ string) (message.Message, bool, error) {
 	return nil, false, nil
 }
@@ -365,7 +375,7 @@ func HandlePfcpAssociationReleaseRequest(conn *PfcpConnection, msg message.Messa
 }
 func HandlePfcpAssociationSetupRequest(conn *PfcpConnection, msg message.Message, addr string) (message.Message, bool, error) {
 	request := msg.(*message.AssociationSetupRequest)
-	// TS 29.244 V20.1.0 table 7.4.4.2-1 and clause 8.2.1: local
+	// TS 29.244 V20.2.0 table 7.4.4.2-1 and clause 8.2.1: local
 	// shutdown has no resources for a new association (Cause 75).
 	if conn.ResourceManager.ShuttingDown() || conn.releasing || conn.terminalError != nil {
 		return conn.errorResponse(message.MsgTypeAssociationSetupResponse, 0, request.Sequence(), ie.CauseNoResourcesAvailable, nil), true, errors.New("PFCP connection releasing")
@@ -421,7 +431,7 @@ func HandlePfcpAssociationUpdateRequest(conn *PfcpConnection, msg message.Messag
 			log.Warn().Err(err).Msg("Ignore invalid optional PFCPAUReq-Flags")
 			flags = 0
 		}
-		// TS 29.244 V20.1.0 clauses 5.18.1 and 8.2.120: ignore spare bits.
+		// TS 29.244 V20.2.0 clauses 5.18.1 and 8.2.120: ignore spare bits.
 		if flags&1 != 0 {
 			candidate := *assoc
 			candidate.CPFeatures = features
@@ -441,7 +451,7 @@ func HandlePfcpAssociationUpdateRequest(conn *PfcpConnection, msg message.Messag
 }
 func newIeNodeID(nodeID string) *ie.IE {
 	if address, err := netip.ParseAddr(nodeID); err == nil {
-		// TS 29.244 V20.1.0 clause 8.2.38: an IPv4-mapped input
+		// TS 29.244 V20.2.0 clause 8.2.38: an IPv4-mapped input
 		// identifies an IPv4 node; select that family explicitly on send.
 		return ie.NewNodeIDAddress(address.Unmap())
 	}
@@ -458,7 +468,7 @@ func HandlePfcpAssociationSetupResponse(conn *PfcpConnection, msg message.Messag
 	if conn.ResourceManager.ShuttingDown() || conn.releasing {
 		return nil, false, errors.New("association setup canceled during release")
 	}
-	cause, err := response.Cause.Cause()
+	cause, err := normalizedResponseCause(response.Cause)
 	if err != nil || cause != ie.CauseRequestAccepted {
 		return nil, true, err
 	}
@@ -469,7 +479,7 @@ func HandlePfcpAssociationSetupResponse(conn *PfcpConnection, msg message.Messag
 	// CP Function Features is conditional only if optional features are supported
 	// (Table 7.4.4.2-1); its absence is valid. Setup timestamps are ignored for
 	// restart detection: TS 23.527 V20.0.0 clause 4.2.
-	// TS 29.244 V20.1.0 clause 6.2.6.3: a Setup Response does not
+	// TS 29.244 V20.2.0 clause 6.2.6.3: a Setup Response does not
 	// invoke the CP-initiated replacement procedure of clause 6.2.6.2.2.
 	if existing := conn.associationByID(nodeIDText(node)); existing != nil {
 		if features, e := response.CPFunctionFeatures.CPFunctionFeatures(); e == nil {
@@ -481,7 +491,17 @@ func HandlePfcpAssociationSetupResponse(conn *PfcpConnection, msg message.Messag
 	return nil, true, err
 }
 
-// TS 29.244 V20.1.0 clauses 7.6.1 and 7.6.6: malformed matched
+// TS 29.244 V20.2.0 Table 8.2.1-1, notes 1 and 2. Preserve the
+// received IE for diagnostics while interpreting unrecognized codes.
+func normalizedResponseCause(field *ie.IE) (uint8, error) {
+	code, err := field.Cause()
+	if err != nil {
+		return 0, err
+	}
+	return ie.NormalizeCause(code)
+}
+
+// TS 29.244 V20.2.0 clauses 7.6.1 and 7.6.6: malformed matched
 // responses end retransmission and report an error to the application.
 func validateIncomingResponse(msg message.Message) error {
 	var node, cause, stamp *ie.IE
@@ -502,12 +522,12 @@ func validateIncomingResponse(msg message.Message) error {
 	if err := requireIEsError(requiredIE{ie.Cause, cause}); err != nil {
 		return err
 	}
-	value, err := cause.Cause()
+	value, err := normalizedResponseCause(cause)
 	if err != nil {
 		return err
 	}
 	if value != ie.CauseRequestAccepted {
-		return fmt.Errorf("PFCP %s rejected: cause %d", msg.MessageTypeName(), value)
+		return fmt.Errorf("PFCP %s rejected: cause %d", msg.MessageTypeName(), cause.Payload[0])
 	}
 	if msg.MessageType() != message.MsgTypeSessionReportResponse {
 		if err := requireIEsError(requiredIE{ie.NodeID, node}); err != nil {
@@ -531,8 +551,8 @@ func HandlePfcpVersionNotSupportedResponse(_ *PfcpConnection, msg message.Messag
 }
 
 // Negotiation belongs to this association's own Setup/Update exchange, including
-// UP-initiated Sxa/Sxb. A datagram bounds work; there is no extra count/size cap.
-// TS 29.244 V20.1.0 clause 6.5.
+// UP-initiated Sxa/Sxb. Parse budgets apply before bundle admission.
+// TS 29.244 V20.2.0 clause 6.5.
 func (conn *PfcpConnection) supportsBundle(assoc *NodeAssociation) bool {
 	conn.stateMu.RLock()
 	defer conn.stateMu.RUnlock()

@@ -46,7 +46,7 @@ def test_pfcp_wildcard_requires_peer_policy():
     ("--paddr", ":8805", "--pfcp-allow-any-peer"),
 ])
 def test_unknown_peer_heartbeat(server, extra):
-    # TS 29.244 V20.1.0 clause 6.2.2.2, including peers with no association.
+    # TS 29.244 V20.2.0 clause 6.2.2.2, including peers with no association.
     remote = Peer(server(extra))
     try:
         response = remote.request(heartbeat())
@@ -101,7 +101,7 @@ def test_unknown_peer_session_cause(server):
 
 
 def test_retransmitted_establishment_replays_response(peer):
-    # TS 29.244 V20.1.0 clause 6.4: same request, same response, one execution.
+    # TS 29.244 V20.2.0 clause 6.4: same request, same response, one execution.
     request = peer.establishment_request()
     first = peer.exchange(request)
     second = peer.exchange(request)
@@ -155,7 +155,7 @@ def test_originated_report_retries_and_matches_response(server):
 
 @pytest.mark.parametrize("failure", ["context_not_found", "rejected", "timeout"])
 def test_released_session_rejects_cp_fseid_replacement(server, failure):
-    # TS 29.244 V20.1.0 clauses 5.18.2, 6.3.5.3 and 6.4: a local
+    # TS 29.244 V20.2.0 clauses 5.18.2, 6.3.5.3 and 6.4: a local
     # release retains delivery metadata, not a modifiable live session.
     remote = Peer(server(("--pfcp-request-timeout", "1", "--pfcp-request-retries", "0")))
     old_entity = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -196,7 +196,7 @@ def test_startup_choose_and_explicit_restoration(server):
         automatic = remote.establish([uplink_far(), uplink_pdr()])
         assert automatic[pfcp.IE_Cause].cause == 1
         assert automatic[pfcp.IE_FTEID].TEID > 32
-        # TS 29.244 V20.1.0 clause 8.2.136: RESTI is IE 186, octet 5 bit 1.
+        # TS 29.244 V20.2.0 clause 8.2.136: RESTI is IE 186, octet 5 bit 1.
         restoration = remote.establish([uplink_far(), uplink_pdr(teid=17),
             pfcp.IE_NotImplemented(ietype=186, data=b"\x01")])
         assert restoration[pfcp.IE_Cause].cause == 1
@@ -328,7 +328,7 @@ def test_session_capacity_counts_empty_contexts_until_reclamation(server):
         remote.close()
 
 def test_failed_usage_survives_last_pdr_dissociation(server):
-    # TS 29.244 V20.1.0 clause 5.2.2.3.1 retains the URR across dissociation.
+    # TS 29.244 V20.2.0 clause 5.2.2.3.1 retains the URR across dissociation.
     remote = Peer(server())
     entity = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     entity.bind(("127.0.0.6", 8805))
@@ -439,7 +439,7 @@ def test_node_requests_and_up_release_use_registered_port(server):
         assert len(get_json("/api/v1/pfcp_sessions")) == 1
         traffic.send("waiting-for-cp-release")
         remote.release()
-        # TS 29.244 V20.1.0 clause 6.2.8.3: acknowledgement and asynchronous
+        # TS 29.244 V20.2.0 clause 6.2.8.3: acknowledgement and asynchronous
         # reclamation are separate. This one-session fixture must finish in 2 s.
         deadline = time.monotonic() + 2
         while get_json("/api/v1/pfcp_sessions"):

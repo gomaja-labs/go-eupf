@@ -87,7 +87,7 @@ func HandlePfcpSessionEstablishmentRequest(conn *PfcpConnection, msg message.Mes
 	}
 	if err := conn.ResourceManager.AdmitSession(localSEID); err != nil {
 		// Capacity takes precedence for every establishment, including RESTI.
-		// TS 29.244 V20.1.0 table 8.2.1-1 (Cause 75).
+		// TS 29.244 V20.2.0 table 8.2.1-1 (Cause 75).
 		return message.NewSessionEstablishmentResponse(remoteSEID.SEID, req.Sequence(), ie.NewCause(ie.CauseNoResourcesAvailable)), isTraced, nil
 	}
 	session := NewSession(localSEID, remoteSEID.SEID, imsi, msisdn, isTraced)
@@ -297,7 +297,7 @@ func HandlePfcpSessionModificationRequest(conn *PfcpConnection, msg message.Mess
 	}
 
 	// Only PDR instructions can change tunnel/address ownership (TS 29.244
-	// V20.1.0 table 7.5.4.1-1). Other rule updates keep those reservations.
+	// V20.2.0 table 7.5.4.1-1). Other rule updates keep those reservations.
 	resourceChanges := len(req.CreatePDR)+len(req.UpdatePDR)+len(req.RemovePDR) > 0
 	start, finish := conn.prepareSessionMutation(session, updateSessionMutation, resourceChanges)
 	defer func() {
@@ -360,7 +360,7 @@ func HandlePfcpSessionModificationRequest(conn *PfcpConnection, msg message.Mess
 	if dropBuffered && session.downlink != nil && session.downlink.generation == math.MaxUint64 {
 		return message.NewSessionModificationResponse(session.RemoteSEID, req.Sequence(), ie.NewCause(ie.CauseSystemFailure)), traced, nil
 	}
-	// TS 29.244 V20.1.0 clauses 5.2.4.3 and 8.2.31: discard the
+	// TS 29.244 V20.2.0 clauses 5.2.4.3 and 8.2.31: discard the
 	// previous queue before applying the FARs selected by this request.
 	if bufferingModificationChanged(previousSession, session, dropBuffered, notifyFARs) {
 		if session.bufferControlRevision == math.MaxUint64 {
@@ -391,7 +391,7 @@ func HandlePfcpSessionModificationRequest(conn *PfcpConnection, msg message.Mess
 	conn.commitEndMarkers(markers)
 	markers = nil
 
-	// TS 29.244 V20.1.0 clause 6.3.3.3: rejected requests discard every
+	// TS 29.244 V20.2.0 clause 6.3.3.3: rejected requests discard every
 	// context update, including the CP F-SEID used for subsequent messages.
 	if newFSEID != nil {
 		session.RemoteSEID = newFSEID.SEID
@@ -421,7 +421,7 @@ func HandlePfcpSessionModificationRequest(conn *PfcpConnection, msg message.Mess
 }
 
 // ruleFailure identifies a rule that could not be stored or applied.
-// TS 29.244 V20.1.0 clauses 6.3.2.3, 6.3.3.3 and 8.2.80.
+// TS 29.244 V20.2.0 clauses 6.3.2.3, 6.3.3.3 and 8.2.80.
 type ruleFailure struct {
 	kind uint8
 	id   uint32
@@ -551,7 +551,7 @@ func composeFarInfo(far *ie.IE, farInfo ebpf.FarInfo, profile PfcpProfile) (ebpf
 }
 
 func composeDecodedFarInfo(farType ie.IEType, action, outer, marking, destination *ie.IE, farInfo ebpf.FarInfo, profile PfcpProfile) (ebpf.FarInfo, error) {
-	// TS 29.244 V20.1.0 clause 5.4.4: a CP-function source uses the
+	// TS 29.244 V20.2.0 clause 5.4.4: a CP-function source uses the
 	// FAR destination to identify UL versus DL. Absent update fields preserve it.
 	if destination != nil {
 		value, err := destination.DestinationInterface()
@@ -568,7 +568,7 @@ func composeDecodedFarInfo(farType ie.IEType, action, outer, marking, destinatio
 		}
 		farInfo.Action = flags[0]
 	}
-	// TS 29.244 V20.1.0 clauses 5.6.3 and 8.1.2: null removes a provisioned value.
+	// TS 29.244 V20.2.0 clauses 5.6.3 and 8.1.2: null removes a provisioned value.
 	if farType == ie.UpdateFAR && isNullIE(outer) {
 		farInfo.OuterHeaderCreation, farInfo.Teid, farInfo.RemoteIP = 0, 0, 0
 	} else if outer != nil {
@@ -618,7 +618,7 @@ func updateQer(qerInfo *ebpf.QerInfo, qer *ie.IE, profile PfcpProfile) {
 	default:
 		return
 	}
-	// TS 29.244 V20.1.0 clause 5.6.3: absent values preserve the old rule; null values remove them.
+	// TS 29.244 V20.2.0 clause 5.6.3: absent values preserve the old rule; null values remove them.
 	if qer.Type == ie.UpdateQER && isNullIE(gate) {
 		qerInfo.GateStatusDL, qerInfo.GateStatusUL = 0, 0
 	}
@@ -838,7 +838,7 @@ func processDeletionRequestRules(
 							ie.NewURRID(urrID),
 							conn.profile.URSEQN(urr.ReportSeqNumber),
 							ie.NewUsageReportTrigger(0, 1<<3, 0),
-							// TS 29.244 V20.1.0 table 7.5.7.2-1.
+							// TS 29.244 V20.2.0 table 7.5.7.2-1.
 							ie.NewStartTime(urr.measurementStart()),
 							ie.NewEndTime(time.Now()),
 							ie.NewVolumeMeasurement(0x7, uplink+downlink, uplink, downlink, 0, 0, 0),
@@ -1465,7 +1465,7 @@ func removeURRs(
 						ie.NewURRID(urrID),
 						profile.URSEQN(oldUrr.ReportSeqNumber),
 						ie.NewUsageReportTrigger([]uint8{0, 1 << 3, 0}...),
-						// TS 29.244 V20.1.0 table 7.5.5.2-1.
+						// TS 29.244 V20.2.0 table 7.5.5.2-1.
 						ie.NewStartTime(oldUrr.measurementStart()),
 						ie.NewEndTime(time.Now()),
 						ie.NewVolumeMeasurement(0x7,
@@ -1516,7 +1516,7 @@ func removePDRs(
 	return nil
 }
 
-// TS 29.244 V20.1.0 clause 8.2.37: V4/V6 identify the actual local
+// TS 29.244 V20.2.0 clause 8.2.37: V4/V6 identify the actual local
 // PFCP endpoint family, independently of the user-plane tunnel family.
 func (conn *PfcpConnection) localFSEID(seid uint64) *ie.IE {
 	address := net.IP(conn.nodeAddrV4.Addr().AsSlice())

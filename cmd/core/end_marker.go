@@ -153,7 +153,7 @@ func sendEndMarker(packet endMarker) error {
 	return nil
 }
 
-// TS 29.244 V20.1.0 table 7.5.4.3-1: SNDEM belongs to the
+// TS 29.244 V20.2.0 table 7.5.4.3-1: SNDEM belongs to the
 // updated FAR, rather than the top-level Session Modification flags.
 func (conn *PfcpConnection) prepareEndMarkers(updates []farUpdate, old, next *Session) (*endMarkerBatch, error) {
 	var packets []endMarker
@@ -240,7 +240,7 @@ func (conn *PfcpConnection) commitEndMarkers(batch *endMarkerBatch) {
 	_ = batch.submit()
 }
 
-// TS 29.244 V20.1.0 clause 5.6.3: a null interface label removes it.
+// TS 29.244 V20.2.0 clause 5.6.3: a null interface label removes it.
 func retainFarInterfaceType(value *ie.IE, far *SFarInfo) error {
 	if value == nil {
 		return nil
@@ -255,13 +255,13 @@ func retainFarInterfaceType(value *ie.IE, far *SFarInfo) error {
 	if err != nil {
 		return err
 	}
-	// TS 29.244 V20.1.0 table 8.2.118-1: 32..63 are spare.
+	// TS 29.244 V20.2.0 table 8.2.118-1: 32..63 are spare.
 	// Clause 7.6.8 continues processing without applying spare values.
 	if typ >= 32 {
 		return nil
 	}
 	far.InterfaceType, far.InterfaceTypePresent = typ, true
-	// TS 29.244 V20.1.0 clause 5.17.3: insertion belongs only
+	// TS 29.244 V20.2.0 clause 5.17.3: insertion belongs only
 	// to EPS-to-5GS data forwarding, explicitly labelled by the CP.
 	far.FarInfo.InsertHandoverContainer = typ == ie.TGPPInterfaceTypeN3ForDataForwarding || typ == ie.TGPPInterfaceTypeN9DataForwarding
 	far.FarInfo.EndMarkerSuppressed = typ == ie.TGPPInterfaceTypeN19 || typ == ie.TGPPInterfaceTypeN19mb
@@ -298,7 +298,7 @@ func (conn *PfcpConnection) oldTunnelSources(session *Session, id uint32, far SF
 	var sources []net.IP
 	n3, n9, err := conn.mapOperations.TunnelSourceAddresses()
 	if err != nil {
-		// TS 29.244 V20.1.0 table 8.2.1-1: a local data-plane
+		// TS 29.244 V20.2.0 table 8.2.1-1: a local data-plane
 		// read failure is System failure, not an invalid requested rule.
 		return nil, &requestIEError{ie.CauseSystemFailure, 0, err}
 	}
@@ -321,7 +321,7 @@ type handoverMarkerMapping struct {
 	withQFI, pdrPresent bool
 }
 
-// TS 29.244 V20.1.0 clause 5.17.3 and TS 29.281 V19.2.0 clause
+// TS 29.244 V20.2.0 clause 5.17.3 and TS 29.281 V19.2.0 clause
 // 7.3.2.3: each E-RAB/PDR on a labelled forwarding FAR sends its own
 // mapped marker. The first QFI-bearing QER follows G-PDU binding order.
 func handoverMarkerQFIs(session, next *Session, farID uint32, far SFarInfo) ([]handoverMarkerMapping, error) {
@@ -347,7 +347,7 @@ func handoverMarkerQFIs(session, next *Session, farID uint32, far SFarInfo) ([]h
 					break
 				}
 			}
-			// TS 29.244 V20.1.0 clauses 7.2.3.2 and 7.6.6: the
+			// TS 29.244 V20.2.0 clauses 7.2.3.2 and 7.6.6: the
 			// same request may supply the previously absent conditional QFI.
 			if !mapping.withQFI && next != nil {
 				for _, qid := range next.PDRs[id].QERIDs {

@@ -19,7 +19,7 @@ func (e *requestIEError) Unwrap() error { return e.err }
 
 func invalidRequestIE(typ ie.IEType, err error) *requestIEError {
 	cause := ie.CauseMandatoryIEIncorrect
-	// TS 29.244 V20.1.0 clauses 7.6.7 and 7.6.8 distinguish framing from invalid values.
+	// TS 29.244 V20.2.0 clauses 7.6.7 and 7.6.8 distinguish framing from invalid values.
 	var decode *ie.DecodeError
 	if errors.As(err, &decode) {
 		if errors.Is(err, ie.ErrInvalidLength) {
@@ -55,7 +55,7 @@ type requiredIE struct {
 
 func requireIEs(fields ...requiredIE) *requestIEError {
 	for _, field := range fields {
-		// TS 29.244 V20.1.0 clause 7.6.6: presence is distinct from a malformed value.
+		// TS 29.244 V20.2.0 clause 7.6.6: presence is distinct from a malformed value.
 		if field.value == nil {
 			return &requestIEError{ie.CauseMandatoryIEMissing, field.typ, ie.ErrIENotFound}
 		}
@@ -112,7 +112,7 @@ func validatePDI(value *ie.IE, required bool) *requestIEError {
 	if err != nil {
 		return invalidRequestIE(ie.PDI, err)
 	}
-	// TS 29.244 V20.1.0 Tables 7.5.2.2-1 and 7.5.2.2-2.
+	// TS 29.244 V20.2.0 Tables 7.5.2.2-1 and 7.5.2.2-2.
 	return requireIEs(requiredIE{ie.SourceInterface, firstChild(children, ie.SourceInterface)})
 }
 
@@ -129,7 +129,7 @@ func firstChild(children []*ie.IE, typ ie.IEType) *ie.IE {
 }
 
 // validateRule checks mandatory children of the rule families consumed by this UPF.
-// TS 29.244 V20.1.0 clauses 7.5.2.2-7.5.2.6 and 7.5.4.2-7.5.4.13.
+// TS 29.244 V20.2.0 clauses 7.5.2.2-7.5.2.6 and 7.5.4.2-7.5.4.13.
 func validateRule(value *ie.IE) *requestIEError {
 	switch value.Type {
 	case ie.CreatePDR:
@@ -166,7 +166,7 @@ func validateRule(value *ie.IE) *requestIEError {
 			return failure
 		}
 		forwarding := firstChild(children, ie.ForwardingParameters)
-		// TS 29.244 V20.1.0 Table 7.5.2.3-1: FORW makes Forwarding Parameters conditional-mandatory.
+		// TS 29.244 V20.2.0 Table 7.5.2.3-1: FORW makes Forwarding Parameters conditional-mandatory.
 		if action.HasFORW() && forwarding == nil {
 			return &requestIEError{ie.CauseConditionalIEMissing, ie.ForwardingParameters, ie.ErrIENotFound}
 		}
@@ -257,7 +257,7 @@ func validateIncomingRequest(msg message.Message) *requestIEError {
 	case *message.AssociationReleaseRequest:
 		return requireIEs(requiredIE{ie.NodeID, request.NodeID})
 	case *message.SessionEstablishmentRequest:
-		// TS 29.244 V20.1.0 Table 7.5.2.1-1.
+		// TS 29.244 V20.2.0 Table 7.5.2.1-1.
 		if failure := requireIEs(requiredIE{ie.NodeID, request.NodeID}, requiredIE{ie.FSEID, request.CPFSEID}); failure != nil {
 			return failure
 		}
@@ -290,7 +290,7 @@ func validateIncomingRequest(msg message.Message) *requestIEError {
 }
 
 // errorResponse includes the mandatory response fields even when rejecting a request.
-// TS 29.244 V20.1.0 clause 7.2.3.2, Tables 7.4.4.2/4/6-1 and clauses 7.5.3/5/7.
+// TS 29.244 V20.2.0 clause 7.2.3.2, Tables 7.4.4.2/4/6-1 and clauses 7.5.3/5/7.
 func (conn *PfcpConnection) errorResponse(responseType uint8, seid uint64, seq uint32, cause uint8, offending *ie.IE) message.Message {
 	node := conn.profile.NodeID(conn.nodeId)
 	switch responseType {
@@ -317,7 +317,7 @@ func (conn *PfcpConnection) peerSEID(request message.Message, addr string) uint6
 		}
 		return 0
 	}
-	// TS 29.244 V20.1.0 clauses 7.2.2.4.1 and 7.2.2.4.2: the response uses the peer's SEID.
+	// TS 29.244 V20.2.0 clauses 7.2.2.4.1 and 7.2.2.4.2: the response uses the peer's SEID.
 	return conn.peerSessionSEID(request.SEID(), addr)
 }
 

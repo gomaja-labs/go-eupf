@@ -15,7 +15,7 @@ import (
 // TS 23.527 V20.0.0 clause 4.4.2.1) and invalidates its sessions. The restarted
 // entity then sends a new Session Establishment Request that happens to reuse
 // sequence number 5 and the same content as one before the restart (TS 29.244
-// V20.1.0 clause 6.4 only requires uniqueness among outstanding requests).
+// V20.2.0 clause 6.4 only requires uniqueness among outstanding requests).
 // That new request must execute; it must never receive the replay outcome of
 // the invalidated session. observeEntityRecovery calls forgetEntityTransactions
 // precisely to drop that entity's replay outcomes and pending requests.
@@ -39,7 +39,7 @@ func TestHeartbeatRestartForgetsEntityReplaysForEveryNodeIDType(t *testing.T) {
 				}
 				other := identityPeer(t, "127.0.0.26", 8805)
 				otherID := identityEstablish(t, conn, other, node, "127.0.0.26")
-				if err := conn.sendAssociationRequest(message.NewSessionReportRequest(0, 0, ie.NewReportType(0, 0, 0, 1)), assoc.ID, false, otherID); err != nil {
+				if err := conn.sendAssociationRequest(message.NewSessionReportRequest(0, 0, ie.NewReportType(ie.ReportTypeDLDR)), assoc.ID, false, otherID); err != nil {
 					t.Fatal(err)
 				}
 				otherReport := identityRead(t, other)
@@ -68,7 +68,7 @@ func TestHeartbeatRestartForgetsEntityReplaysForEveryNodeIDType(t *testing.T) {
 				}
 				before, _ := first.UPFSEID.FSEID()
 				// One outstanding Session Report to the same CP entity.
-				if err := conn.sendAssociationRequest(message.NewSessionReportRequest(0, 0, ie.NewReportType(0, 0, 0, 1)), assoc.ID, false, before.SEID); err != nil {
+				if err := conn.sendAssociationRequest(message.NewSessionReportRequest(0, 0, ie.NewReportType(ie.ReportTypeDLDR)), assoc.ID, false, before.SEID); err != nil {
 					t.Fatal(err)
 				}
 				_ = identityRead(t, entityPeer)

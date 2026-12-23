@@ -23,7 +23,7 @@ func TestFTEIDChooseOfferedAddressFamilies(t *testing.T) {
 			conn.ResourceManager, _ = service.NewResourceManager("", 32)
 			req := message.NewSessionEstablishmentRequest(0, 1, ie.NewNodeIDFQDN("test"), ie.NewFSEID(42, net.ParseIP(peer), nil),
 				ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(2), ie.NewForwardingParameters(ie.NewDestinationInterface(1))),
-				ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(100), ie.NewPDI(ie.NewSourceInterface(0), ie.NewFTEID(test.flags, 0, nil, nil, 0)), ie.NewOuterHeaderRemoval(0, 0), ie.NewFARID(1)))
+				ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(100), ie.NewPDI(ie.NewSourceInterface(0), ie.NewFTEID(test.flags, 0, nil, nil, 0)), ie.NewOuterHeaderRemoval(0), ie.NewFARID(1)))
 			reply, _, err := HandlePfcpSessionEstablishmentRequest(conn, req, peer)
 			if err != nil {
 				t.Fatal(err)
@@ -55,7 +55,7 @@ func TestFTEIDChooseOfferedAddressFamilies(t *testing.T) {
 
 func TestCPFunctionTunnelRules(t *testing.T) {
 	for _, rule := range []*ie.IE{
-		ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPDI(ie.NewSourceInterface(ie.SrcInterfaceCPFunction), ie.NewFTEID(7, 0, nil, nil, 0)), ie.NewOuterHeaderRemoval(6, 0)),
+		ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPDI(ie.NewSourceInterface(ie.SrcInterfaceCPFunction), ie.NewFTEID(7, 0, nil, nil, 0)), ie.NewOuterHeaderRemoval(6)),
 		ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(2), ie.NewForwardingParameters(ie.NewDestinationInterface(ie.DstInterfaceCPFunction), ie.NewOuterHeaderCreation(0x100, 200, "192.0.2.10", "", 0, 0, 0))),
 	} {
 		if err := validateRuleCapability(rule, nil); err != nil {

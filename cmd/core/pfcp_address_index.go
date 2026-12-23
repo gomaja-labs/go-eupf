@@ -2,7 +2,7 @@ package core
 
 // Address references are owned by stateMu. Shared CP entity addresses remain
 // ambiguous until all but one association drop their final reference.
-// TS 29.244 V20.1.0 clauses 4.2.2, 4.3.2 and 5.8.1.
+// TS 29.244 V20.2.0 clauses 4.2.2, 4.3.2 and 5.8.1.
 func (conn *PfcpConnection) addressReference(assoc *NodeAssociation, address string, delta int) {
 	if address == "" || address == "<nil>" {
 		return

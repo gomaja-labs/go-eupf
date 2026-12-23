@@ -4,7 +4,7 @@
 
 #include <linux/types.h>
 
-// TS 29.244 V20.1.0 clause 8.2.8: rate is bits per second. The caller
+// TS 29.244 V20.2.0 clause 8.2.8: rate is bits per second. The caller
 // bounds bytes to the maximum IP packet size (65575), so the product fits
 // in 64 bits. Ceiling division avoids both truncation and rate+numerator
 // overflow, including a rate of UINT64_MAX. Zero means unlimited.

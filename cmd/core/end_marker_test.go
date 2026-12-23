@@ -12,7 +12,7 @@ import (
 	"github.com/gomaja-labs/go-pfcp/message"
 )
 
-// TS 29.244 V20.1.0 table 7.5.4.3-1 and clause 5.3.2;
+// TS 29.244 V20.2.0 table 7.5.4.3-1 and clause 5.3.2;
 // TS 29.281 V19.2.0 clauses 4.4.2.6, 4.4.3.6 and 7.3.2.
 func TestEndMarkerOnChangedDownstreamFTEID(t *testing.T) {
 	for _, tc := range []struct {
@@ -288,10 +288,10 @@ func TestEndMarkerUsesEveryOldTunnelSource(t *testing.T) {
 }
 
 func TestSpareTunnelInterfaceDoesNotReplaceKnownRole(t *testing.T) {
-	// TS 29.244 V20.1.0 table 8.2.118-1 and clause 7.6.8.
+	// TS 29.244 V20.2.0 table 8.2.118-1 and clause 7.6.8.
 	for _, value := range []uint8{31, 32, 63} {
 		far := SFarInfo{InterfaceType: ie.TGPPInterfaceTypeN19, InterfaceTypePresent: true}
-		if err := retainFarInterfaceType(ie.NewTGPPInterfaceType(value), &far); err != nil {
+		if err := retainFarInterfaceType(ie.New(ie.TGPPInterfaceType, []byte{value}), &far); err != nil {
 			t.Fatal(err)
 		}
 		want := value

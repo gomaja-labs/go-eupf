@@ -205,7 +205,7 @@ func TestInactivityFailedModificationAndReadFailure(t *testing.T) {
 }
 func TestPerPDRInactivityRemainsUnsupported(t *testing.T) {
 	conn, _, session, _, peer := inactivityFixture(t, 0, 0)
-	request := message.NewSessionModificationRequest(session.LocalSEID, 3, ie.NewCreateURR(ie.NewURRID(9), ie.NewMeasurementMethod(0, 1, 0), ie.NewReportingTriggers(0, 0, 0), ie.NewUserPlaneInactivityTimer(time.Second)))
+	request := message.NewSessionModificationRequest(session.LocalSEID, 3, ie.NewCreateURR(ie.NewURRID(9), ie.NewMeasurementMethod(false, true, false), ie.New(ie.ReportingTriggers, []byte{0, 0, 0}), ie.NewUserPlaneInactivityTimer(time.Second)))
 	conn.Handle(protocolWire(t, request), peer.LocalAddr().(*net.UDPAddr))
 	response := identityRead(t, peer).(*message.SessionModificationResponse)
 	if pipelineCause(t, response) != ie.CauseServiceNotSupported || response.OffendingIE == nil || ie.NewUPFunctionFeatures(conn.featuresOctets...).HasUPIDP() {

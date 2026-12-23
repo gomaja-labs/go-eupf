@@ -62,7 +62,7 @@ func TestRuleConsistencyHasNoSharedPacketGate(t *testing.T) {
 	}
 	// Buffer anchors synchronize only a session's admitted packets. They are
 	// not a publication gate; ordinary FORW rules have no buffering reference.
-	// TS 29.244 V20.1.0 clauses 5.2.3.1 and 5.2.4.2.
+	// TS 29.244 V20.2.0 clauses 5.2.3.1 and 5.2.4.2.
 	// PDR index locks are taken by kernel BPF_F_LOCK map updates, never by
 	// packet instructions; the helper scan below preserves that distinction.
 	kernelUpdateLocks := map[string]bool{"pdr_map_downlink_ip4": true, "pdr_map_teid_ip4": true}

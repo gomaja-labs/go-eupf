@@ -19,7 +19,7 @@ import (
 )
 
 // ParseSdfFilter parses TS 29.212 V20.0.0 clause 5.4.2, referenced by
-// TS 29.244 V20.1.0 clause 8.2.5. RFC 6733 section 4.3.1 supplies the
+// TS 29.244 V20.2.0 clause 8.2.5. RFC 6733 section 4.3.1 supplies the
 // encoding; 3GPP restricts it to permit/out, one port or range, and no options.
 // Every departure is semantically incorrect, so the caller ignores that
 // optional SDF Filter under TS 29.244 clause 7.6.8.

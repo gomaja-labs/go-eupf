@@ -37,7 +37,7 @@ modification can also carry one inside Updated PDR. Source Interface Access
 select the core-side address. This is allocation response information, not an
 unconditional rewrite of CP-provided F-TEIDs. See `allocatedPDRChildren`,
 `processCreatedPDRs` and `processUpdatedPDRs` in
-[`cmd/core/pdr.go`](../cmd/core/pdr.go), and TS 29.244 V20.1.0 clause 5.5.3,
+[`cmd/core/pdr.go`](../cmd/core/pdr.go), and TS 29.244 V20.2.0 clause 5.5.3,
 clause 8.2.3, Tables 7.5.3.2-1 and 7.5.5.5-1.
 
 The implementation classifies a session as 5G at establishment when S-NSSAI or

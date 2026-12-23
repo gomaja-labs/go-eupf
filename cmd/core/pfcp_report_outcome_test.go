@@ -83,7 +83,7 @@ func TestReportContextNotFoundDeletesOnlyOriginalSession(t *testing.T) {
 		s.CPFSEIDIPv4 = net.ParseIP("127.0.0.26")
 		assoc.Sessions[id] = s
 	}
-	report := message.NewSessionReportRequest(77, 0, ie.NewReportType(0, 0, 0, 1))
+	report := message.NewSessionReportRequest(77, 0, ie.NewReportType(ie.ReportTypeDLDR))
 	if err := conn.sendAssociationRequest(report, assoc.ID, false, 12); err != nil {
 		t.Fatal(err)
 	}

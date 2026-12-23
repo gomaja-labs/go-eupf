@@ -13,7 +13,7 @@ import (
 	"github.com/gomaja-labs/go-pfcp/message"
 )
 
-// TS 29.244 V20.1.0 clauses 7.5.9.1/.2: internal reclamation of a
+// TS 29.244 V20.2.0 clauses 7.5.9.1/.2: internal reclamation of a
 // different FAR's drain cannot supersede controls sent by the CP.
 func TestReportControlsSurviveAnotherFARDrainRetirement(t *testing.T) {
 	plane, _, conn, assoc, _, peer := publishPacketBufferFixture(t)

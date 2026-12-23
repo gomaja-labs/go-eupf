@@ -9,7 +9,7 @@ import (
 )
 
 func TestSendPathAddressConstructorsMatchTheirFamilies(t *testing.T) {
-	// TS 29.244 V20.1.0 clauses 8.2.3, 8.2.37, 8.2.38 and 8.2.62.
+	// TS 29.244 V20.2.0 clauses 8.2.3, 8.2.37, 8.2.38 and 8.2.62.
 	for _, address := range []string{"192.0.2.1", "::ffff:192.0.2.1", "2001:db8::1"} {
 		conn := &PfcpConnection{nodeAddrV4: netip.AddrPortFrom(netip.MustParseAddr(address), 8805)}
 		value := conn.localFSEID(42)

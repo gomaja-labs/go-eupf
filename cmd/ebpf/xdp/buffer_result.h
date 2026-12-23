@@ -48,7 +48,7 @@ static __always_inline void buffer_result_admitted(void) {
 
 // Test-run can repeat after an interrupted syscall. The first invocation owns
 // processing; later invocations read its saved result without charging again.
-// TS 29.244 V20.1.0 clause 5.2.4.2: previously processed packets stay processed.
+// TS 29.244 V20.2.0 clause 5.2.4.2: previously processed packets stay processed.
 static __noinline int buffer_result_finish(struct xdp_md *ctx, int action, __u32 output) {
     struct buffer_render_result *result=buffer_current_result();
     if (!result) return XDP_ABORTED;

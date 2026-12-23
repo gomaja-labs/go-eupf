@@ -16,7 +16,7 @@ func TestRuleCapabilityIgnoresPublishedSpareBits(t *testing.T) {
 	}{
 		{"SDF", ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPDI(ie.NewSourceInterface(1), ie.NewUEIPAddress(6, "192.0.2.1", "", 0, 0), sdf))},
 		{"Apply Action", ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(2, 0xe0))},
-		{"Measurement and Reporting", ie.NewCreateURR(ie.NewURRID(1), ie.New(ie.MeasurementMethod, []byte{0x82}), ie.NewReportingTriggers(2, 0, 0xfc), ie.NewVolumeThreshold(1, 100, 0, 0))},
+		{"Measurement and Reporting", ie.NewCreateURR(ie.NewURRID(1), ie.New(ie.MeasurementMethod, []byte{0x82}), ie.New(ie.ReportingTriggers, []byte{2, 0, 0xfc}), ie.NewVolumeThreshold(1, 100, 0, 0))},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -30,7 +30,7 @@ func TestRuleCapabilityIgnoresPublishedSpareBits(t *testing.T) {
 	}
 }
 func TestEmptyMandatoryReportingTriggersRejected(t *testing.T) {
-	err := validateRuleCapability(ie.NewCreateURR(ie.NewURRID(1), ie.NewMeasurementMethod(0, 1, 0), ie.NewReportingTriggers(0, 0)), nil)
+	err := validateRuleCapability(ie.NewCreateURR(ie.NewURRID(1), ie.NewMeasurementMethod(false, true, false), ie.New(ie.ReportingTriggers, []byte{0, 0})), nil)
 	if err == nil {
 		t.Fatal("accepted empty mandatory reporting triggers")
 	}

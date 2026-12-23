@@ -28,7 +28,7 @@ func (conn *PfcpConnection) deferredUsageResponse(msg message.Message, finalize 
 
 // Final usage is the only response work that waits for reclamation. State and
 // admission have already committed. A duplicate finds the nil cached outcome
-// and is dropped while this one response waits (TS 29.244 V20.1.0 clause 6.4).
+// and is dropped while this one response waits (TS 29.244 V20.2.0 clause 6.4).
 func (conn *PfcpConnection) completeUsageResponse(response *usageResponse, key requestKey, digest [32]byte, peer *net.UDPAddr, entity string, assoc *NodeAssociation, trace bool, started time.Time) {
 	var err error
 	select {

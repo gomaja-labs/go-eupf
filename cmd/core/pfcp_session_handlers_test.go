@@ -30,7 +30,7 @@ func TestHeartbeat(t *testing.T) {
 			addr: NewNodeAssociation("test-node", ""),
 		},
 		profile: DefaultProfile{},
-		// TS 29.244 V20.1.0 clause 8.2.65: the response carries a valid entity start time.
+		// TS 29.244 V20.2.0 clause 8.2.65: the response carries a valid entity start time.
 		RecoveryTimestamp: time.Now(),
 	}
 	hbReq := message.NewHeartbeatRequest(0,
@@ -191,7 +191,7 @@ func SendDefaulMappingPdrs(t *testing.T, pfcpConn *PfcpConnection, smfIP string)
 		),
 	)
 
-	// Request with TEID. TS 29.244 V20.1.0 clause 8.2.3 requires the IPv4 family bit.
+	// Request with TEID. TS 29.244 V20.2.0 clause 8.2.3 requires the IPv4 family bit.
 	seReqPre2 := restorationEstablishmentRequest(3, 1,
 		ie.NewNodeIDFQDN("test"),
 		ie.NewFSEID(2, net.ParseIP(smfIP), nil),
@@ -477,7 +477,7 @@ func TestTEIDAllocationInSessionEstablishmentResponse(t *testing.T) {
 	}
 	pfcpConn.ResourceManager = resourceManager
 
-	fteid1 := ie.NewFTEID(0x05, 0, nil, nil, 0) // TS 29.244 V20.1.0 clause 8.2.3: CH and IPv4.
+	fteid1 := ie.NewFTEID(0x05, 0, nil, nil, 0) // TS 29.244 V20.2.0 clause 8.2.3: CH and IPv4.
 	createPDR1 := ie.NewCreatePDR(
 		ie.NewPDRID(1),
 		ie.NewPDI(
@@ -540,12 +540,7 @@ func TestTEIDAllocationInSessionEstablishmentResponse(t *testing.T) {
 		if len(fields.FTEID) != 1 {
 			t.Fatalf("F-TEID count: %d", len(fields.FTEID))
 		}
-		fteid := fields.FTEID[0]
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		teid, err := fteid.FTEID()
+		teid, err := fields.FTEID[0].FTEID()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -617,14 +612,9 @@ func TestIPAllocationInSessionEstablishmentResponse(t *testing.T) {
 			if len(fields.UEIPAddress) != 1 {
 				t.Fatalf("UE address count: %d", len(fields.UEIPAddress))
 			}
-			ueipType := fields.UEIPAddress[0]
+			ueip, err := fields.UEIPAddress[0].UEIPAddress()
 			if err != nil {
-				t.Errorf("FindByType err: %v", err)
-			}
-
-			ueip, err := ueipType.UEIPAddress()
-			if err != nil {
-				t.Errorf("UEIPAddress err: %v", err)
+				t.Fatalf("UEIPAddress err: %v", err)
 			}
 
 			if ueip.IPv4Address == nil {
@@ -735,7 +725,7 @@ func TestHandlePfcpSessionModificationRequestWithURR(t *testing.T) {
 	// modReq = message.NewSessionModificationRequest(2, 1,
 	// 	ie.NewUpdateURR(
 	// 		ie.NewURRID(0xf),
-	// 		ie.NewMeasurementMethod(1, 1, 1),
+	// 		ie.NewMeasurementMethod(true, true, true),
 	// 	),
 	// )
 	// _, err = HandlePfcpSessionModificationRequest(pfcpConn, modReq, smfIP)
@@ -997,7 +987,7 @@ func TestHandlePfcpSessionEstablishmentRequestWithTrace(t *testing.T) {
 }
 
 // restorationEstablishmentRequest gives fixed F-TEIDs in these fixtures their
-// required restoration context (TS 29.244 V20.1.0 clause 5.5.1).
+// required restoration context (TS 29.244 V20.2.0 clause 5.5.1).
 func restorationEstablishmentRequest(seid uint64, sequence uint32, children ...*ie.IE) *message.SessionEstablishmentRequest {
 	return message.NewSessionEstablishmentRequest(seid, sequence, append(children, ie.NewPFCPSEReqFlags(1))...)
 }
