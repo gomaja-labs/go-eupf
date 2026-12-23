@@ -11,7 +11,8 @@ change `heartbeat_timeout` and `association_setup_timeout` while running.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `pfcp_peer_allow_list` | `[]` | Source IP addresses or CIDR networks admitted before decoding any PFCP datagram. Empty admits every source, including unknown heartbeat peers. Restrict this list or isolate the PFCP network when peers are untrusted. |
+| `pfcp_peer_allow_list` | `[]` | Source IP addresses or CIDR networks admitted before decoding any PFCP datagram. An empty list is accepted by default only when every enabled listener resolves to loopback. |
+| `pfcp_allow_any_peer` | `false` | Permit an empty list on wildcard or non-loopback N4, Sxa and Sxb listeners. This admits every source, including unknown heartbeat peers. A nonempty list still applies. |
 | `pfcp_request_timeout` | `5` | T1 in seconds for originated requests other than heartbeat. Range 1–3600; zero selects 5. |
 | `pfcp_request_retries` | `3` | N1 retransmissions after the initial request, 0–100. Zero sends once. |
 | `pfcp_response_retention` | `60` | Duplicate request response cache lifetime in seconds, 20–86400. Zero selects 60. Must cover the configured local retry windows; align it with the peer's maximum retransmission window too. |

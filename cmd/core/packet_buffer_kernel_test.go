@@ -749,3 +749,45 @@ func TestPacketBufferReclamationWaitsForUnreadRecords(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 }
+
+// TS 29.244 §6.3.4.3. The accepted deletion must also retire the BUFF
+// lifetime after producer grace, without triggering process supervision.
+func TestPFCPDeleteBufferingSession(t *testing.T) {
+	for _, queued := range []bool{false, true} {
+		t.Run(map[bool]string{false: "empty", true: "queued"}[queued], func(t *testing.T) {
+			plane, buffering, conn, assoc, session, peer := publishPacketBufferFixture(t)
+			owner := session.buffers.owner
+			if queued {
+				firstBufferReport(t, plane, conn, assoc, peer, 100)
+				waitBufferStorage(t, buffering, 1)
+			}
+			req := message.NewSessionDeletionRequest(session.LocalSEID, 321)
+			conn.Handle(protocolWire(t, req), peer.LocalAddr().(*net.UDPAddr))
+			resp, ok := identityRead(t, peer).(*message.SessionDeletionResponse)
+			if !ok || resp.SEID() != session.RemoteSEID || resp.Sequence() != req.Sequence() {
+				t.Fatalf("unexpected deletion response: %v", resp)
+			}
+			if cause, err := resp.Cause.Cause(); err != nil || cause != ie.CauseRequestAccepted {
+				t.Fatalf("deletion rejected: cause=%d err=%v", cause, err)
+			}
+			deadline := time.After(3 * time.Second)
+			for {
+				conn.stateMu.RLock()
+				_, present := assoc.Sessions[session.LocalSEID]
+				released := owner.graced && owner.released
+				conn.stateMu.RUnlock()
+				if !present && released {
+					break
+				}
+				select {
+				case err := <-buffering.Failures():
+					t.Fatalf("terminal buffering error after accepted deletion: %v", err)
+				case <-deadline:
+					t.Fatal("buffering session was not retired after grace")
+				case <-time.After(time.Millisecond):
+				}
+			}
+			waitBufferStorage(t, buffering, 0)
+		})
+	}
+}

@@ -97,7 +97,7 @@ static __always_inline enum xdp_action send_to_gtp_tunnel(struct packet_context 
 
     upf_printk("upf: send gtp pdu %pI4 -> %pI4", &ctx->ip4->saddr, &ctx->ip4->daddr);
     increment_counter(ctx->n3_n6_counter, tx_n3);
-    return route_ipv4(ctx->xdp_ctx, ctx->eth, ctx->ip4);
+    return route_ipv4(ctx, 0);
 }
 
 struct pdi_packet {
@@ -644,11 +644,11 @@ static __noinline enum xdp_action handle_gtp_packet(struct packet_context *ctx) 
     if (ctx->ip4) {
         increment_counter(ctx->n3_n6_counter, tx_n6);
         update_tos_ipv4(ctx->ip4, tos);
-        return route_ipv4(ctx->xdp_ctx, ctx->eth, ctx->ip4);
+        return route_ipv4(ctx, 0);
     } else if (ctx->ip6) {
         increment_counter(ctx->n3_n6_counter, tx_n6);
         update_tos_ipv6(ctx->ip6, tos);
-        return route_ipv6(ctx->xdp_ctx, ctx->eth, ctx->ip6);
+        return route_ipv6(ctx, 0);
     }
 
     return XDP_ABORTED;
@@ -723,7 +723,7 @@ static __noinline enum xdp_action handle_end_marker(struct packet_context *ctx) 
     __u32 local=far->destination_interface_present && far->destination_interface==3 ? global_config.n3_ipv4_address : global_config.n9_ipv4_address;
     update_gtp_tunnel(ctx,local,far->remoteip,0,far->teid);
     if (is_local_ip(ctx->ip4->daddr)) return UPF_LOCAL_TUNNEL;
-    return route_ipv4(ctx->xdp_ctx,ctx->eth,ctx->ip4);
+    return route_ipv4(ctx, 0);
 }
 
 static __always_inline enum xdp_action handle_gtpu(struct packet_context *ctx) {
@@ -957,7 +957,7 @@ static __always_inline enum xdp_action finish_gtp_forwarding(struct packet_conte
             if (add_gtp_over_ip4_headers(ctx,global_config.n3_ipv4_address,far->remoteip,tos,marking&0x7f,far->teid,ctx->nr_flag && (marking&0x80))) return XDP_ABORTED;
             if (is_local_ip(ctx->ip4->daddr)) return UPF_LOCAL_TUNNEL;
             if (!output) increment_counter(ctx->n3_n6_counter,tx_n3);
-            return route_ipv4_output(ctx->xdp_ctx,ctx->eth,ctx->ip4,output);
+            return route_ipv4(ctx, output);
         }
         // TS 29.244 V20.1.0 clause 5.17.3 applies the same container
         // mapping to G-PDUs and End Markers on forwarding tunnels.
@@ -1031,11 +1031,11 @@ static __always_inline enum xdp_action finish_gtp_forwarding(struct packet_conte
     if (ctx->ip4) {
         if (!output) increment_counter(ctx->n3_n6_counter, tx_n6);
         update_tos_ipv4(ctx->ip4, tos);
-        return route_ipv4_output(ctx->xdp_ctx, ctx->eth, ctx->ip4,output);
+        return route_ipv4(ctx, output);
     } else if (ctx->ip6) {
         if (!output) increment_counter(ctx->n3_n6_counter, tx_n6);
         update_tos_ipv6(ctx->ip6, tos);
-        return route_ipv6_output(ctx->xdp_ctx, ctx->eth, ctx->ip6,output);
+        return route_ipv6(ctx, output);
     }
 
     return XDP_ABORTED;

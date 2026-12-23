@@ -78,6 +78,7 @@ type UpfConfig struct {
 	BufferPackets             uint32   `mapstructure:"buffer_packets" json:"buffer_packets"`
 	BufferPerSession          uint32   `mapstructure:"buffer_per_session" json:"buffer_per_session"`
 	BufferRetentionSeconds    uint32   `mapstructure:"buffer_retention_seconds" json:"buffer_retention_seconds"`
+	PfcpAllowAnyPeer          bool     `mapstructure:"pfcp_allow_any_peer" json:"pfcp_allow_any_peer"`
 	PfcpPeerAllowList         []string `mapstructure:"pfcp_peer_allow_list" json:"pfcp_peer_allow_list"`
 	PfcpRequestTimeout        uint32   `mapstructure:"pfcp_request_timeout" json:"pfcp_request_timeout"`
 	PfcpRequestRetries        uint32   `mapstructure:"pfcp_request_retries" json:"pfcp_request_retries"`
@@ -211,7 +212,8 @@ func defineFlags() {
 	pflag.Uint32("urrsize", 0, "Maximum committed live URR rules; replacement slots are additional")
 	pflag.Uint32("pdrsize", 0, "Size of the PDR ebpf map")
 	pflag.Uint32("maxsessions", 65535, "Maximum number of sessions")
-	pflag.StringSlice("pfcp-peer-allow-list", nil, "Allowed PFCP peer IP addresses or CIDR networks; empty admits all")
+	pflag.StringSlice("pfcp-peer-allow-list", nil, "Allowed PFCP peer IP addresses or CIDR networks (required off loopback)")
+	pflag.Bool("pfcp-allow-any-peer", false, "Permit an empty PFCP peer allow-list off loopback")
 	pflag.Uint32("pfcp-request-timeout", 5, "PFCP T1 timeout in seconds")
 	pflag.Uint32("pfcp-request-retries", 3, "PFCP N1 retransmissions after the initial request")
 	pflag.Uint32("pfcp-response-retention", 60, "Duplicate PFCP request response retention in seconds")
@@ -323,6 +325,7 @@ func initCommonConfig() error {
 	_ = commonConfigV.BindPFlag("urr_map_size", pflag.Lookup("urrsize"))
 	_ = commonConfigV.BindPFlag("pdr_map_size", pflag.Lookup("pdrsize"))
 	_ = commonConfigV.BindPFlag("max_sessions", pflag.Lookup("maxsessions"))
+	_ = commonConfigV.BindPFlag("pfcp_allow_any_peer", pflag.Lookup("pfcp-allow-any-peer"))
 	_ = commonConfigV.BindPFlag("pfcp_peer_allow_list", pflag.Lookup("pfcp-peer-allow-list"))
 	_ = commonConfigV.BindPFlag("pfcp_request_timeout", pflag.Lookup("pfcp-request-timeout"))
 	_ = commonConfigV.BindPFlag("pfcp_request_retries", pflag.Lookup("pfcp-request-retries"))

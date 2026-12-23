@@ -13,6 +13,14 @@ See [advertised-address configuration](../advertised-addresses.md) for namespace
 or external-address deployments, and [deferred deployment requests](../roadmap.md)
 for the scope of the CNI, simulator and managed-cluster routing work.
 
+## PFCP peer admission
+
+Before upgrading, set `pfcp_peer_allow_list` to the source IPs or CIDRs of the SMF and any Sxa or Sxb peers as seen by eUPF. The same list applies to all three listeners. Wildcard binds such as `:8805` require a list even if the host has only one interface.
+
+Replace the example addresses in Helm values before installing. The base chart binds to loopback, so set both `env.UPF_PFCP_ADDRESS` and `env.UPF_PFCP_PEER_ALLOW_LIST` for remote peers. Compose reads `UPF_PFCP_PEER_ALLOW_LIST` from the environment, for example `export UPF_PFCP_PEER_ALLOW_LIST=192.0.2.10,192.0.2.11`.
+
+For an isolated lab with trusted sources, `pfcp_allow_any_peer: true`, `UPF_PFCP_ALLOW_ANY_PEER=true` or `--pfcp-allow-any-peer` permits an empty list. A configured list still restricts traffic.
+
 ## Docker-compose deployments
 
 | 5G Core | RAN | Options | Deployment description |

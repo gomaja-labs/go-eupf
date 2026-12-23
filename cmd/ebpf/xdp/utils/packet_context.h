@@ -40,6 +40,7 @@ struct packet_context {
     __u8 locally_generated;
     __u8 source_interface;
     __u8 nr_flag;
+    __u8 decapsulated;
     __u16 source_port;
     __u16 destination_port;
     __u8 ports_present;

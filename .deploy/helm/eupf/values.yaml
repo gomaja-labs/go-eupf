@@ -89,7 +89,8 @@ defaultEnv:
   # Local inactivity release in seconds (independent of the CP timer); zero disables.
   UPF_INACTIVITY_RELEASE_TIMEOUT: "0"
   UPF_API_ADDRESS: ":8080"
-  UPF_PFCP_ADDRESS: ":8805"
+  # To admit a remote SMF, override both settings in env below.
+  UPF_PFCP_ADDRESS: "127.0.0.1:8805"
   UPF_METRICS_ADDRESS: ":9090"
   UPF_PFCP_NODE_ID: $(MY_POD_IP)
   UPF_N3_ADDRESS: $(MY_POD_IP)
@@ -98,6 +99,8 @@ defaultEnv:
 env: {}
   # UPF_INTERFACE_NAME: eth0,n6
   # UPF_LOGGING_LEVEL: debug
+  # UPF_PFCP_ADDRESS: ":8805"
+  # UPF_PFCP_PEER_ALLOW_LIST: "192.0.2.10,192.0.2.11"
 
 # eUPF configuration source.
 # enabled=false (default): configure via UPF_* environment variables
@@ -123,6 +126,7 @@ config:
     #   inactivity_release_timeout: 0
     #   api_address: :8080
     #   pfcp_address: :8805
+    #   pfcp_peer_allow_list: [192.0.2.10]
     #   metrics_address: :9090
 
 # create config maps

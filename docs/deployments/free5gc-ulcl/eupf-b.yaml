@@ -40,6 +40,7 @@ config:
       interface_name: [n3, n6]
       api_address: :8080
       pfcp_address: 10.100.50.241:8805
+      pfcp_peer_allow_list: [10.100.50.244]
       metrics_address: :9090
       n3_address: 10.100.50.233
       gtp_peer: [10.100.50.226:2152, 10.100.50.227:2152]

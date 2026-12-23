@@ -45,6 +45,11 @@ func setupTestNetwork() error {
 		{"link", "add", "test-egress", "type", "veth", "peer", "name", "test-peer"},
 		{"link", "set", "test-egress", "up"}, {"link", "set", "test-peer", "up"},
 		{"addr", "add", "198.18.1.1/24", "dev", "test-egress"},
+		// Classification tests need a routable destination. Leave neighbours
+		// unresolved for XDP_PASS unless a test installs a more specific route.
+		{"route", "add", "198.51.100.0/23", "dev", "test-egress"},
+		// The MTU test temporarily disables IPv6 on test-egress.
+		{"-6", "route", "add", "2001:db8::/63", "dev", "test-peer"},
 		{"route", "add", "10.3.0.0/24", "dev", "test-egress"},
 		{"route", "add", "1.1.1.1/32", "dev", "test-egress"},
 		{"route", "add", "192.0.2.0/24", "dev", "test-egress"},

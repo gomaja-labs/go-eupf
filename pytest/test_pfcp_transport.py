@@ -30,9 +30,24 @@ def heartbeat():
     ])
 
 
-def test_unknown_peer_heartbeat(server):
+def test_pfcp_wildcard_requires_peer_policy():
+    binary = os.environ.get("EUPF_REGRESSION_BINARY")
+    if not binary:
+        pytest.skip("set EUPF_REGRESSION_BINARY inside the development container")
+    result = subprocess.run([binary, "--paddr", ":8805"], timeout=10,
+                            capture_output=True, text=True, check=False)
+    assert result.returncode != 0
+    assert "pfcp_peer_allow_list" in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("extra", [
+    (),
+    ("--paddr", ":8805", "--pfcp-peer-allow-list", "127.0.0.0/8"),
+    ("--paddr", ":8805", "--pfcp-allow-any-peer"),
+])
+def test_unknown_peer_heartbeat(server, extra):
     # TS 29.244 V20.1.0 clause 6.2.2.2, including peers with no association.
-    remote = Peer(server())
+    remote = Peer(server(extra))
     try:
         response = remote.request(heartbeat())
         assert response.message_type == 2

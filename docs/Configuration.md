@@ -43,7 +43,8 @@ Rule map sizes are admission capacities, with extra physical slots described bel
 | `buffer_packets` | `UPF_BUFFER_PACKETS` | `--buffer-packets` | `4096` | 0 selects 4096; 1–65536 | Restart | defaultEnv.UPF_BUFFER_PACKETS = 4096 | Process-wide retained Ethernet-frame slots (2048 bytes per frame). |
 | `buffer_per_session` | `UPF_BUFFER_PER_SESSION` | `--buffer-per-session` | `4` | 0 selects 4; 1–64 and no greater than buffer_packets | Restart | defaultEnv.UPF_BUFFER_PER_SESSION = 4 | Retained-packet ceiling per session across its FARs. |
 | `buffer_retention_seconds` | `UPF_BUFFER_RETENTION_SECONDS` | `--buffer-retention-seconds` | `30` | 0 selects 30; 1–86400 seconds | Restart | defaultEnv.UPF_BUFFER_RETENTION_SECONDS = 30 | Ordinary buffering and output-retry retention. |
-| `pfcp_peer_allow_list` | `UPF_PFCP_PEER_ALLOW_LIST` | `--pfcp-peer-allow-list` | `[]` | IP address / CIDR list; empty admits all sources | Restart | env | Source-address policy applied before PFCP decoding. |
+| `pfcp_peer_allow_list` | `UPF_PFCP_PEER_ALLOW_LIST` | `--pfcp-peer-allow-list` | `[]` | IP address / CIDR list | Restart | env | Required for non-loopback N4, Sxa or Sxb unless explicitly opted out. Applied before PFCP decoding. |
+| `pfcp_allow_any_peer` | `UPF_PFCP_ALLOW_ANY_PEER` | `--pfcp-allow-any-peer` | `false` | boolean | Restart | env | Permit an empty list off loopback. A configured list still applies. |
 | `pfcp_request_timeout` | `UPF_PFCP_REQUEST_TIMEOUT` | `--pfcp-request-timeout` | `5` | 0 selects 5; 1–3600 seconds | Restart | env | T1 for originated requests other than heartbeats. |
 | `pfcp_request_retries` | `UPF_PFCP_REQUEST_RETRIES` | `--pfcp-request-retries` | `3` | 0–100 retransmissions | Restart | env | N1 retransmissions after the initial request. |
 | `pfcp_response_retention` | `UPF_PFCP_RESPONSE_RETENTION` | `--pfcp-response-retention` | `60` | 0 selects 60; 20–86400 seconds; covers both local retry windows | Restart | env | Duplicate-request outcome retention. |
@@ -59,7 +60,7 @@ Rule map sizes are admission capacities, with extra physical slots described bel
 | `api_token` | `UPF_API_TOKEN` | `--api-token` | `""` | Empty only on loopback; otherwise HTTP token68 characters | Restart | api.token / api.existingSecret (generated when unset) | Bearer token for management and Swagger routes; health is public. |
 | `api_allowed_origins` | `UPF_API_ALLOWED_ORIGINS` | `--api-allowed-origins` | `[]` | Explicit HTTP(S) origin list, no wildcards, paths, queries or credentials | Restart | env | Explicit management API CORS allow list. |
 | `api_address` | `UPF_API_ADDRESS` | `--aaddr` | `127.0.0.1:8080` | host:port | Restart | defaultEnv.UPF_API_ADDRESS = :8080 | Management REST listener. |
-| `pfcp_address` | `UPF_PFCP_ADDRESS` | `--paddr` | `127.0.0.1:8805` | host:port | REST PFCP section or restart | defaultEnv.UPF_PFCP_ADDRESS = :8805 | N4 PFCP listener. |
+| `pfcp_address` | `UPF_PFCP_ADDRESS` | `--paddr` | `127.0.0.1:8805` | host:port | REST PFCP section or restart | defaultEnv.UPF_PFCP_ADDRESS = 127.0.0.1:8805 | N4 PFCP listener. |
 | `pfcp_node_id` | `UPF_PFCP_NODE_ID` | `--nodeid` | `127.0.0.1` | Hostname or IP address | REST PFCP section or restart | defaultEnv.UPF_PFCP_NODE_ID = pod IP | N4 Node ID. |
 | `pfcp_remote_node` | `UPF_PFCP_REMOTE_NODE` | `--pfcprnode` | `[]` | Hostname / IP address list; empty starts no outgoing associations | REST PFCP section or restart | env | Remote N4 peers for UP-initiated association setup. |
 | `sxa_remote_node` | `UPF_SXA_REMOTE_NODE` | `--sxanode` | `[]` | Hostname / IP address list; empty starts no outgoing associations | REST PFCP section or restart | env | Remote Sxa peers for UP-initiated association setup. |
@@ -225,6 +226,7 @@ UPF_INTERFACE_NAME="eth0,n6"
 UPF_XDP_ATTACH_MODE=generic
 UPF_API_ADDRESS=127.0.0.1:8081
 UPF_PFCP_ADDRESS=:8806
+UPF_PFCP_PEER_ALLOW_LIST=10.100.50.244
 UPF_METRICS_ADDRESS=:9091
 UPF_PFCP_NODE_ID=10.100.50.241  # address on n4 interface
 UPF_N3_ADDRESS=10.100.50.233
@@ -239,6 +241,7 @@ eupf \
  --iface n6 \
  --attach generic \
  --aaddr 127.0.0.1:8081 \
+ --pfcp-peer-allow-list 10.100.50.244 \
  --paddr :8086 \
  --nodeid 127.0.0.1 \
  --maddr :9090 \

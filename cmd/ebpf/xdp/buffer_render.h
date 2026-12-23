@@ -79,7 +79,7 @@ int upf_buffer_render_func(struct xdp_md *xdp) {
         __u8 tos=marking>>8 ? marking>>8 : far->transport_level_marking>>8;
         if (add_gtp_over_ip4_headers(&packet,global_config.n3_ipv4_address,far->remoteip,tos,marking&0x7f,far->teid,nr && (marking&0x80))) { BUFFER_RETURN(xdp,XDP_ABORTED); }
         if (is_local_ip(packet.ip4->daddr)) action=UPF_LOCAL_TUNNEL;
-        else action=route_ipv4_output(xdp,packet.eth,packet.ip4,&output);
+        else action=route_ipv4(&packet, &output);
     }
 done:
 #ifdef BUFFER_CONTINUATION

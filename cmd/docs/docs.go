@@ -1204,6 +1204,9 @@ const docTemplate = `{
                 "pfcp_address": {
                     "type": "string"
                 },
+                "pfcp_allow_any_peer": {
+                    "type": "boolean"
+                },
                 "pfcp_max_associations": {
                     "type": "integer"
                 },

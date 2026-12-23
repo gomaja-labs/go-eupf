@@ -28,7 +28,7 @@ services:
     image: ghcr.io/gomaja-labs/go-eupf:main
     privileged: true
     network_mode: "host"
-    command: --iface ens64f0np0 --n3addr 10.100.200.14 --nodeid 10.100.200.14 --paddr :8805 --attach native --loglvl debug
+    command: --iface ens64f0np0 --n3addr 10.100.200.14 --nodeid 10.100.200.14 --paddr :8805 --pfcp-peer-allow-list 10.100.200.13 --attach native --loglvl debug
     environment:
       GIN_MODE: release
     ulimits:

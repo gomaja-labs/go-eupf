@@ -41,7 +41,10 @@ static __always_inline enum xdp_action do_route(struct xdp_md *ctx, struct ethhd
     return action == XDP_REDIRECT ? XDP_REDIRECT : XDP_ABORTED;
 }
 
-static __always_inline enum xdp_action route_ipv4_output(struct xdp_md *ctx, struct ethhdr *eth, struct iphdr *ip4, __u32 *output) {
+static __always_inline enum xdp_action route_ipv4(struct packet_context *packet, __u32 *output) {
+    struct xdp_md *ctx = packet->xdp_ctx;
+    struct ethhdr *eth = packet->eth;
+    struct iphdr *ip4 = packet->ip4;
     const __u32 key = 0;
     struct route_stat *statistic = bpf_map_lookup_elem(&upf_route_stat, &key);
     if (!statistic) {
@@ -68,7 +71,7 @@ static __always_inline enum xdp_action route_ipv4_output(struct xdp_md *ctx, str
             upf_printk("upf: bpf_fib_lookup3 %pI4 -> %pI4: h_vlan_proto: %d", &ip4->saddr, &ip4->daddr, fib_params.h_vlan_proto);
             // RFC 1812 section 5.3.1: let the kernel generate Time Exceeded
             // for an exhausted packet; decrement only on successful redirect.
-            if (ip4->ttl <= 1) return XDP_PASS;
+            if (ip4->ttl <= 1) break;
             __u16 old = *(__u16 *)&ip4->ttl;
             ip4->ttl--;
             ipv4_csum_replace(&ip4->check, old, *(__u16 *)&ip4->ttl);
@@ -103,12 +106,28 @@ static __always_inline enum xdp_action route_ipv4_output(struct xdp_md *ctx, str
         case BPF_FIB_LKUP_RET_FRAG_NEEDED:
         default:
             upf_printk("upf: bpf_fib_lookup %pI4 -> %pI4: %d", &ip4->saddr, &ip4->daddr, rc);
-            statistic->fib_lookup_ip4_error_pass += 1;
-            return XDP_PASS; /* Let's kernel takes care */
+            break;
     }
+
+    // A default route can hide a locally deliverable destination (RFC 1812
+    // sections 2.2.5, 5.2.3 and 5.3.5). Check the original destination, not
+    // the next hop returned by the FIB, on every fallback to the host stack.
+    __u32 dst = bpf_ntohl(ip4->daddr);
+    if (packet->decapsulated &&
+        (rc == BPF_FIB_LKUP_RET_NOT_FWDED || rc == BPF_FIB_LKUP_RET_FWD_DISABLED ||
+         dst == 0 || dst == 0xffffffff || (dst & 0xf0000000) == 0xe0000000)) {
+        statistic->fib_lookup_ip4_error_drop++;
+        return XDP_DROP;
+    }
+    if (rc != BPF_FIB_LKUP_RET_SUCCESS)
+        statistic->fib_lookup_ip4_error_pass++;
+    return XDP_PASS;
 }
 
-static __always_inline enum xdp_action route_ipv6_output(struct xdp_md *ctx, struct ethhdr *eth, struct ipv6hdr *ip6, __u32 *output) {
+static __always_inline enum xdp_action route_ipv6(struct packet_context *packet, __u32 *output) {
+    struct xdp_md *ctx = packet->xdp_ctx;
+    struct ethhdr *eth = packet->eth;
+    struct ipv6hdr *ip6 = packet->ip6;
     const __u32 key = 0;
     struct route_stat *statistic = bpf_map_lookup_elem(&upf_route_stat, &key);
     if (!statistic) {
@@ -130,6 +149,12 @@ static __always_inline enum xdp_action route_ipv6_output(struct xdp_md *ctx, str
     fib_params.ifindex = ctx->ingress_ifindex;
 
     int rc = bpf_fib_lookup(ctx, &fib_params, sizeof(fib_params), 0 /*BPF_FIB_LOOKUP_OUTPUT*/);
+    // With forwarding disabled the lookup stops before checking local routes.
+    if (packet->decapsulated &&
+        (rc == BPF_FIB_LKUP_RET_NOT_FWDED || rc == BPF_FIB_LKUP_RET_FWD_DISABLED)) {
+        statistic->fib_lookup_ip6_error_drop++;
+        return XDP_DROP;
+    }
     switch (rc) {
         case BPF_FIB_LKUP_RET_SUCCESS:
             upf_printk("upf: bpf_fib_lookup %pI6c -> %pI6c: nexthop: %pI6c", &ip6->saddr, &ip6->daddr, &fib_params.ipv6_dst);
@@ -168,11 +193,4 @@ static __always_inline enum xdp_action route_ipv6_output(struct xdp_md *ctx, str
             statistic->fib_lookup_ip6_error_pass += 1;
             return XDP_PASS; /* Let's kernel takes care */
     }
-}
-
-static __always_inline enum xdp_action route_ipv4(struct xdp_md *ctx, struct ethhdr *eth, struct iphdr *ip4) {
-    return route_ipv4_output(ctx,eth,ip4,0);
-}
-static __always_inline enum xdp_action route_ipv6(struct xdp_md *ctx, struct ethhdr *eth, struct ipv6hdr *ip6) {
-    return route_ipv6_output(ctx,eth,ip6,0);
 }
