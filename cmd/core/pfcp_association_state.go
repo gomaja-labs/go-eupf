@@ -181,7 +181,7 @@ func (conn *PfcpConnection) serviceHeartbeats(now time.Time) {
 	outgoing := conn.serviceReleasesLocked(now)
 	var peers []string
 	for addr, assoc := range conn.NodeAssociations {
-		if !assoc.releaseDeadline.IsZero() || assoc.cleaning || assoc.enhancedRelease != 0 {
+		if assoc.releasing() {
 			continue
 		}
 		if !assoc.failedAt.IsZero() && now.Sub(assoc.failedAt) >= conn.heartbeatGrace {
@@ -220,7 +220,7 @@ func (conn *PfcpConnection) heartbeatFailed(addr string, expected ...*NodeAssoci
 			return
 		}
 		assoc.heartbeatInFlight = false
-		if !assoc.releaseDeadline.IsZero() || assoc.cleaning || assoc.enhancedRelease != 0 {
+		if assoc.releasing() {
 			return
 		}
 		if assoc.failedAt.IsZero() {
@@ -305,11 +305,14 @@ func (conn *PfcpConnection) AssociationSnapshots() map[string]*NodeAssociation {
 		copy := *assoc
 		copy.CPFeatures = append([]byte(nil), assoc.CPFeatures...)
 		copy.UPFeatures = append([]byte(nil), assoc.UPFeatures...)
+		copy.cleanupFailures = nil
+		copy.cleanupError = nil
+		copy.sessionIDs = nil
 		copy.sessionEntities = nil
 		copy.recoveries = nil
 		copy.Sessions = make(map[uint64]*Session, len(assoc.Sessions))
 		for seid, session := range assoc.Sessions {
-			copy.Sessions[seid] = cloneSession(session)
+			copy.Sessions[seid] = snapshotSession(session)
 		}
 		result[addr] = &copy
 	}
@@ -323,7 +326,17 @@ func cloneSession(session *Session) *Session {
 	copy.FARs = maps.Clone(session.FARs)
 	copy.QERs = maps.Clone(session.QERs)
 	copy.URRs = maps.Clone(session.URRs)
+	for id, far := range copy.FARs {
+		if far.BARID != nil {
+			bar := *far.BARID
+			far.BARID = &bar
+			copy.FARs[id] = far
+		}
+	}
 	for id, pdr := range copy.PDRs {
+		pdr.PdrInfo.AssignedIPv4 = slices.Clone(pdr.PdrInfo.AssignedIPv4)
+		pdr.PdrInfo.AssignedIPv6 = slices.Clone(pdr.PdrInfo.AssignedIPv6)
+		pdr.PdrInfo.AssignedIPv6Mask = slices.Clone(pdr.PdrInfo.AssignedIPv6Mask)
 		pdr.LocalFTEIDIPv4 = cloneIP(pdr.LocalFTEIDIPv4)
 		pdr.Ipv4 = append(net.IP(nil), pdr.Ipv4...)
 		pdr.Ipv6 = append(net.IP(nil), pdr.Ipv6...)

@@ -24,15 +24,16 @@ type PdrMapElement struct {
 // @Failure 404 {object} map[string]string
 // @Router /uplink_pdr_map/{id} [get]
 func (h *ApiHandler) getUplinkPdrValue(c *gin.Context) {
-	unlock := h.BpfObjects.LockRuleSnapshot()
-	defer unlock()
 	key, err := strconv.ParseUint(c.Param("id"), 10, 32)
-	if err != nil {
+	if err != nil || key == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid TEID"})
 		return
 	}
 	var value ebpf.IpEntrypointPdrInfo
-	if err := h.BpfObjects.LookupUplinkPDR(uint32(key), &value); err != nil {
+	unlock := h.BpfObjects.LockRuleSnapshot()
+	err = h.BpfObjects.LookupUplinkPDR(uint32(key), &value)
+	unlock()
+	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "no PDR list found"})
 		return
 	}
@@ -64,14 +65,14 @@ func (h *ApiHandler) setUplinkPdrValue(c *gin.Context) {
 // @Failure 404 {object} map[string]string
 // @Router /downlink_pdr_map/{id} [get]
 func (h *ApiHandler) getDownlinkPdrValue(c *gin.Context) {
-	unlock := h.BpfObjects.LockRuleSnapshot()
-	defer unlock()
 	ip := net.ParseIP(c.Param("id"))
 	if ip == nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid UE address"})
 		return
 	}
+	unlock := h.BpfObjects.LockRuleSnapshot()
 	value, err := h.BpfObjects.LookupDownlinkPDR(ip)
+	unlock()
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "no PDR list found"})
 		return

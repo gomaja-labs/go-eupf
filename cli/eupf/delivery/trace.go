@@ -55,7 +55,7 @@ func (cli *CLI) newTraceShowCmd() *cobra.Command {
 	return cmd
 }
 
-// trace set --imsi x --msisdn y
+// trace set --imsi x
 func (cli *CLI) newTraceSetCmd() *cobra.Command {
 	var imsi string
 	var msisdn string
@@ -63,11 +63,11 @@ func (cli *CLI) newTraceSetCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "set",
-		Short: "Start trace for IMSI and/or MSISDN",
-		Long:  "Start subscriber trace session. Use --imsi and/or --msisdn to filter, and --baseurl to override the eupf endpoint.",
+		Short: "Start trace for IMSI or MSISDN",
+		Long:  "Start subscriber trace session. Use either --imsi or --msisdn to filter, and --baseurl to override the eupf endpoint.",
 		Run: func(cmd *cobra.Command, args []string) {
-			if imsi == "" && msisdn == "" {
-				fmt.Fprintln(os.Stderr, "error: at least one of --imsi or --msisdn must be provided")
+			if (imsi == "") == (msisdn == "") {
+				fmt.Fprintln(os.Stderr, "error: exactly one of --imsi or --msisdn must be provided")
 				os.Exit(1)
 			}
 
@@ -91,7 +91,7 @@ func (cli *CLI) newTraceSetCmd() *cobra.Command {
 	return cmd
 }
 
-// trace stop --imsi x --msisdn y
+// trace stop --imsi x
 func (cli *CLI) newTraceStopCmd() *cobra.Command {
 	var imsi string
 	var msisdn string
@@ -99,11 +99,11 @@ func (cli *CLI) newTraceStopCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "stop",
-		Short: "Stop trace for IMSI and/or MSISDN",
-		Long:  "Stop subscriber trace session. Use --imsi and/or --msisdn to match, and --baseurl to override the eupf endpoint.",
+		Short: "Stop trace for IMSI or MSISDN",
+		Long:  "Stop subscriber trace session. Use either --imsi or --msisdn to match, and --baseurl to override the eupf endpoint.",
 		Run: func(cmd *cobra.Command, args []string) {
-			if imsi == "" && msisdn == "" {
-				fmt.Fprintln(os.Stderr, "error: at least one of --imsi or --msisdn must be provided")
+			if (imsi == "") == (msisdn == "") {
+				fmt.Fprintln(os.Stderr, "error: exactly one of --imsi or --msisdn must be provided")
 				os.Exit(1)
 			}
 

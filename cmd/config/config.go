@@ -199,7 +199,7 @@ func defineFlags() {
 	pflag.String("aaddr", "127.0.0.1:8080", "Address to bind api server to")
 	pflag.String("paddr", "127.0.0.1:8805", "Address to bind PFCP server to")
 	pflag.String("nodeid", "127.0.0.1", "PFCP Server Node ID")
-	pflag.String("maddr", ":9090", "Address to bind metrics server to")
+	pflag.String("maddr", "127.0.0.1:9090", "Address to bind metrics server to")
 	pflag.String("n3addr", "127.0.0.1", "Address for communication over N3 interface")
 	pflag.String("n9addr", "n3addr", "Address for communication over N9 interface")
 	pflag.String("n3advaddr", "n3addr", "Advertised address for communication over N3 interface")

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"sync"
 	"syscall"
 	"time"
 
@@ -30,26 +31,42 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-//go:generate go tool swag init --parseDependency --parseInternal --parseDepth 1 -g api/rest/handler.go
+//go:generate go tool swag init --propertyStrategy pascalcase --parseDependency --parseInternal --parseDepth 1 -g api/rest/handler.go
 
-func waitForAllAssocReleases(ctx context.Context, conns ...*core.PfcpConnection) error {
-	period := time.Duration(0)
-	releases := make([]*core.AssociationRelease, 0, len(conns))
+// The T1/N1 delivery and CP grace budget includes admission, capture and
+// transmission (TS 29.244 V20.2.0 clauses 6.2.7.3.1–2 and 6.4).
+func releaseAssociations(ctx context.Context, conns ...*core.PfcpConnection) error {
+	var period time.Duration
 	for _, conn := range conns {
-		releases = append(releases, conn.CurrentRelease())
 		period = max(period, conn.AssociationReleaseWaitTimeout())
 	}
 	ctx, cancel := context.WithTimeout(ctx, period+core.AssociationCleanupTimeout+200*time.Millisecond)
 	defer cancel()
+	releases := make([]*core.AssociationRelease, 0, len(conns))
+	for _, conn := range conns {
+		if conn == nil {
+			continue
+		}
+		release, err := conn.SendAssociationReleaseRequestContext(ctx)
+		if err != nil {
+			return fmt.Errorf("initiate association release: %w", err)
+		}
+		releases = append(releases, release)
+	}
+	return waitForReleases(ctx, releases)
+}
+
+func waitForReleases(ctx context.Context, releases []*core.AssociationRelease) error {
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		total := 0
 		for _, release := range releases {
-			if err := release.Err(); err != nil {
+			done, err := release.Poll(ctx)
+			if err != nil {
 				return err
 			}
-			if !release.Done() {
+			if !done {
 				total++
 			}
 		}
@@ -62,15 +79,6 @@ func waitForAllAssocReleases(ctx context.Context, conns ...*core.PfcpConnection)
 			return fmt.Errorf("wait for association/rule release: %w", ctx.Err())
 		case <-tick.C:
 		}
-	}
-}
-
-// safeReleaseConn starts the CP Release procedure and keeps associations and
-// rules until CP Release or the bounded graceful period (TS 29.244 V20.2.0
-// clause 6.2.7.3.1). Optional Sxa/Sxb connections may be nil.
-func safeReleaseConn(conn *core.PfcpConnection) {
-	if conn != nil {
-		conn.SendAssociationReleaseRequest()
 	}
 }
 
@@ -95,15 +103,21 @@ func main() {
 
 // supervise bounds shutdown including deferred resource cleanup. A timeout is a
 // real failure; normal signal handling lets run return after all defers finish.
-func supervise(ctx context.Context, run func(context.Context) error, timeout time.Duration) error {
+func supervise(ctx context.Context, run func(context.Context, func() time.Time) error, timeout time.Duration) error {
 	done := make(chan error, 1)
-	go func() { done <- run(ctx) }()
+	stopping := make(chan struct{})
+	deadline := sync.OnceValue(func() time.Time {
+		close(stopping)
+		return time.Now().Add(timeout)
+	})
+	go func() { done <- run(ctx, deadline) }()
 	select {
 	case err := <-done:
 		return err
 	case <-ctx.Done():
+	case <-stopping:
 	}
-	timer := time.NewTimer(timeout)
+	timer := time.NewTimer(time.Until(deadline()))
 	defer timer.Stop()
 	select {
 	case err := <-done:
@@ -113,8 +127,8 @@ func supervise(ctx context.Context, run func(context.Context) error, timeout tim
 	}
 }
 
-func run(ctx context.Context) (runErr error) {
-	resetAssociationChan := make(chan struct{}, 1)
+func run(ctx context.Context, deadline func() time.Time) (runErr error) {
+	resets := make(releaseRequests)
 
 	// Warning: inefficient log writing.
 	// As zerolog docs says: "Pretty logging on the console is made possible using the provided (but inefficient) zerolog.ConsoleWriter."
@@ -249,7 +263,7 @@ func run(ctx context.Context) (runErr error) {
 	links := make([]link.Link, 0, len(config.Conf.InterfaceName))
 	defer func() {
 		if err := bpfObjects.CloseDataPlaneLinks(&links); err != nil {
-			log.Error().Msgf("error closing link: %s", err.Error())
+			runErr = errors.Join(runErr, fmt.Errorf("detach dataplane links: %w", err))
 		}
 	}()
 
@@ -311,7 +325,6 @@ func run(ctx context.Context) (runErr error) {
 			connectors = append(connectors, c)
 		}
 		conn.SetRemoteNodes(connectors)
-		go conn.Run()
 		return conn, nil
 	}
 
@@ -419,7 +432,7 @@ func run(ctx context.Context) (runErr error) {
 		&config.Conf,
 		&links,
 		gtpPathManager,
-		resetAssociationChan,
+		resets.submit,
 	)
 
 	engine := h.InitRoutes()
@@ -438,69 +451,137 @@ func run(ctx context.Context) (runErr error) {
 			log.Warn().Msg("Management API uses plaintext HTTP: bearer tokens require equivalent transport security (RFC 6750 section 5.3)")
 		}
 	}
-	metricsSrv := server.New(config.Conf.MetricsAddress, metricsEngine)
+	metricsSrv := server.NewMetrics(config.Conf.MetricsAddress, metricsEngine)
 
 	serverErrors := make(chan error, 2)
-	go func() { serverErrors <- apiSrv.Run() }()
-	go startBufferingAfterAPI(ctx, apiSrv.Ready(), packetBuffers.Start)
-	go func() { serverErrors <- metricsSrv.Run() }()
-	defer func() {
-		shutdown, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		if err := errors.Join(apiSrv.Stop(shutdown), metricsSrv.Stop(shutdown)); err != nil {
-			log.Error().Err(err).Msg("HTTP shutdown failed")
-			runErr = errors.Join(runErr, err)
-		}
-	}()
-
-	runDone := make(chan struct{})
-	defer close(runDone)
-	defer func() {
-		packetBuffers.CancelPreparation()
-		beginShutdown(pfcpConn, sxaConn, sxbConn)
-	}()
-	go func() {
-		select {
-		case <-ctx.Done():
-			packetBuffers.CancelPreparation()
-		case <-runDone:
-		}
-	}()
-	go watchShutdown(ctx, runDone, pfcpConn, sxaConn, sxbConn)
-
-	assocReleaseFunc := func() error {
-		safeReleaseConn(pfcpConn)
-		safeReleaseConn(sxaConn)
-		safeReleaseConn(sxbConn)
-		// Signal cancellation initiates shutdown; it must not cancel the CP's
-		// opportunity to release. The separate supervisor bounds every defer.
-		return waitForAllAssocReleases(context.Background(), pfcpConn, sxaConn, sxbConn)
+	conns := []*core.PfcpConnection{pfcpConn, sxaConn, sxbConn}
+	release := func(ctx context.Context) error { return releaseAssociations(ctx, conns...) }
+	// Collect failure channels before any PFCP request can hold stateMu
+	// waiting for the API listener to start packet buffering.
+	events := serviceEvents{
+		resets:    resets,
+		buffering: packetBuffers.Failures(),
+		n4:        pfcpConn.Failures(),
+		sxa:       sxaConn.Failures(),
+		sxb:       sxbConn.Failures(),
+		http:      serverErrors,
 	}
+	for _, conn := range conns {
+		if conn != nil {
+			go conn.Run()
+		}
+	}
+	go func() { serverErrors <- runAPI(ctx, apiSrv, packetBuffers) }()
+	go func() { serverErrors <- metricsSrv.Run() }()
+	pending, err := events.wait(ctx, release)
+	h.BeginShutdown()
 
-	for {
-		select {
-		case err := <-packetBuffers.Failures():
-			return fmt.Errorf("packet buffering: %w", err)
-		case err := <-pfcpConn.Failures():
-			return err
-		case err := <-sxaConn.Failures():
-			return err
-		case err := <-sxbConn.Failures():
-			return err
-		case err := <-serverErrors:
-			if err != nil {
-				return fmt.Errorf("HTTP server: %w", err)
-			}
-		case <-ctx.Done():
-			log.Info().Msg("OS signal received. Initiating graceful shutdown...")
-			beginShutdown(pfcpConn, sxaConn, sxbConn)
-			return assocReleaseFunc()
-		case <-resetAssociationChan:
-			if err := assocReleaseFunc(); err != nil {
+	// Start the same process budget on a signal or a terminal service failure.
+	// The signal starts graceful release, it must not cancel the CP grace period.
+	// Reserve the last half-second for forced closes and deferred cleanup.
+	shutdown, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline().Add(-500*time.Millisecond))
+	defer cancel()
+	packetBuffers.CancelPreparation()
+	err = errors.Join(err, stopManagementRelease(shutdown, pending, conns...))
+	if err == nil {
+		log.Info().Msg("OS signal received. Initiating graceful shutdown...")
+		err = release(shutdown)
+	}
+	// Preserve read access during the CP grace period, then drain both
+	// listeners concurrently within what remains of the process budget.
+	err = errors.Join(err, stopHTTP(shutdown, apiSrv.Stop, metricsSrv.Stop))
+	return errors.Join(err, h.Drain(shutdown))
+}
+
+// An unbuffered handoff ties admission to the supervisor's lifetime. Only
+// the supervisor can acknowledge a request, including a coalesced one.
+type releaseRequests chan chan bool
+
+func (requests releaseRequests) submit(ctx context.Context) bool {
+	accepted := make(chan bool, 1)
+	timer := time.NewTimer(50 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case requests <- accepted:
+		// The receiving case always answers before processing any other event.
+		return <-accepted
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return false
+	}
+}
+
+type serviceEvents struct {
+	resets                        releaseRequests
+	buffering, n4, sxa, sxb, http <-chan error
+}
+
+// wait coalesces resets into one cancellable worker. Cache the failure
+// channels before entering the loop: obtaining one can take a PFCP state lock.
+func (e serviceEvents) wait(ctx context.Context, release func(context.Context) error) (<-chan struct{}, error) {
+	workerCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var pending <-chan struct{}
+	var again bool
+	start := func() {
+		done := make(chan struct{})
+		pending = done
+		go func() {
+			defer close(done)
+			if err := release(workerCtx); err != nil && !errors.Is(err, context.Canceled) {
 				log.Error().Err(err).Msg("Management association release did not finish within its wait budget")
 			}
+		}()
+	}
+	for {
+		select {
+		case err := <-e.buffering:
+			return pending, fmt.Errorf("packet buffering: %w", err)
+		case err := <-e.n4:
+			return pending, err
+		case err := <-e.sxa:
+			return pending, err
+		case err := <-e.sxb:
+			return pending, err
+		case err := <-e.http:
+			if err != nil {
+				return pending, fmt.Errorf("HTTP server: %w", err)
+			}
+		case <-ctx.Done():
+			return pending, nil
+		case accepted := <-e.resets:
+			if ctx.Err() != nil {
+				accepted <- false
+				return pending, nil
+			}
+			// A trigger arriving after membership was sampled needs a fresh pass,
+			// even if the worker has finished but its completion is still queued.
+			if pending == nil {
+				start()
+			} else {
+				again = true
+			}
+			accepted <- true
+		case <-pending:
+			pending = nil
+			if again && workerCtx.Err() == nil {
+				again = false
+				start()
+			}
 		}
 	}
+}
+
+func stopHTTP(ctx context.Context, api, metrics func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	var apiErr, metricsErr error
+	var wg sync.WaitGroup
+	wg.Go(func() { apiErr = api(ctx) })
+	wg.Go(func() { metricsErr = metrics(ctx) })
+	wg.Wait()
+	return errors.Join(apiErr, metricsErr)
 }
 
 func newStartupSdfListener(m *kernel.Map) (*ebpf.SdfNotifyListener, error) {
@@ -511,10 +592,28 @@ func newStartupSdfListener(m *kernel.Map) (*ebpf.SdfNotifyListener, error) {
 	return listener, nil
 }
 
-func beginShutdown(conns ...*core.PfcpConnection) {
+// Latch Setup refusal across all resource domains before waiting for a worker.
+// Only a successful handoff permits a second release. Listener shutdown still
+// runs when a lock or worker exhausts the shared deadline.
+func stopManagementRelease(ctx context.Context, pending <-chan struct{}, conns ...*core.PfcpConnection) error {
 	for _, conn := range conns {
-		conn.BeginShutdown()
+		if conn != nil {
+			conn.ResourceManager.BeginShutdown()
+		}
 	}
+	if pending != nil {
+		select {
+		case <-pending:
+		case <-ctx.Done():
+			return fmt.Errorf("stop management release: %w", ctx.Err())
+		}
+	}
+	for _, conn := range conns {
+		if err := conn.BeginShutdownContext(ctx); err != nil {
+			return fmt.Errorf("begin PFCP shutdown: %w", err)
+		}
+	}
+	return nil
 }
 
 func processShutdownTimeout(conf config.UpfConfig) time.Duration {
@@ -527,18 +626,6 @@ func processShutdownTimeout(conf config.UpfConfig) time.Duration {
 	period := min(8*time.Second, max(unit, ((window+unit-1)/unit)*unit))
 	// Delivery window, the full period at the CP, HTTP shutdown, scheduling slack.
 	return window + period + 4*time.Second
-}
-
-func watchShutdown(ctx context.Context, done <-chan struct{}, conns ...*core.PfcpConnection) {
-	select {
-	case <-done:
-		return
-	case <-ctx.Done():
-	}
-	beginShutdown(conns...)
-	for _, conn := range conns {
-		safeReleaseConn(conn)
-	}
 }
 
 // Growing PDR maps allocate entries after startup. Reserve a rounded allocation
@@ -565,6 +652,16 @@ func growingMapMemory(infos ...*kernel.MapInfo) (int64, error) {
 		total += int64(info.MaxEntries) * perEntry
 	}
 	return total, nil
+}
+
+func runAPI(ctx context.Context, api *server.Server, buffers *core.PacketBuffering) error {
+	// A failed bind never closes Ready. Wake early BUFF requests before
+	// reporting the error, independently of the supervisor's PFCP locks.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer buffers.CancelPreparation()
+	go startBufferingAfterAPI(ctx, api.Ready(), buffers.Start)
+	return api.Run()
 }
 
 // Use listener ownership directly: no connection, DNS lookup or polling is

@@ -3,6 +3,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"net"
 	"testing"
@@ -47,6 +48,11 @@ func TestRemovingDataPlaneInterfaceClosesXDPLink(t *testing.T) {
 	}
 	if len(links) != 1 || links[0] != l {
 		t.Fatal("retained interface lost its existing link")
+	}
+	stopped, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := BindDataPlaneInterfacesContext(stopped, bpf, &links, nil, "generic"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled edit reached link teardown: %v", err)
 	}
 	if err := BindDataPlaneInterfaces(bpf, &links, []string{"missing-test-interface"}, "generic"); err == nil {
 		t.Fatal("unknown interface accepted")

@@ -34,8 +34,6 @@ type FarMapElement struct {
 //	@Failure 404 {object} map[string]string
 //	@Router /far_map/{id} [get]
 func (h *ApiHandler) getFarValue(c *gin.Context) {
-	unlock := h.BpfObjects.LockRuleSnapshot()
-	defer unlock()
 	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
 	if err != nil {
 		log.Info().Msgf("Error converting id to uint32: %s", err.Error())
@@ -44,7 +42,10 @@ func (h *ApiHandler) getFarValue(c *gin.Context) {
 	}
 
 	var value ebpf.IpEntrypointFarInfo
-	if err = h.BpfObjects.FarMap.Lookup(uint32(id), &value); err != nil {
+	unlock := h.BpfObjects.LockRuleSnapshot()
+	err = h.BpfObjects.FarMap.Lookup(uint32(id), &value)
+	unlock()
+	if err != nil {
 		log.Printf("Error reading map: %s", err.Error())
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 		return

@@ -14,22 +14,46 @@ import (
 )
 
 // ListQerMapContent godoc
-//
-//	@Summary		List QER map content
-//	@Description	List QER map content
-//	@Tags			QER
-//	@Produce		json
-//	@Success		200	{object}	[]ebpf.QerMapElement
-//	@Router			/qer_map [get]
+// @Summary List QER slots in ascending ID order
+// @Tags QER
+// @Produce json
+// @Param limit query int false "Maximum rows per page" minimum(1) maximum(1000) default(100)
+// @Param offset query int false "Number of matching rows to skip" minimum(0) default(0)
+// @Failure 400 {object} map[string]string
+// @Success 200 {array} ebpf.QerMapElement
+// @Header 200 {integer} X-Next-Offset "Offset for the next page, absent on the last page"
+// @Router /qer_map [get]
 func (h *ApiHandler) listQerMapContent(c *gin.Context) {
+	p, ok := parsePage(c)
+	if !ok {
+		return
+	}
+	size := int(h.BpfObjects.QerMap.MaxEntries())
+	start := min(p.offset, size)
+	end := min(start+p.limit, size)
+	rows, err := h.qerPage(start, end)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if end < size {
+		p.next(c)
+	}
+	c.IndentedJSON(http.StatusOK, rows)
+}
+
+func (h *ApiHandler) qerPage(start, end int) ([]ebpf.QerMapElement, error) {
+	rows := make([]ebpf.QerMapElement, 0, end-start)
 	unlock := h.BpfObjects.LockRuleSnapshot()
 	defer unlock()
-	if elements, err := ebpf.ListQerMapContents(h.BpfObjects.QerMap); err != nil {
-		log.Info().Msgf("Error reading map: %s", err.Error())
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-	} else {
-		c.IndentedJSON(http.StatusOK, elements)
+	for i := start; i < end; i++ {
+		row, err := h.readQer(uint32(i))
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, row)
 	}
+	return rows, nil
 }
 
 // GetQerValue godoc
@@ -39,11 +63,9 @@ func (h *ApiHandler) listQerMapContent(c *gin.Context) {
 //	@Tags			QER
 //	@Produce		json
 //	@Param			id	path		int	true	"Qer ID"
-//	@Success		200	{object}	[]ebpf.QerMapElement
+//	@Success		200	{object}	ebpf.QerMapElement
 //	@Router			/qer_map/{id} [get]
 func (h *ApiHandler) getQerValue(c *gin.Context) {
-	unlock := h.BpfObjects.LockRuleSnapshot()
-	defer unlock()
 	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
 	if err != nil {
 		log.Info().Msgf("Error converting id to uint32: %s", err.Error())
@@ -51,22 +73,29 @@ func (h *ApiHandler) getQerValue(c *gin.Context) {
 		return
 	}
 
-	var value ebpf.IpEntrypointQerInfo
-
-	if err = h.BpfObjects.QerMap.Lookup(uint32(id), &value); err != nil {
-		log.Printf("Error reading map: %s", err.Error())
+	unlock := h.BpfObjects.LockRuleSnapshot()
+	row, err := h.readQer(uint32(id))
+	unlock()
+	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 		return
 	}
+	c.IndentedJSON(http.StatusOK, row)
+}
 
-	c.IndentedJSON(http.StatusOK, ebpf.QerMapElement{
-		Id:           uint32(id),
+func (h *ApiHandler) readQer(id uint32) (ebpf.QerMapElement, error) {
+	var value ebpf.IpEntrypointQerInfo
+	if err := h.BpfObjects.QerMap.Lookup(id, &value); err != nil {
+		return ebpf.QerMapElement{}, err
+	}
+	return ebpf.QerMapElement{
+		Id:           id,
 		GateStatusUL: value.UlGateStatus,
 		GateStatusDL: value.DlGateStatus,
 		Qfi:          value.Qfi,
 		MaxBitrateUL: value.UlMaximumBitrate,
 		MaxBitrateDL: value.DlMaximumBitrate,
-	})
+	}, nil
 }
 
 // SetQerValue godoc

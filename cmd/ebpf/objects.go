@@ -468,6 +468,16 @@ func (b *BpfObjects) EditDataPlaneLinks(links *[]link.Link, edit func(*ebpf.Prog
 	return edit(b.UpfIpEntrypointFunc)
 }
 
+// HasDataPlaneLinks also synchronizes with forced listener teardown. A
+// detached link slice without a dataplane owner is local to the caller.
+func (b *BpfObjects) HasDataPlaneLinks(links *[]link.Link) bool {
+	if b != nil {
+		b.renderMutex.Lock()
+		defer b.renderMutex.Unlock()
+	}
+	return links != nil && len(*links) != 0
+}
+
 // CloseDataPlaneLinks unregisters and closes dataplane XDP links under
 // renderMutex so shutdown cannot race with background buffer entrypoint updates.
 func (b *BpfObjects) CloseDataPlaneLinks(links *[]link.Link) error {

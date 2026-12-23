@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
 	"net"
@@ -23,7 +24,7 @@ import (
 
 type Dumper interface {
 	DumpRawIn(from netip.AddrPort, to netip.AddrPort, packet []byte)
-	DumpRawOut(to netip.AddrPort, from netip.AddrPort, packet []byte)
+	DumpRawOutContext(ctx context.Context, to netip.AddrPort, from netip.AddrPort, packet []byte)
 }
 
 type PacketDumper struct {
@@ -215,7 +216,7 @@ func (dumper *PacketDumper) ReadTraceMap(traceMap *ebpf.Map) {
 		}
 		packet := append([]byte(nil), rec.RawSample[8:8+int(packetLength)]...)
 
-		dumper.enqueue(PacketToWrite{
+		dumper.enqueue(context.Background(), PacketToWrite{
 			gopacket.CaptureInfo{
 				Timestamp:      time.Now(),
 				Length:         int(packetLength),
@@ -228,11 +229,15 @@ func (dumper *PacketDumper) ReadTraceMap(traceMap *ebpf.Map) {
 }
 
 func (dumper *PacketDumper) DumpRawIn(from netip.AddrPort, to netip.AddrPort, packet []byte) {
-	dumper.dumpRaw(from.Addr().AsSlice(), from.Port(), to.Addr().AsSlice(), to.Port(), dumper.sigInInterface, packet)
+	dumper.dumpRaw(context.Background(), from.Addr().AsSlice(), from.Port(), to.Addr().AsSlice(), to.Port(), dumper.sigInInterface, packet)
 }
 
 func (dumper *PacketDumper) DumpRawOut(to netip.AddrPort, from netip.AddrPort, packet []byte) {
-	dumper.dumpRaw(from.Addr().AsSlice(), from.Port(), to.Addr().AsSlice(), to.Port(), dumper.sigOutInterface, packet)
+	dumper.DumpRawOutContext(context.Background(), to, from, packet)
+}
+
+func (dumper *PacketDumper) DumpRawOutContext(ctx context.Context, to, from netip.AddrPort, packet []byte) {
+	dumper.dumpRaw(ctx, from.Addr().AsSlice(), from.Port(), to.Addr().AsSlice(), to.Port(), dumper.sigOutInterface, packet)
 }
 
 type PacketToWrite struct {
@@ -240,7 +245,7 @@ type PacketToWrite struct {
 	packet []byte
 }
 
-func (dumper *PacketDumper) dumpRaw(srcIP net.IP, srcPort uint16, dstIP net.IP, dstPort uint16, iface int, packet []byte) {
+func (dumper *PacketDumper) dumpRaw(ctx context.Context, srcIP net.IP, srcPort uint16, dstIP net.IP, dstPort uint16, iface int, packet []byte) {
 
 	udp := layers.UDP{SrcPort: layers.UDPPort(srcPort), DstPort: layers.UDPPort(dstPort)}
 	var network gopacket.SerializableLayer
@@ -277,7 +282,7 @@ func (dumper *PacketDumper) dumpRaw(srcIP net.IP, srcPort uint16, dstIP net.IP, 
 	}
 	outgoingPacket := buffer.Bytes()
 
-	dumper.enqueue(PacketToWrite{gopacket.CaptureInfo{
+	dumper.enqueue(ctx, PacketToWrite{gopacket.CaptureInfo{
 		Timestamp:      time.Now(),
 		Length:         len(outgoingPacket),
 		CaptureLength:  len(outgoingPacket),
@@ -297,11 +302,14 @@ func (dumper *PacketDumper) dumpRaw(srcIP net.IP, srcPort uint16, dstIP net.IP, 
 // Write waits for the capture writer to finish. The constructor starts it.
 func (dumper *PacketDumper) Write() { <-dumper.done }
 
-func (dumper *PacketDumper) enqueue(pkt PacketToWrite) {
+func (dumper *PacketDumper) enqueue(ctx context.Context, pkt PacketToWrite) {
 	dumper.mu.RLock()
 	defer dumper.mu.RUnlock()
 	if !dumper.closed {
-		dumper.writeC <- pkt
+		select {
+		case dumper.writeC <- pkt:
+		case <-ctx.Done():
+		}
 	}
 }
 

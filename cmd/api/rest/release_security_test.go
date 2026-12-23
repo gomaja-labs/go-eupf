@@ -1,37 +1,36 @@
 package rest
 
 import (
+	"context"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/gin-gonic/gin"
 )
 
-func TestReleaseDoesNotBlockWithoutReceiver(t *testing.T) {
-	h := &ApiHandler{associationReleaseChan: make(chan struct{})}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
+func TestReleaseRequiresSupervisorAcceptance(t *testing.T) {
+	for _, accepted := range []bool{false, true} {
+		h := &ApiHandler{requestRelease: func(context.Context) bool { return accepted }}
 		r := newReleaseRouter(h)
-		w := httptest.NewRecorder()
-		r.ServeHTTP(w, httptest.NewRequest("POST", "/release", nil))
-	}()
-	select {
-	case <-done:
-	case <-time.After(100 * time.Millisecond):
-		t.Error("release handler blocks without receiver")
-	}
-	// Unblock the original implementation after the assertion.
-	select {
-	case <-h.associationReleaseChan:
-	default:
+		request := func() int {
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest("POST", "/release", nil))
+			return w.Code
+		}
+		if code := request(); accepted && code != 204 || !accepted && code != 503 {
+			t.Fatalf("accepted %v: status %d", accepted, code)
+		}
+		h.BeginShutdown()
+		if request() != 503 {
+			t.Fatal("acknowledged during shutdown")
+		}
 	}
 }
+
 func TestCrossSiteRequestsCannotChangeState(t *testing.T) {
 	t.Chdir(t.TempDir())
-	h := &ApiHandler{Cfg: validEditConfigPtr(), associationReleaseChan: make(chan struct{}, 1)}
+	h := &ApiHandler{Cfg: validEditConfigPtr(), requestRelease: func(context.Context) bool { t.Error("unexpected release"); return false }}
 	r := h.InitRoutes()
 	for _, tc := range []struct {
 		method, path, host, content string
@@ -50,9 +49,6 @@ func TestCrossSiteRequestsCannotChangeState(t *testing.T) {
 		if w.Code != tc.status {
 			t.Errorf("%s %s host=%s status=%d want=%d", tc.method, tc.path, tc.host, w.Code, tc.status)
 		}
-	}
-	if len(h.associationReleaseChan) != 0 {
-		t.Fatal("GET changed state")
 	}
 }
 

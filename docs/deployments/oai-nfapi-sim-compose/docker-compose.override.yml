@@ -40,6 +40,7 @@ services:
       UPF_PFCP_PEER_ALLOW_LIST: ${UPF_PFCP_PEER_ALLOW_LIST:?Set the PFCP peer source IPs or CIDRs}
       UPF_API_TOKEN: ${UPF_API_TOKEN:?Set UPF_API_TOKEN before starting the example}
       UPF_API_ADDRESS: ":8080"
+      UPF_METRICS_ADDRESS: ":9090"  # Scraped by the Prometheus container.
       GIN_MODE: release
     command: --iface eth0 --iface eth1 --n3addr 192.168.71.134 --nodeid 192.168.71.134 --paddr 192.168.71.134:8805 --attach generic --loglvl trace --teidpool 65535
     volumes:
@@ -56,7 +57,7 @@ services:
       - SYS_RESOURCE # setrlimit
     ports:
       - "8880:8080"
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     sysctls:
       - net.ipv4.conf.all.forwarding=1
     networks:

@@ -39,7 +39,20 @@ func (conn *PfcpConnection) registerBindingLocked(b *sessionBinding) {
 
 func (b *sessionBinding) publish(session *Session) {
 	b.session = session
-	b.association.Sessions[session.LocalSEID] = session
+	a, id := b.association, session.LocalSEID
+	_, exists := a.Sessions[id]
+	a.Sessions[id] = session
+	// Revisions keep their position even while a reader pins the index.
+	if !exists || a.sessionIDs == nil {
+		a.indexSessionID(id, 1)
+	}
+}
+
+func (a *NodeAssociation) removeSessionLocked(seid uint64) {
+	delete(a.Sessions, seid)
+	a.indexSessionID(seid, -1)
+	delete(a.sessionEntities, seid)
+	delete(a.cleanupFailures, seid)
 }
 
 // TS 29.244 V20.2.0 §6.2.6.2.2 and TS 23.527 V20.0.0 §4.4.2.1. Move the complete
@@ -57,11 +70,9 @@ func (conn *PfcpConnection) moveSessionLocked(from, target *NodeAssociation, sei
 		if entity == "" {
 			entity = from.Addr
 		}
-		delete(from.Sessions, seid)
-		delete(from.sessionEntities, seid)
-		delete(from.cleanupFailures, seid)
+		from.removeSessionLocked(seid)
 		b.association = target
-		target.Sessions[seid] = session
+		b.publish(session)
 		target.sessionEntities[seid] = entity
 	}
 	if !retire {

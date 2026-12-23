@@ -4,19 +4,29 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"sync"
 	"time"
 
 	"github.com/rs/zerolog/log"
+	"golang.org/x/net/netutil"
+)
+
+const (
+	MaxBodyBytes   = 64 << 10
+	maxHeaderBytes = 16 << 10
+	maxConnections = 64
 )
 
 type Server struct {
+	metrics    bool
 	httpServer *http.Server
 	ready      chan struct{}
 	readyOnce  sync.Once
@@ -26,13 +36,21 @@ func New(addr string, handler http.Handler) *Server {
 	return &Server{
 		ready: make(chan struct{}),
 		httpServer: &http.Server{
-			Addr:         addr,
-			Handler:      handler,
-			ReadTimeout:  10 * time.Second,
-			WriteTimeout: 10 * time.Second,
-			IdleTimeout:  1 * time.Second,
+			Addr:           addr,
+			Handler:        boundedRequests(handler),
+			MaxHeaderBytes: maxHeaderBytes,
+			ReadTimeout:    10 * time.Second,
+			WriteTimeout:   10 * time.Second,
+			IdleTimeout:    1 * time.Second,
 		},
 	}
+}
+
+// NewMetrics checks the actual listener address after DNS resolution.
+func NewMetrics(addr string, handler http.Handler) *Server {
+	s := New(addr, handler)
+	s.metrics = true
+	return s
 }
 
 func (s *Server) Run() error {
@@ -40,6 +58,9 @@ func (s *Server) Run() error {
 	l, err := net.Listen("tcp", s.httpServer.Addr)
 	if err != nil {
 		return err
+	}
+	if s.metrics && !l.Addr().(*net.TCPAddr).IP.IsLoopback() {
+		log.Warn().Stringer("address", l.Addr()).Msg("Unauthenticated metrics exposed outside loopback. Restrict access to trusted scrapers.")
 	}
 	s.readyOnce.Do(func() { close(s.ready) })
 	return s.serve(l)
@@ -62,6 +83,7 @@ func (s *Server) Stop(ctx context.Context) error {
 }
 
 func (s *Server) serve(l net.Listener) error {
+	l = netutil.LimitListener(l, maxConnections)
 	if s.httpServer.TLSConfig != nil {
 		l = tls.NewListener(l, s.httpServer.TLSConfig)
 	}
@@ -84,4 +106,59 @@ func NewTLS(addr string, handler http.Handler, certFile, keyFile string) (*Serve
 	s := New(addr, handler)
 	s.httpServer.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}
 	return s, nil
+}
+
+// net/http allows an extra read buffer when parsing HTTP/1 requests. Count
+// the parsed request line and fields too (RFC 9110 §5.4, RFC 6585 §5).
+func headerSize(r *http.Request) int {
+	size := len(r.Method) + len(r.RequestURI) + len(r.Proto) + 4 + 2
+	if r.Host != "" {
+		size += len("Host: ") + len(r.Host) + 2
+	}
+	for name, values := range r.Header {
+		for _, value := range values {
+			size += len(name) + len(value) + 4
+		}
+	}
+	return size
+}
+
+func boundedRequests(next http.Handler) http.Handler {
+	if next == nil {
+		next = http.DefaultServeMux
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if headerSize(r) > maxHeaderBytes {
+			w.WriteHeader(http.StatusRequestHeaderFieldsTooLarge)
+			return
+		}
+		if r.Body != nil && r.Body != http.NoBody {
+			r.Body = http.MaxBytesReader(w, r.Body, MaxBodyBytes)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// CheckBody runs after access checks. Even handlers that ignore the body must
+// reject oversized content before side effects (RFC 9110 §15.5.14).
+func CheckBody(w http.ResponseWriter, r *http.Request) bool {
+	if r.ContentLength > MaxBodyBytes {
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		return false
+	}
+	if r.ContentLength >= 0 || r.Body == nil || r.Body == http.NoBody {
+		return true
+	}
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxBodyBytes))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+		} else {
+			w.WriteHeader(http.StatusBadRequest)
+		}
+		return false
+	}
+	r.Body = io.NopCloser(bytes.NewReader(data))
+	return true
 }

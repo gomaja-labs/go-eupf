@@ -1,5 +1,11 @@
 # eUPF metrics
 
+Scrape `http://127.0.0.1:9090/metrics` from the same network namespace by default.
+The metrics listener has no authentication. To allow a remote scraper, set
+`metrics_address`, `UPF_METRICS_ADDRESS` or `--maddr` to a reachable address and
+restrict network access to the scraper. Binding outside loopback logs a warning.
+The wildcard value `:9090` listens on all interfaces.
+
 ## PFCP message metrics
 
 This set of metrics describes how many requests of each type has been processed with outcome specified.

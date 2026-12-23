@@ -1,10 +1,12 @@
 package rest
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -12,7 +14,8 @@ import (
 )
 
 func TestManagementAuthenticationAndCORS(t *testing.T) {
-	h := &ApiHandler{Cfg: &config.UpfConfig{ApiToken: "test-token", ApiAllowedOrigins: []string{"https://console.example"}}, associationReleaseChan: make(chan struct{}, 8)}
+	var signals atomic.Int32
+	h := &ApiHandler{Cfg: &config.UpfConfig{ApiToken: "test-token", ApiAllowedOrigins: []string{"https://console.example"}}, requestRelease: func(context.Context) bool { signals.Add(1); return true }}
 	srv := httptest.NewServer(h.InitRoutes())
 	defer srv.Close()
 	for _, tc := range []struct {
@@ -62,8 +65,8 @@ func TestManagementAuthenticationAndCORS(t *testing.T) {
 			t.Errorf("CORS header=%q want=%q", got, tc.allowed)
 		}
 	}
-	if len(h.associationReleaseChan) != 1 {
-		t.Fatalf("release signals=%d", len(h.associationReleaseChan))
+	if signals.Load() != 1 {
+		t.Fatalf("release signals=%d", signals.Load())
 	}
 }
 

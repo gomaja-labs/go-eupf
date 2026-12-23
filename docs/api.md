@@ -2,6 +2,38 @@
 
 In addition to prometheus metrics (served on a separate `metrics_address` port, see the [metrics guide](metrics.md)) the eUPF API provides a set of endpoints for monitoring and managing the User Plane Function (UPF): health check, XDP/packet/route statistics, configuration display and runtime editing, uplink/downlink PDR maps, QER and FAR maps, PFCP associations and sessions, and subscriber tracing. This API is built with the Gin Web Framework and provides a Swagger API documentation for easy exploration and testing.
 
+## List requests
+
+GET requests to `pfcp_sessions`, `pfcp_associations`, `pfcp_associations/full`,
+`qer_map` and `subscriber_trace` accept `limit` (1–1000, default 100) and
+`offset` (nonnegative, default 0). The response body keeps its original shape.
+When `X-Next-Offset` is present, repeat the request with that offset and the
+same filters. The CLI follows this header automatically. Pages reflect live
+state, so additions or removals between requests can shift offsets.
+
+Sessions are ordered by interface, peer and local SEID. All supplied filters
+must match the same session, even when the UE address and TEID come from
+different PDRs. `ip` accepts a UE address or CIDR prefix. An IPv6 address
+matches its assigned prefix, and CIDR filters match overlapping prefixes.
+`teid` must be a decimal integer from 1 through 4294967295. Invalid or repeated
+filters, unsupported keys (including `seid`), empty values and malformed query
+strings return HTTP 400. IPv4-mapped addresses and prefixes within the mapped
+range use IPv4 matching. For example, `::ffff:192.0.2.2/128` matches `192.0.2.2/32`.
+
+Each peer maintains an ordered index of session IDs. An unfiltered page can
+skip whole peers and seek to its first ID. A scan follows the IDs present when
+it began, releasing the state lock every 64 entries. It skips deleted sessions
+and reads each remaining session when it reaches that ID. A concurrent change
+to membership uses a copy-on-write index. Only page rows and one lookahead
+row are copied. Trace listing still sorts all matching records before slicing
+a page.
+
+Both association views include `ID`, `Addr` and `interface` (`n4`, `Sxa` or `Sxb`).
+The brief array counts one row per association. The full object retains the peer
+key, using `interface/peer` when more than one interface has the same peer.
+Each session or empty association consumes one row in the full view. Merge
+the `Sessions` objects by peer key across pages. QER rows use ascending slot IDs.
+
 ## Endpoints
 
 Method | URL                    | Description                                                            | Example
@@ -212,22 +244,22 @@ Method | URL                              | Description                         
 ------ | -------------------------------- | --------------------------------------------------------------------------- | --------------------------------
 `GET`  | `/api/v1/pfcp_associations`      | Lists the PFCP associations. Returns a list of `NodeAssociationDescription` | `/api/v1/pfcp_associations`
 `GET`  | `/api/v1/pfcp_associations/full` | Lists the full PFCP associations. Returns objects of `NodeAssociation`      | `/api/v1/pfcp_associations/full`
-`POST` | `/api/v1/pfcp_associations/release` | Starts the UP-initiated release of every association; associations and sessions stay until the CP releases them or the grace period ends ([PFCP transport](pfcp-transport.md)). Returns 204 when started, 503 when a release is already pending | `/api/v1/pfcp_associations/release`
+`POST` | `/api/v1/pfcp_associations/release` | Starts the UP-initiated release of every association; associations and sessions stay until the CP releases them or the grace period ends ([PFCP transport](pfcp-transport.md)). Returns 204 when the supervisor accepts the request and 503 when unavailable or shutting down | `/api/v1/pfcp_associations/release`
 
 ### - PFCP sessions
 
 Method   | URL                     | Description                                                                                                                                                | Example
 -------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -----------------------------------------------
-`GET`    | `/api/v1/pfcp_sessions` | Lists the PFCP sessions. If no parameters are given, returns all sessions. If ip or teid is given, returns filtered sessions. Returns a list of `Session`. | `/api/v1/pfcp_sessions?ip=192.168.1.1&teid=123`
+`GET`    | `/api/v1/pfcp_sessions` | Lists one page of sessions matching all supplied filters. | `/api/v1/pfcp_sessions?ip=192.168.1.1&teid=123`
 `DELETE` | `/api/v1/pfcp_sessions` | Deletes a PFCP session by IMSI, MSISDN or session ID. Exactly one parameter required. Returns status message.                                             | `/api/v1/pfcp_sessions?imsi=123456789012345`
 
 ### - Subscriber tracing
 
 Method   | URL                        | Description                                                                                                                     | Example
 -------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | -----------------------------------------------
-`GET`    | `/api/v1/subscriber_trace` | Lists active subscribers for trace filtered by IMSI or MSISDN. Returns a list of `TraceRecord`                                  | `/api/v1/subscriber_trace`
-`POST`   | `/api/v1/subscriber_trace` | Set subscriber for tracing by its IMSI or MSISDN. Repeated request for already existed subscriber is not considered as an error | `/api/v1/subscriber_trace?imsi=255018600005299`
-`DELETE` | `/api/v1/subscriber_trace` | Delete subscriber from tracing by its IMSI or MSISDN. Delete all subscribers if not params are provided                         | `/api/v1/subscriber_trace?msisdn=88095983595`
+`GET`    | `/api/v1/subscriber_trace` | Lists active traces, optionally filtered by one IMSI or MSISDN.                                  | `/api/v1/subscriber_trace`
+`POST`   | `/api/v1/subscriber_trace` | Start tracing by exactly one IMSI or MSISDN. Repeating the request succeeds. | `/api/v1/subscriber_trace?imsi=255018600005299`
+`DELETE` | `/api/v1/subscriber_trace` | Stop tracing by one IMSI or MSISDN. Only an empty query stops all traces.                         | `/api/v1/subscriber_trace?msisdn=88095983595`
 
 ## Swagger API Documentation
 
@@ -244,22 +276,36 @@ cd {repo_root}
 go generate ./cmd/...
 ```
 
-This runs `go tool swag init --parseDependency --parseInternal --parseDepth 1 -g api/rest/handler.go` (see the `go:generate` directive in `cmd/main.go`).
+This runs `go tool swag init --propertyStrategy pascalcase --parseDependency --parseInternal --parseDepth 1 -g api/rest/handler.go` (see the `go:generate` directive in `cmd/main.go`).
 
 ## Authentication and response formats
 
-The API listens on loopback by default. A non-loopback bind requires `UPF_API_TOKEN` (or `api_token` in the configuration). With a token configured, send `Authorization: Bearer <token>` on all management and Swagger requests. Only `GET /api/v1/health` is unauthenticated; it returns the JSON string `"OK"`. Set `api_allowed_origins` to explicit browser origins if needed; no cross-origin access is allowed by default. The metrics listener is separate and should stay private. Use TLS at a trusted reverse proxy or a private management tunnel across hosts.
+The API listens on loopback by default. A non-loopback bind requires `UPF_API_TOKEN` (or `api_token` in the configuration). With a token configured, send `Authorization: Bearer <token>` on all management and Swagger requests. Only `GET /api/v1/health` is unauthenticated; it returns the JSON string `"OK"`. Set `api_allowed_origins` to explicit browser origins if needed; no cross-origin access is allowed by default. The separate metrics listener defaults to `127.0.0.1:9090` and has no authentication. Use TLS at a trusted reverse proxy or a private management tunnel across hosts.
 
 ```bash
 curl -H "Authorization: Bearer $UPF_API_TOKEN" http://127.0.0.1:8080/api/v1/config
 ```
 
-An empty session result currently serializes as JSON `null`. Session deletion takes exactly one query key (`imsi`, `msisdn` or `id`) and returns a JSON message/error object. Trace creation returns empty HTTP 201; a trace lookup with no matches returns empty HTTP 404. Association release returns empty HTTP 204 once the release has started. Configuration edits return HTTP 500 when the runtime edit is applied but the selected configuration file cannot be written.
+An empty session page returns `[]`. Session deletion takes exactly one query key (`imsi`, `msisdn` or `id`) and returns `seid` and `epfar` on success. A session ID must be a positive decimal uint64.
+All trace methods reject simultaneous `imsi` and `msisdn` with HTTP 400. Trace
+creation returns empty HTTP 201. A lookup with no matches returns empty HTTP
+404. Concurrent association releases coalesce into one follow-up pass after
+the current release. HTTP 204 acknowledges acceptance by the supervisor. Configuration edits return HTTP 500 when the runtime edit is applied but the selected configuration file cannot be written.
 
 To change XDP attach mode, first submit `interface_name: []` with the current mode to detach all links, then submit the desired interfaces and mode. Changing the mode while links are active returns HTTP 409.
 
 
 ### Request safety and HTTPS
+
+The management and metrics listeners each accept up to 64 simultaneous
+connections. Both set Go's `net/http` `MaxHeaderBytes` to 16 KiB and return
+HTTP 431 if the normalized request line and fields (including Host) exceed
+16 KiB. The parser allows extra read buffering and can discard whitespace,
+so the original bytes on the wire may exceed that size.
+After access checks, request bodies over 64 KiB receive HTTP 413. Submit a single JSON object
+for each configuration edit. Supply every field once with its exact spelling
+and case. Unknown, duplicate, missing and null fields return HTTP 400.
+Access and panic logs omit query strings on both listeners.
 
 GET and HEAD never change state ([RFC 9110 section 9.2.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.2.1)).
 Every POST, PUT, PATCH and DELETE requires `Content-Type: application/json`, including

@@ -5,6 +5,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -56,6 +57,12 @@ func BindDataPlaneInterfaces(
 	interfaceNames []string,
 	xdpAttachMode string,
 ) error {
+	return BindDataPlaneInterfacesContext(context.Background(), bpfObjects, links, interfaceNames, xdpAttachMode)
+}
+
+// BindDataPlaneInterfacesContext checks cancellation under
+// the same lock as CloseDataPlaneLinks, including after a forced HTTP close.
+func BindDataPlaneInterfacesContext(ctx context.Context, bpfObjects *ebpf.BpfObjects, links *[]link.Link, interfaceNames []string, xdpAttachMode string) error {
 	if bpfObjects == nil {
 		log.Error().Msg("can't update InterfaceName: BpfObjects is nil")
 		return ErrNilBPFObj
@@ -65,6 +72,9 @@ func BindDataPlaneInterfaces(
 		return ErrNilInterface
 	}
 	return bpfObjects.EditDataPlaneLinks(links, func(program *cilium.Program) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		desired := make(map[uint32]bool)
 		for _, name := range interfaceNames {
 			iface, err := net.InterfaceByName(name)

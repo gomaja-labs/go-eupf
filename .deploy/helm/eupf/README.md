@@ -108,7 +108,7 @@ config:
       api_address: :8080
       pfcp_address: :8805
       pfcp_peer_allow_list: [192.0.2.10]
-      metrics_address: :9090
+      metrics_address: 127.0.0.1:9090
 ```
 
 The chart creates a ConfigMap from `config.data`, mounts it at `/app/conf` and starts the container with `--config /app/conf/config.yml`. In this mode the default `UPF_*` env injection is **disabled**, because environment variables take precedence over the config file. You can still add env vars as targeted overrides via `env`.
@@ -119,6 +119,8 @@ The chart creates a ConfigMap from `config.data`, mounts it at `/app/conf` and s
 |------|------|---------|
 | 8080 | http | REST API (`service.port`, must match `UPF_API_ADDRESS` / `api_address`) |
 | 9090 | metrics | Prometheus metrics |
+
+Metrics bind to pod loopback (`127.0.0.1:9090`) by default. A Service or ServiceMonitor alone cannot make that socket reachable. For a remote scraper, set `env.UPF_METRICS_ADDRESS` to `":9090"` or set `metrics_address` in the ConfigMap. Restrict ingress to the scraper because this listener has no authentication. The process warns on off-loopback binds.
 
 Probes are TCP checks against the `http` port; keep `service.port` in sync with the API address if you change it.
 

@@ -4,9 +4,11 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"time"
 
 	"github.com/gomaja-labs/go-pfcp/ie"
@@ -44,8 +46,7 @@ func (conn *PfcpConnection) AssociationReleaseWaitTimeout() time.Duration {
 	if conn == nil {
 		return 0
 	}
-	conn.stateMu.RLock()
-	defer conn.stateMu.RUnlock()
+	// The Association Update T1/N1 policy is immutable after startup.
 	interval, retries := conn.requestPolicy(message.MsgTypeAssociationUpdateRequest)
 	return interval*time.Duration(retries+1) + conn.releasePeriod()
 }
@@ -64,6 +65,23 @@ func (release *AssociationRelease) Done() bool {
 	}
 	release.conn.stateMu.RLock()
 	defer release.conn.stateMu.RUnlock()
+	return release.doneLocked()
+}
+
+// Poll returns a consistent completion and failure snapshot without waiting
+// behind a long-running state update beyond the caller's deadline.
+func (release *AssociationRelease) Poll(ctx context.Context) (bool, error) {
+	if release == nil {
+		return true, nil
+	}
+	if err := lockForRelease(ctx, release.conn.stateMu.TryRLock); err != nil {
+		return false, err
+	}
+	defer release.conn.stateMu.RUnlock()
+	return release.doneLocked(), release.conn.terminalError
+}
+
+func (release *AssociationRelease) doneLocked() bool {
 	for _, assoc := range release.associations {
 		if release.conn.associationByID(assoc.ID) == assoc {
 			return false
@@ -86,11 +104,20 @@ func (release *AssociationRelease) Err() error {
 }
 
 type admittedRequest struct {
-	wire   []byte
-	typ    uint8
-	peer   *net.UDPAddr
-	socket *net.UDPConn
-	trace  bool
+	wire     []byte
+	typ      uint8
+	peer     *net.UDPAddr
+	socket   *net.UDPConn
+	trace    bool
+	finished chan<- time.Time
+}
+
+// Suspend T1 until the first write finishes. The buffered handoff lets a
+// canceled sender return without reacquiring either PFCP lock.
+func (req *pendingRequest) admitReleaseWrite() *admittedRequest {
+	finished := make(chan time.Time, 1)
+	req.initialWrite = finished
+	return &admittedRequest{req.wire, req.typ, req.peer, req.socket, req.trace, finished}
 }
 
 func (conn *PfcpConnection) sendAdmitted(requests []admittedRequest) error {
@@ -100,7 +127,9 @@ func (conn *PfcpConnection) sendAdmitted(requests []admittedRequest) error {
 			result = errors.Join(result, err)
 			log.Warn().Err(err).Str("peer", request.peer.String()).Msg("Send association release indication; reliable delivery retains it")
 		}
-		conn.recordReleaseTransmission(request.wire)
+		if request.finished != nil {
+			request.finished <- time.Now()
+		}
 	}
 	return result
 }
@@ -120,12 +149,33 @@ func (conn *PfcpConnection) startAssociationRelease(id string, trace bool) error
 	return err
 }
 func (conn *PfcpConnection) prepareAssociationReleaseLocked(assoc *NodeAssociation, now time.Time, trace bool) (*admittedRequest, error) {
+	conn.transport.mu.Lock()
+	defer conn.transport.mu.Unlock()
+	return conn.prepareReleaseUnderLocks(assoc, now, trace)
+}
+
+// The association registry stores literal addresses. Never invoke a DNS
+// resolver under the release locks.
+func (assoc *NodeAssociation) releasePeer() (*net.UDPAddr, error) {
+	endpoint := assoc.endpoint
+	if endpoint == "" {
+		endpoint = net.JoinHostPort(assoc.Addr, "8805")
+	}
+	peer, err := netip.ParseAddrPort(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	return net.UDPAddrFromAddrPort(peer), nil
+}
+
+// Both stateMu and transport.mu protect admission and its release metadata.
+func (conn *PfcpConnection) prepareReleaseUnderLocks(assoc *NodeAssociation, now time.Time, trace bool) (*admittedRequest, error) {
 	if associationEPFAR(assoc) || assoc.enhancedRelease != 0 {
 		if assoc.enhancedRelease == 0 {
 			assoc.enhancedRelease = enhancedPreparing
 		}
 		if assoc.enhancedRelease == enhancedPreparing && !assoc.releaseRequestSent {
-			return conn.prepareEnhancedAssociationRequestLocked(assoc, true, now, trace)
+			return conn.prepareEnhancedUnderLocks(assoc, true, now, trace)
 		}
 		return nil, nil
 	}
@@ -141,22 +191,28 @@ func (conn *PfcpConnection) prepareAssociationReleaseLocked(assoc *NodeAssociati
 	// The association stays established after Update completion. Only CP Release
 	// or expiry of this advertised period starts cleanup (6.2.7.3.1 / 6.2.8).
 	request := message.NewAssociationUpdateRequest(0, conn.profile.NodeID(conn.nodeId), ie.NewPFCPAssociationReleaseRequest(true, false), ie.NewGracefulReleasePeriod(period))
-	peer, err := net.ResolveUDPAddr("udp", assoc.endpoint)
+	peer, err := assoc.releasePeer()
 	if err != nil {
 		return nil, err
 	}
 	socket := conn.socket()
-	wire, err := conn.prepareRequestContext(request, peer, trace, socket, assoc.Addr, assoc, 0)
+	_, err = conn.prepareRequestLocked(request, peer, trace, socket, assoc.Addr, assoc, 0)
 	if err != nil {
 		return nil, err
 	}
-	conn.transport.mu.Lock()
-	conn.transport.pending[request.Sequence()].releasePeriod = period
-	conn.transport.mu.Unlock()
-	interval, retries := conn.requestPolicy(message.MsgTypeAssociationUpdateRequest)
-	assoc.releaseDeadline = time.Now().Add(interval*time.Duration(retries+1) + period)
+	// The admission timeout no longer applies. Reliable delivery owns the
+	// transaction until completion, including a stalled or interrupted first
+	// write. Only its completion can arm the CP grace timer (TS 29.244
+	// V20.2.0 clauses 6.2.7.3.1–2 and 6.4).
+	pending := conn.transport.pending[request.Sequence()]
+	pending.releasePeriod = period
+	assoc.releaseDeadline = time.Time{}
 	assoc.releaseRequestSent = true
-	return &admittedRequest{wire, request.MessageType(), peer, socket, trace}, nil
+	return pending.admitReleaseWrite(), nil
+}
+
+func (assoc *NodeAssociation) releasing() bool {
+	return assoc.releaseRequestSent || !assoc.releaseDeadline.IsZero() || assoc.cleaning || assoc.enhancedRelease != 0
 }
 
 func (conn *PfcpConnection) serviceReleasesLocked(now time.Time) []admittedRequest {
@@ -405,13 +461,21 @@ func (conn *PfcpConnection) cleanupPending() bool {
 // BeginShutdown latches Setup refusal across the shared process resource domain.
 // TS 29.244 V20.2.0 clauses 6.2.6 and 6.2.7.3.1.
 func (conn *PfcpConnection) BeginShutdown() {
+	_ = conn.BeginShutdownContext(context.Background())
+}
+
+func (conn *PfcpConnection) BeginShutdownContext(ctx context.Context) error {
 	if conn == nil {
-		return
+		return nil
 	}
-	conn.stateMu.Lock()
-	defer conn.stateMu.Unlock()
 	conn.ResourceManager.BeginShutdown()
-	conn.transport.mu.Lock()
+	if err := lockForRelease(ctx, conn.stateMu.TryLock); err != nil {
+		return err
+	}
+	defer conn.stateMu.Unlock()
+	if err := lockForRelease(ctx, conn.transport.mu.TryLock); err != nil {
+		return err
+	}
 	for seq, request := range conn.transport.pending {
 		if request.typ == message.MsgTypeAssociationSetupRequest {
 			conn.completeRequestLocked(request, requestResult{outcome: requestCanceled, err: errors.New("process shutting down")})
@@ -428,6 +492,29 @@ func (conn *PfcpConnection) BeginShutdown() {
 			conn.finishAssociationCleanupLocked(assoc)
 		}
 	}
+	return nil
+}
+
+// Lock acquisition must not leave a goroutine queued after cancellation.
+func lockForRelease(ctx context.Context, try func() bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if try() {
+		return nil
+	}
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+			if try() {
+				return nil
+			}
+		}
+	}
 }
 
 // CurrentRelease returns the immutable membership selected by the latest release.
@@ -438,17 +525,4 @@ func (conn *PfcpConnection) CurrentRelease() *AssociationRelease {
 	conn.stateMu.RLock()
 	defer conn.stateMu.RUnlock()
 	return conn.release
-}
-
-func (conn *PfcpConnection) recordReleaseTransmission(wire []byte) {
-	if len(wire) < 8 || wire[1] != message.MsgTypeAssociationUpdateRequest {
-		return
-	}
-	// Node header sequence field: TS 29.244 V20.2.0 clause 7.2.2.2.
-	sequence := uint32(wire[4])<<16 | uint32(wire[5])<<8 | uint32(wire[6])
-	conn.transport.mu.Lock()
-	defer conn.transport.mu.Unlock()
-	if request := conn.transport.pending[sequence]; request != nil && request.releasePeriod > 0 {
-		request.lastSent = time.Now()
-	}
 }

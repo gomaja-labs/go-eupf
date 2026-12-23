@@ -32,8 +32,8 @@ type Session struct {
 	urrGeneration         uint64
 	LocalSEID             uint64
 	RemoteSEID            uint64
-	CPFSEIDIPv4           net.IP // TS 29.244 V20.2.0 clause 4.3.2: session request destination.
-	CPFSEIDIPv6           net.IP
+	CPFSEIDIPv4           net.IP `swaggertype:"string" extensions:"x-nullable"` // TS 29.244 V20.2.0 clause 4.3.2: session request destination.
+	CPFSEIDIPv6           net.IP `swaggertype:"string" extensions:"x-nullable"`
 	IMSI                  string
 	MSISDN                string
 	PDRs                  map[uint32]SPDRInfo
@@ -66,10 +66,10 @@ type SPDRInfo struct {
 	URRIDs          []uint32 `json:"urr_ids,omitempty"`
 	PdrID           uint32
 	PdrInfo         ebpf.PdrInfo
-	Teid            uint32
-	LocalFTEIDIPv4  net.IP
-	Ipv4            net.IP
-	Ipv6            net.IP
+	Teid            uint32 `swaggertype:"integer" format:"uint32" minimum:"0" maximum:"4294967295"`
+	LocalFTEIDIPv4  net.IP `swaggertype:"string" extensions:"x-nullable"`
+	Ipv4            net.IP `swaggertype:"string" extensions:"x-nullable"`
+	Ipv6            net.IP `swaggertype:"string" extensions:"x-nullable"`
 	NetworkInstance string
 	SourceInterface uint8
 	SDFUplink       bool `json:"-"`
