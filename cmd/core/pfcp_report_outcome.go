@@ -196,7 +196,7 @@ func (conn *PfcpConnection) flushReportRetries() {
 		conn.transport.pending[report.Sequence()].usage = old.usage
 		conn.transport.pending[report.Sequence()].downlink = old.downlink
 		conn.transport.mu.Unlock()
-		outgoing = append(outgoing, admittedRequest{wire, report.MessageType(), &peer, socket, old.trace})
+		outgoing = append(outgoing, admittedRequest{wire: wire, typ: report.MessageType(), peer: &peer, socket: socket, trace: old.trace})
 	}
 	conn.stateMu.Unlock()
 	_ = conn.sendAdmitted(outgoing)

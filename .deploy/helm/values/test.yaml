@@ -12,6 +12,7 @@ config:
       api_address: :8080
       pfcp_address: 127.0.0.1:8805
       pfcp_node_id: localhost
+      # The ServiceMonitor below scrapes the pod address.
       metrics_address: :9090
 
 metrics:

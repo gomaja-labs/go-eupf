@@ -224,7 +224,12 @@ sessions accept CP changes until cleanup starts.
 A REST release selects only the associations present at initiation. Setup is
 refused while that connection drains; once those associations leave, management
 release permits new associations again. New associations do not extend its
-waiter. A management wait timeout is logged and does not terminate the UPF.
+waiter. Requests accepted during a release coalesce into one additional pass
+with fresh membership. Signals and terminal failures cancel admission,
+capture, transmission and the management wait. An interrupted first send
+stays with the original transaction for delivery. Shutdown joins the worker
+before initiating a final release. A management wait
+timeout is logged and does not terminate the UPF.
 
 CP Association Release is always accepted, including unknown Node IDs and
 retransmissions. Its response precedes cleanup. Admission to that association
@@ -248,7 +253,12 @@ is provided. The process deadline is the delivery window,
 full graceful period and four seconds for HTTP shutdown/scheduling: 32 seconds
 with default T1=5, N1=3. The chart uses 40 seconds. Raise the chart's
 `terminationGracePeriodSeconds` above the derived process deadline when changing
-transport retries/timeouts. HTTP shutdown itself has a three-second deadline.
+transport retries/timeouts. Once shutdown begins, mutations return HTTP 503. The API stays readable
+during the CP grace period.
+The API and metrics listeners then drain concurrently for at most three seconds,
+within the remaining process budget. The last 500 ms are reserved for forced
+connection closure and deferred cleanup. Both routers must finish accessing
+resources before PFCP connections, dataplane links and maps close.
 
 Every originated procedure has one terminal completion: accepted, rejected,
 invalid, timed out, or canceled. Changing heartbeat timeout cancels every old

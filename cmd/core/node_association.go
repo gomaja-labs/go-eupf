@@ -4,7 +4,12 @@
 
 package core
 
-import "time"
+import (
+	"sync/atomic"
+	"time"
+
+	"github.com/RoaringBitmap/roaring/roaring64"
+)
 
 // NodeAssociation and all reachable session state belong to PfcpConnection.stateMu.
 // Handlers run under its write lock; external readers use AssociationSnapshots.
@@ -13,6 +18,7 @@ type NodeAssociation struct {
 	ID                 string
 	Addr               string
 	Sessions           map[uint64]*Session
+	sessionIDs         *sessionIDIndex
 	RecoveryTimestamp  time.Time
 	CPFeatures         []byte
 	endpoint           string
@@ -86,5 +92,38 @@ func (conn *PfcpConnection) newLocalSEID() uint64 {
 		if !occupied {
 			return conn.nextSessionID
 		}
+	}
+}
+
+// Readers pin one generation across stateMu handoffs. Only a membership
+// change overlapping a scan needs a new generation. Roaring shares its
+// unchanged containers, and all bitmap operations remain under stateMu.
+type sessionIDIndex struct {
+	*roaring64.Bitmap
+	readers atomic.Int64
+}
+
+// An imported association can already contain sessions on its first mutation.
+func (a *NodeAssociation) initSessionIDs() {
+	a.sessionIDs = &sessionIDIndex{Bitmap: roaring64.New()}
+	a.sessionIDs.SetCopyOnWrite(true)
+	for id := range a.Sessions {
+		a.sessionIDs.Add(id)
+	}
+}
+
+// Call under stateMu after changing Sessions, including moves to retired peers.
+func (a *NodeAssociation) indexSessionID(id uint64, delta int) {
+	if a.sessionIDs == nil {
+		a.initSessionIDs()
+		return
+	}
+	if a.sessionIDs.readers.Load() != 0 {
+		a.sessionIDs = &sessionIDIndex{Bitmap: a.sessionIDs.Clone()}
+	}
+	if delta > 0 {
+		a.sessionIDs.Add(id)
+	} else {
+		a.sessionIDs.Remove(id)
 	}
 }

@@ -6,8 +6,9 @@ package rest
 
 import (
 	"errors"
-	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
@@ -28,18 +29,28 @@ import (
 //	@Success	200		{object}	core.SessionReleaseResult
 //	@Failure	400		{object}	map[string]string
 //	@Failure	404		{object}	map[string]string
-//	@Router		/pfcp_sessions [delete]
+//	@Failure 413 "Request body exceeds 64 KiB"
+//	@Failure 503 {object} map[string]string
+//	@Router /pfcp_sessions [delete]
 func (h *ApiHandler) deletePfcpSessions(c *gin.Context) {
-	query := c.Request.URL.Query()
+	query, ok := parseSelectors(c, "id", "imsi", "msisdn")
+	if !ok {
+		return
+	}
 	if len(query) != 1 {
-		log.Warn().Msgf("Can't delete session by several query parameters: %v", query)
+		log.Warn().Msg("Ambiguous session deletion query")
 		c.JSON(http.StatusBadRequest, gin.H{"error": "ambiguous query parameter"})
 		return
 	}
 
-	if id, err := strconv.ParseUint(c.Query("id"), 10, 64); err == nil {
+	if query.Has("id") {
+		id, err := strconv.ParseUint(query.Get("id"), 10, 64)
+		if err != nil || id == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid session ID"})
+			return
+		}
 		for _, con := range h.GetPFCPSrv() {
-			result, releaseErr := con.ReleaseSessionByID(id)
+			result, releaseErr := con.ReleaseSessionByIDContext(c.Request.Context(), id)
 			if releaseErr == nil {
 				c.IndentedJSON(http.StatusOK, result)
 				return
@@ -50,16 +61,16 @@ func (h *ApiHandler) deletePfcpSessions(c *gin.Context) {
 			}
 		}
 
-		log.Warn().Err(err).Msgf("can't release session by id: %s", c.Query("id"))
+		log.Warn().Msg("Session ID not found")
 		c.JSON(http.StatusNotFound, gin.H{"error": "can't release session by id"})
 		return
 	}
 
-	imsi := c.Query("imsi")
-	msisdn := c.Query("msisdn")
+	imsi := query.Get("imsi")
+	msisdn := query.Get("msisdn")
 	if imsi != "" || msisdn != "" {
 		for _, con := range h.GetPFCPSrv() {
-			result, err := con.ReleaseSessionByUserID(imsi, msisdn)
+			result, err := con.ReleaseSessionByUserIDContext(c.Request.Context(), imsi, msisdn)
 			if err == nil {
 				c.IndentedJSON(http.StatusOK, result)
 				return
@@ -76,87 +87,103 @@ func (h *ApiHandler) deletePfcpSessions(c *gin.Context) {
 }
 
 // ListPfcpSessionsFiltered godoc
-//
-//	@Summary	If no parameters are given, list all PFCP sessions. If ip or teid is given, single session will be returned. If both ip and teid are given, it is possible to return two sessions.
-//	@Tags		PFCP
-//	@Produce	json
-//	@Param		ip		query		string	false	"ip"
-//	@Param		teid	query		int		false	"teid"
-//	@Success	200		{object}	[]core.Session
-//	@Router		/pfcp_sessions [get]
+// @Summary List PFCP sessions matching all supplied filters
+// @Description Filters may match different PDRs of the same session. IPv6 uses the assigned UE prefix. Results are ordered by interface, peer and local SEID. Empty pages return an empty array.
+// @Tags PFCP
+// @Produce json
+// @Param ip query string false "UE address or overlapping CIDR prefix"
+// @Param teid query int false "Local TEID" format(uint32) minimum(1) maximum(4294967295)
+// @Param limit query int false "Maximum rows per page" minimum(1) maximum(1000) default(100)
+// @Param offset query int false "Number of matching rows to skip" minimum(0) default(0)
+// @Failure 400 {object} map[string]string
+// @Success 200 {array} core.Session "Session page"
+// @Header 200 {integer} X-Next-Offset "Offset for the next page, absent on the last page"
+// @Router /pfcp_sessions [get]
 func (h *ApiHandler) listPfcpSessionsFiltered(c *gin.Context) {
-	var sessions []core.Session
-	sIp := c.Query("ip")
-	sTeid := c.Query("teid")
-	if sIp == "" && sTeid == "" {
-		var sessions []core.Session
-		for _, c := range h.GetPFCPSrv() {
-			newSessions := GetAllSessions(c.AssociationSnapshots())
-			sessions = append(sessions, newSessions...)
-		}
-		c.IndentedJSON(http.StatusOK, sessions)
-		return // early return if no parameters are given
+	p, ok := parsePage(c, "ip", "teid")
+	if !ok {
+		return
 	}
-
-	if sIp != "" {
-		if ip := net.ParseIP(sIp); ip != nil {
-			for _, c := range h.GetPFCPSrv() {
-				if session := FilterSessionsByIP(c.AssociationSnapshots(), ip); session != nil {
-					sessions = append(sessions, *session) // Append session by IP match
-				}
-			}
-		} else {
-			c.IndentedJSON(http.StatusBadRequest, "Failed to parse IP")
-			return
-		}
+	filter, err := parseSessionFilter(p.query)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
 	}
-
-	if sTeid != "" {
-		if teid, err := strconv.ParseUint(sTeid, 10, 32); err == nil {
-			for _, c := range h.GetPFCPSrv() {
-				if session := FilterSessionsByTeid(c.AssociationSnapshots(), uint32(teid)); session != nil {
-					sessions = append(sessions, *session) // Append session by TEID match
-				}
-			}
-		} else {
-			c.IndentedJSON(http.StatusBadRequest, "Failed to parse TEID")
-			return
+	var match func(*core.Session) bool
+	if filter.ip.IsValid() || filter.teid != 0 {
+		match = filter.matches
+	}
+	rows := make([]*core.Session, 0)
+	skip := p.offset
+	for _, k := range h.associationKeys() {
+		_, sessions, skipped := h.pfcpSrv[k.iface].SnapshotAssociation(k.key, skip, p.limit+1-len(rows), match)
+		skip -= skipped
+		rows = append(rows, sessions...)
+		if len(rows) > p.limit {
+			p.next(c)
+			rows = rows[:p.limit]
+			break
 		}
 	}
-	c.IndentedJSON(http.StatusOK, sessions)
+	c.JSON(http.StatusOK, rows)
 }
 
-func GetAllSessions(nodeMap map[string]*core.NodeAssociation) (sessions []core.Session) {
-	for _, nodeAssoc := range nodeMap {
-		for _, session := range nodeAssoc.Sessions {
-			sessions = append(sessions, *session)
-		}
-	}
-	return
+type sessionFilter struct {
+	ip   netip.Prefix
+	teid uint32
 }
 
-func FilterSessionsByIP(nodeMap map[string]*core.NodeAssociation, filterByIP net.IP) *core.Session {
-	for _, nodeAssoc := range nodeMap {
-		for _, session := range nodeAssoc.Sessions {
-			for _, PDR := range session.PDRs {
-				if PDR.Ipv4.Equal(filterByIP) {
-					return session
-				}
+func parseSessionFilter(q url.Values) (sessionFilter, error) {
+	var f sessionFilter
+	if values, ok := q["teid"]; ok {
+		v, err := strconv.ParseUint(values[0], 10, 32)
+		if len(values) != 1 || err != nil || v == 0 {
+			return f, errors.New("invalid TEID")
+		}
+		f.teid = uint32(v)
+	}
+	if values, ok := q["ip"]; ok {
+		addr, err := netip.ParseAddr(values[0])
+		if err == nil && addr.Zone() == "" {
+			addr = addr.Unmap()
+			f.ip = netip.PrefixFrom(addr, addr.BitLen())
+		} else if prefix, err := netip.ParsePrefix(values[0]); err == nil {
+			if prefix.Addr().Is4In6() && prefix.Bits() >= 96 {
+				prefix = netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96)
 			}
+			f.ip = prefix.Masked()
+		}
+		if len(values) != 1 || !f.ip.IsValid() {
+			return f, errors.New("invalid UE address or prefix")
 		}
 	}
-	return nil
+	return f, nil
 }
 
-func FilterSessionsByTeid(nodeMap map[string]*core.NodeAssociation, filterByTeid uint32) *core.Session {
-	for _, nodeAssoc := range nodeMap {
-		for _, session := range nodeAssoc.Sessions {
-			for _, PDR := range session.PDRs {
-				if PDR.Teid == filterByTeid {
-					return session
-				}
-			}
+func (f sessionFilter) matches(s *core.Session) bool {
+	ipMatch, teidMatch := !f.ip.IsValid(), f.teid == 0
+	for _, r := range s.PDRs {
+		teidMatch = teidMatch || r.Teid == f.teid
+		ipMatch = ipMatch || f.matchesIP(&r)
+		if ipMatch && teidMatch {
+			return true
 		}
 	}
-	return nil
+	return false
+}
+
+func (f sessionFilter) matchesIP(r *core.SPDRInfo) bool {
+	if f.ip.Addr().Is4() {
+		addr, ok := netip.AddrFromSlice(r.Ipv4)
+		return ok && f.ip.Contains(addr.Unmap())
+	}
+	addr, ok := netip.AddrFromSlice(r.Ipv6)
+	if !ok {
+		return false
+	}
+	bits, size := r.PdrInfo.UEIPv6Mask.Size()
+	if size == 0 {
+		bits = 128
+	}
+	return f.ip.Overlaps(netip.PrefixFrom(addr, bits))
 }

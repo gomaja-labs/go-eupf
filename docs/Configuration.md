@@ -70,7 +70,7 @@ Rule map sizes are admission capacities, with extra physical slots described bel
 | `sxa_node_id` | `UPF_SXA_NODE_ID` | `--sxanodeid` | `127.0.0.2` | Hostname or IP address, or empty | REST PFCP section or restart | env | Sxa Node ID. |
 | `sxb_node_id` | `UPF_SXB_NODE_ID` | `--sxbnodeid` | `127.0.0.3` | Hostname or IP address, or empty | REST PFCP section or restart | env | Sxb Node ID. |
 | `association_setup_timeout` | `UPF_ASSOCIATION_SETUP_TIMEOUT` | `--astimeout` | `5` | 1–1048576 seconds | REST section or restart | env | Timeout between Association Setup Requests initiated by UPF |
-| `metrics_address` | `UPF_METRICS_ADDRESS` | `--maddr` | `:9090` | host:port | Restart | defaultEnv.UPF_METRICS_ADDRESS = :9090 | Separate Prometheus listener. |
+| `metrics_address` | `UPF_METRICS_ADDRESS` | `--maddr` | `127.0.0.1:9090` | host:port | Restart | defaultEnv.UPF_METRICS_ADDRESS = 127.0.0.1:9090 | Unauthenticated Prometheus listener. An explicit off-loopback bind logs a warning. |
 | `n3_address` | `UPF_N3_ADDRESS` | `--n3addr` | `127.0.0.1` | IPv4 literal | REST section or restart | defaultEnv.UPF_N3_ADDRESS = pod IP | Local N3 receive address and encapsulation source. |
 | `n9_address` | `UPF_N9_ADDRESS` | `--n9addr` | `n3_address` | IPv4 literal | REST section or restart | env | Local N9 receive address and forwarding source. |
 | `n3_adv_address` | `UPF_N3_ADV_ADDRESS` | `--n3advaddr` | `n3_address` | IPv4 literal | Restart | env | Access-side advertised F-TEID address. |
@@ -178,7 +178,7 @@ api_token: ""
 api_allowed_origins: []
 pfcp_address: 127.0.0.1:8805
 pfcp_node_id: 127.0.0.1
-metrics_address: :9090
+metrics_address: 127.0.0.1:9090
 n3_address: 127.0.0.1
 # n9_address and advertised addresses default to the configured N3/N9 addresses.
 qer_map_size: 0
@@ -245,7 +245,7 @@ eupf \
  --pfcp-peer-allow-list 10.100.50.244 \
  --paddr :8086 \
  --nodeid 127.0.0.1 \
- --maddr :9090 \
+ --maddr 127.0.0.1:9090 \
  --n3addr 10.100.50.233
 ```
 

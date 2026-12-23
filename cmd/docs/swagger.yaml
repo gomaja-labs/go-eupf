@@ -169,99 +169,75 @@ definitions:
     required:
     - logging_level
     type: object
-  core.NodeAssociation:
-    properties:
-      addr:
-        type: string
-      cpfeatures:
-        items:
-          format: int32
-          type: integer
-        type: array
-      id:
-        type: string
-      recoveryTimestamp:
-        type: string
-      sessions:
-        additionalProperties:
-          $ref: '#/definitions/core.Session'
-        type: object
-      upfeatures:
-        items:
-          format: int32
-          type: integer
-        type: array
-    type: object
   core.PCCInfo:
     properties:
-      far:
+      FAR:
         $ref: '#/definitions/ebpf.FarInfo'
-      notify:
+      Notify:
         type: boolean
-      pccname:
+      PCCName:
         type: string
-      qer:
+      QER:
         $ref: '#/definitions/ebpf.QerInfo'
-      rawSDFFilter:
+      RawSDFFilter:
         type: string
-      sdffilter:
+      SDFFilter:
         $ref: '#/definitions/ebpf.SdfFilter'
     type: object
   core.SFarInfo:
     properties:
-      bar_id:
-        type: integer
-      farInfo:
+      FarInfo:
         $ref: '#/definitions/ebpf.FarInfo'
-      globalId:
+      GlobalId:
         format: int32
         type: integer
-      interfaceType:
+      InterfaceType:
         description: TS 29.281 V19.2.0 clause 7.3.2.3 excludes N19 End Markers.
         format: int32
         type: integer
-      interfaceTypePresent:
+      InterfaceTypePresent:
         type: boolean
+      bar_id:
+        type: integer
     type: object
   core.SPDRInfo:
     properties:
-      allocatedTEID:
+      AllocatedTEID:
         type: boolean
-      allocatedUEIP:
+      AllocatedUEIP:
         type: boolean
-      far_id:
-        type: integer
-      ipv4:
-        items:
-          type: integer
-        type: array
-      ipv6:
-        items:
-          type: integer
-        type: array
-      localFTEIDIPv4:
-        items:
-          type: integer
-        type: array
-      networkInstance:
+      Ipv4:
         type: string
-      pccinfo:
+        x-nullable: true
+      Ipv6:
+        type: string
+        x-nullable: true
+      LocalFTEIDIPv4:
+        type: string
+        x-nullable: true
+      NetworkInstance:
+        type: string
+      PCCInfo:
         $ref: '#/definitions/core.PCCInfo'
-      pdrID:
+      PdrID:
         format: int32
         type: integer
-      pdrInfo:
+      PdrInfo:
         $ref: '#/definitions/ebpf.PdrInfo'
+      SourceInterface:
+        format: int32
+        type: integer
+      Teid:
+        format: uint32
+        maximum: 4294967295
+        minimum: 0
+        type: integer
+      far_id:
+        type: integer
       qer_ids:
         items:
           type: integer
         type: array
-      sourceInterface:
-        format: int32
-        type: integer
-      teid:
-        format: int32
-        type: integer
       urr_ids:
         items:
           type: integer
@@ -269,67 +245,65 @@ definitions:
     type: object
   core.SQerInfo:
     properties:
-      globalId:
+      GlobalId:
         format: int32
         type: integer
-      qerInfo:
+      QerInfo:
         $ref: '#/definitions/ebpf.QerInfo'
     type: object
   core.SUrrInfo:
     properties:
-      globalId:
+      GlobalId:
         format: int32
         type: integer
-      reportSeqNumber:
+      ReportSeqNumber:
         format: int32
         type: integer
-      unreportedDownlink:
+      UnreportedDownlink:
         format: int64
         type: integer
-      unreportedUplink:
+      UnreportedUplink:
         format: int64
         type: integer
-      urrInfo:
+      UrrInfo:
         $ref: '#/definitions/ebpf.UrrInfo'
     type: object
   core.Session:
     properties:
-      cpfseidipv4:
+      CPFSEIDIPv4:
         description: 'TS 29.244 V20.2.0 clause 4.3.2: session request destination.'
-        items:
-          type: integer
-        type: array
-      cpfseidipv6:
-        items:
-          type: integer
-        type: array
-      fars:
+        type: string
+        x-nullable: true
+      CPFSEIDIPv6:
+        type: string
+        x-nullable: true
+      FARs:
         additionalProperties:
           $ref: '#/definitions/core.SFarInfo'
         type: object
-      imsi:
+      IMSI:
         type: string
-      is5G:
+      Is5G:
         type: boolean
-      localSEID:
+      LocalSEID:
         format: int64
         type: integer
-      msisdn:
+      MSISDN:
         type: string
-      pdrs:
+      PDRs:
         additionalProperties:
           $ref: '#/definitions/core.SPDRInfo'
         type: object
-      qers:
+      QERs:
         additionalProperties:
           $ref: '#/definitions/core.SQerInfo'
         type: object
-      remoteSEID:
+      RemoteSEID:
         format: int64
         type: integer
-      traced:
+      Traced:
         type: boolean
-      urrs:
+      URRs:
         additionalProperties:
           $ref: '#/definitions/core.SUrrInfo'
         type: object
@@ -344,45 +318,38 @@ definitions:
   ebpf.FarInfo:
     properties:
       action:
-        format: int32
         type: integer
-      destinationInterface:
-        format: int32
+      destination_interface:
         type: integer
-      destinationInterfacePresent:
+      destination_interface_present:
         type: boolean
-      endMarkerSuppressed:
+      end_marker_suppressed:
         description: EndMarkerSuppressed is derived from the N19/N19mb destination
           label.
         type: boolean
-      insertHandoverContainer:
+      insert_handover_container:
         description: InsertHandoverContainer is derived from N3/N9 data-forwarding
           labels.
         type: boolean
-      outerHeaderCreation:
-        format: int32
+      outer_header_creation:
         type: integer
-      remoteIP:
-        format: int32
-        type: integer
+      remote_ip:
+        type: string
       teid:
-        format: int32
         type: integer
-      transportLevelMarking:
-        format: int32
+      transport_level_marking:
         type: integer
     type: object
   ebpf.IpWMask:
     properties:
-      ip:
-        items:
-          type: integer
-        type: array
-      mask:
-        items:
-          type: integer
-        type: array
-      type:
+      Ip:
+        type: string
+        x-nullable: true
+      Mask:
+        format: byte
+        type: string
+        x-nullable: true
+      Type:
         description: '0: any, 1: ip4, 2: ip6, 3: session-assigned addresses'
         format: int32
         type: integer
@@ -390,17 +357,14 @@ definitions:
   ebpf.PdrInfo:
     properties:
       assigned_ipv4:
-        items:
-          type: integer
-        type: array
+        type: string
+        x-nullable: true
       assigned_ipv6:
-        items:
-          type: integer
-        type: array
+        type: string
+        x-nullable: true
       assigned_ipv6_mask:
-        items:
-          type: integer
-        type: array
+        type: string
+        x-nullable: true
       far_id:
         type: integer
       gtp_extension_header_deletion:
@@ -422,9 +386,9 @@ definitions:
           type: integer
         type: array
       qfis:
-        items:
-          type: integer
-        type: array
+        format: byte
+        type: string
+        x-nullable: true
       return_far_id:
         type: integer
       return_nr:
@@ -448,17 +412,14 @@ definitions:
       ue_destination:
         type: boolean
       ue_ipv4:
-        items:
-          type: integer
-        type: array
+        type: string
+        x-nullable: true
       ue_ipv6:
-        items:
-          type: integer
-        type: array
+        type: string
+        x-nullable: true
       ue_ipv6_mask:
-        items:
-          type: integer
-        type: array
+        type: string
+        x-nullable: true
       urr_ids:
         items:
           type: integer
@@ -466,36 +427,36 @@ definitions:
     type: object
   ebpf.PortRange:
     properties:
-      lowerBound:
+      LowerBound:
         format: int32
         type: integer
-      upperBound:
+      UpperBound:
         format: int32
         type: integer
     type: object
   ebpf.QerInfo:
     properties:
-      dscp:
+      Dscp:
         format: int32
         type: integer
-      gateStatusDL:
+      GateStatusDL:
         format: int32
         type: integer
-      gateStatusUL:
+      GateStatusUL:
         format: int32
         type: integer
-      maxBitrateDL:
+      MaxBitrateDL:
         format: int64
         type: integer
-      maxBitrateUL:
+      MaxBitrateUL:
         format: int64
         type: integer
-      qfi:
-        format: int32
-        type: integer
-      qfipresent:
+      QFIPresent:
         type: boolean
-      rqi:
+      Qfi:
+        format: int32
+        type: integer
+      RQI:
         format: int32
         type: integer
     type: object
@@ -516,35 +477,35 @@ definitions:
     type: object
   ebpf.SdfFilter:
     properties:
-      direction:
-        type: string
-      dstAddress:
+      DstAddress:
         $ref: '#/definitions/ebpf.IpWMask'
-      dstPortRange:
+      DstPortRange:
         $ref: '#/definitions/ebpf.PortRange'
-      portsPresent:
+      PortsPresent:
         type: boolean
-      protocol:
+      Protocol:
         description: IP protocol number, or SDFProtocolAny
         format: int32
         type: integer
-      srcAddress:
+      SrcAddress:
         $ref: '#/definitions/ebpf.IpWMask'
-      srcPortRange:
+      SrcPortRange:
         $ref: '#/definitions/ebpf.PortRange'
+      direction:
+        type: string
     type: object
   ebpf.UrrInfo:
     properties:
-      downlinkVolume:
+      DownlinkVolume:
         format: int64
         type: integer
-      uplinkVolume:
+      UplinkVolume:
         format: int64
         type: integer
-      volumeThreshold:
+      VolumeThreshold:
         format: int64
         type: integer
-      volumeTrigger:
+      VolumeTrigger:
         type: boolean
     type: object
   rest.DataPlaneAddressesConfig:
@@ -584,6 +545,25 @@ definitions:
       transport_level_marking:
         type: integer
     type: object
+  rest.FullAssociation:
+    properties:
+      Addr:
+        type: string
+      CPFeatures:
+        type: string
+      ID:
+        type: string
+      RecoveryTimestamp:
+        type: string
+      Sessions:
+        additionalProperties:
+          $ref: '#/definitions/core.Session'
+        type: object
+      UPFeatures:
+        type: string
+      interface:
+        type: string
+    type: object
   rest.GTPPathConfig:
     properties:
       gtp_echo_interval:
@@ -612,9 +592,11 @@ definitions:
     type: object
   rest.NodeAssociationDescription:
     properties:
-      addr:
+      Addr:
         type: string
-      id:
+      ID:
+        type: string
+      interface:
         type: string
     type: object
   rest.PFCPN4Config:
@@ -738,13 +720,13 @@ definitions:
     type: object
   tracing.TraceRecord:
     properties:
-      connAddr:
+      ConnAddr:
         type: string
-      imsi:
+      Imsi:
         type: string
-      msisdn:
+      Msisdn:
         type: string
-      timestamp:
+      Timestamp:
         type: string
     type: object
 info:
@@ -796,8 +778,16 @@ paths:
             additionalProperties:
               type: string
             type: object
+        "413":
+          description: Request body exceeds 64 KiB
         "500":
           description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
           schema:
             additionalProperties:
               type: string
@@ -832,8 +822,22 @@ paths:
             additionalProperties:
               type: string
             type: object
+        "409":
+          description: Conflict
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "413":
+          description: Request body exceeds 64 KiB
         "500":
           description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
           schema:
             additionalProperties:
               type: string
@@ -868,8 +872,16 @@ paths:
             additionalProperties:
               type: string
             type: object
+        "413":
+          description: Request body exceeds 64 KiB
         "500":
           description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
           schema:
             additionalProperties:
               type: string
@@ -904,6 +916,20 @@ paths:
             additionalProperties:
               type: string
             type: object
+        "413":
+          description: Request body exceeds 64 KiB
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
       summary: Update logging caller info
       tags:
       - Configuration
@@ -930,6 +956,20 @@ paths:
             type: object
         "400":
           description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "413":
+          description: Request body exceeds 64 KiB
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
           schema:
             additionalProperties:
               type: string
@@ -964,8 +1004,16 @@ paths:
             additionalProperties:
               type: string
             type: object
+        "413":
+          description: Request body exceeds 64 KiB
         "500":
           description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
           schema:
             additionalProperties:
               type: string
@@ -1000,8 +1048,16 @@ paths:
             additionalProperties:
               type: string
             type: object
+        "413":
+          description: Request body exceeds 64 KiB
         "500":
           description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
           schema:
             additionalProperties:
               type: string
@@ -1036,8 +1092,16 @@ paths:
             additionalProperties:
               type: string
             type: object
+        "413":
+          description: Request body exceeds 64 KiB
         "500":
           description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
           schema:
             additionalProperties:
               type: string
@@ -1072,8 +1136,16 @@ paths:
             additionalProperties:
               type: string
             type: object
+        "413":
+          description: Request body exceeds 64 KiB
         "500":
           description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
           schema:
             additionalProperties:
               type: string
@@ -1167,41 +1239,98 @@ paths:
       - Packet
   /pfcp_associations:
     get:
-      description: List PFCP associations
+      parameters:
+      - default: 100
+        description: Maximum rows per page
+        in: query
+        maximum: 1000
+        minimum: 1
+        name: limit
+        type: integer
+      - default: 0
+        description: Number of matching rows to skip
+        in: query
+        minimum: 0
+        name: offset
+        type: integer
       produces:
       - application/json
       responses:
         "200":
           description: OK
+          headers:
+            X-Next-Offset:
+              description: Offset for the next page, absent on the last page
+              type: integer
           schema:
             items:
               $ref: '#/definitions/rest.NodeAssociationDescription'
             type: array
-      summary: List PFCP associations
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: List PFCP associations by interface and peer
       tags:
       - PFCP
   /pfcp_associations/full:
     get:
-      description: List PFCP associations
+      description: Each session or empty association counts as one row. Merge Sessions
+        by peer key across pages. Duplicate peer keys use interface/peer.
+      parameters:
+      - default: 100
+        description: Maximum rows per page
+        in: query
+        maximum: 1000
+        minimum: 1
+        name: limit
+        type: integer
+      - default: 0
+        description: Number of matching rows to skip
+        in: query
+        minimum: 0
+        name: offset
+        type: integer
       produces:
       - application/json
       responses:
         "200":
           description: OK
+          headers:
+            X-Next-Offset:
+              description: Offset for the next page, absent on the last page
+              type: integer
           schema:
             additionalProperties:
-              $ref: '#/definitions/core.NodeAssociation'
+              $ref: '#/definitions/rest.FullAssociation'
             type: object
-      summary: List PFCP associations
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: List PFCP associations with their sessions
       tags:
       - PFCP
   /pfcp_associations/release:
     post:
-      description: Start bounded UP-initiated release. Associations and sessions remain
-        until CP Release or the advertised grace period expires.
+      description: Queue bounded UP-initiated release. Concurrent requests coalesce
+        into one follow-up pass. Associations and sessions remain until CP Release
+        or the advertised grace period expires.
       responses:
         "204":
           description: No Content
+        "413":
+          description: Request body exceeds 64 KiB
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
       summary: Release PFCP associations
       tags:
       - PFCP
@@ -1244,46 +1373,104 @@ paths:
             additionalProperties:
               type: string
             type: object
+        "413":
+          description: Request body exceeds 64 KiB
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
       summary: Delete PFCP session by IMSI, MSISDN or ID
       tags:
       - PFCP
     get:
+      description: Filters may match different PDRs of the same session. IPv6 uses
+        the assigned UE prefix. Results are ordered by interface, peer and local SEID.
+        Empty pages return an empty array.
       parameters:
-      - description: ip
+      - description: UE address or overlapping CIDR prefix
         in: query
         name: ip
         type: string
-      - description: teid
+      - description: Local TEID
+        format: uint32
         in: query
+        maximum: 4294967295
+        minimum: 1
         name: teid
+        type: integer
+      - default: 100
+        description: Maximum rows per page
+        in: query
+        maximum: 1000
+        minimum: 1
+        name: limit
+        type: integer
+      - default: 0
+        description: Number of matching rows to skip
+        in: query
+        minimum: 0
+        name: offset
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Session page
+          headers:
+            X-Next-Offset:
+              description: Offset for the next page, absent on the last page
+              type: integer
+          schema:
+            items:
+              $ref: '#/definitions/core.Session'
+            type: array
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: List PFCP sessions matching all supplied filters
+      tags:
+      - PFCP
+  /qer_map:
+    get:
+      parameters:
+      - default: 100
+        description: Maximum rows per page
+        in: query
+        maximum: 1000
+        minimum: 1
+        name: limit
+        type: integer
+      - default: 0
+        description: Number of matching rows to skip
+        in: query
+        minimum: 0
+        name: offset
         type: integer
       produces:
       - application/json
       responses:
         "200":
           description: OK
-          schema:
-            items:
-              $ref: '#/definitions/core.Session'
-            type: array
-      summary: If no parameters are given, list all PFCP sessions. If ip or teid is
-        given, single session will be returned. If both ip and teid are given, it
-        is possible to return two sessions.
-      tags:
-      - PFCP
-  /qer_map:
-    get:
-      description: List QER map content
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
+          headers:
+            X-Next-Offset:
+              description: Offset for the next page, absent on the last page
+              type: integer
           schema:
             items:
               $ref: '#/definitions/ebpf.QerMapElement'
             type: array
-      summary: List QER map content
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: List QER slots in ascending ID order
       tags:
       - QER
   /qer_map/{id}:
@@ -1301,9 +1488,7 @@ paths:
         "200":
           description: OK
           schema:
-            items:
-              $ref: '#/definitions/ebpf.QerMapElement'
-            type: array
+            $ref: '#/definitions/ebpf.QerMapElement'
       summary: List QER map content
       tags:
       - QER
@@ -1322,7 +1507,8 @@ paths:
       - Route
   /subscriber_trace:
     delete:
-      description: Disable tracing for a subscriber identified by IMSI or MSISDN
+      description: Supply one identifier (IMSI or MSISDN). An empty query disables
+        all traces.
       parameters:
       - description: IMSI of subscriber
         in: query
@@ -1349,11 +1535,19 @@ paths:
             type: object
         "404":
           description: Not Found
+        "413":
+          description: Request body exceeds 64 KiB
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
       summary: Stop subscriber trace
       tags:
       - Tracing
     get:
-      description: List active traces filtered by IMSI or MSISDN
+      description: List traces with at most one identifier (IMSI or MSISDN).
       parameters:
       - description: IMSI of subscriber
         in: query
@@ -1363,11 +1557,28 @@ paths:
         in: query
         name: msisdn
         type: string
+      - default: 100
+        description: Maximum rows per page
+        in: query
+        maximum: 1000
+        minimum: 1
+        name: limit
+        type: integer
+      - default: 0
+        description: Number of matching rows to skip
+        in: query
+        minimum: 0
+        name: offset
+        type: integer
       produces:
       - application/json
       responses:
         "200":
           description: OK
+          headers:
+            X-Next-Offset:
+              description: Offset for the next page, absent on the last page
+              type: integer
           schema:
             items:
               $ref: '#/definitions/tracing.TraceRecord'
@@ -1384,7 +1595,7 @@ paths:
       tags:
       - Tracing
     post:
-      description: Enable tracing for a subscriber identified by IMSI or MSISDN
+      description: Supply exactly one identifier (IMSI or MSISDN).
       parameters:
       - description: IMSI of subscriber
         in: query
@@ -1401,6 +1612,14 @@ paths:
           description: Created
         "400":
           description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "413":
+          description: Request body exceeds 64 KiB
+        "503":
+          description: Service Unavailable
           schema:
             additionalProperties:
               type: string

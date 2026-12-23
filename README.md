@@ -38,7 +38,7 @@ sudo docker run -d --rm \
   --cap-add=SYS_RESOURCE --cap-add=BPF --cap-add=PERFMON \
   -e UPF_INTERFACE_NAME=eth0 \
   -e UPF_API_ADDRESS=:8080 -e UPF_API_TOKEN="$UPF_API_TOKEN" \
-  -p 127.0.0.1:8080:8080 -p 127.0.0.1:9090:9090 --name your-eupf-def \
+  -p 127.0.0.1:8080:8080 --name your-eupf-def \
    ghcr.io/gomaja-labs/go-eupf:main
 ```
 ### Notes
@@ -58,7 +58,7 @@ sudo docker run -d --rm \
    - UPF_PFCP_ADDRESS=127.0.0.1:8805   *Local host:port that PFCP server will listen to*
    - UPF_PFCP_PEER_ALLOW_LIST=10.100.50.244  *Example SMF source address. Set a comma-separated list of peer IPs or CIDRs when listening off loopback.*
    - UPF_PFCP_NODE_ID=127.0.0.1  *Local NodeID for PFCP protocol. Format is a hostname or IP address*
-   - UPF_METRICS_ADDRESS=:9090   *Local host:port for serving Prometheus metrics endpoint*
+   - UPF_METRICS_ADDRESS=127.0.0.1:9090   *Local host:port for serving Prometheus metrics endpoint*
    - UPF_MAX_SESSIONS=65535      *Maximum number of sessions. Automatically sizes the eBPF maps when individual map sizes are not set*
    - UPF_PDR_MAP_SIZE=0          *Capacity of each PDR key map. Overrides the value derived from max_sessions when non-zero. FAR/QER/URR sizes bound live rules; replacement slots are additional.*
    - UPF_FEATURE_UEIP=false      *Enable UE IP address allocation*
@@ -274,4 +274,4 @@ This project is licensed under the [Apache License 2.0](https://www.apache.org/l
 
 ### Administration security
 
-The REST API defaults to `127.0.0.1:8080`. Set `api_token` or `UPF_API_TOKEN` before binding it to a non-loopback address. When configured, the token is required as `Authorization: Bearer <token>` for every management and Swagger route; only `GET /api/v1/health` is public. Browser access requires an explicit `api_allowed_origins` list. Use TLS through a trusted proxy or a private management tunnel when accessing the API across hosts. The separate metrics listener should remain on a private network. See [API documentation](docs/api.md) and the [Helm chart](.deploy/helm/eupf/README.md).
+The REST API defaults to `127.0.0.1:8080`. Set `api_token` or `UPF_API_TOKEN` before binding it to a non-loopback address. When configured, the token is required as `Authorization: Bearer <token>` for every management and Swagger route; only `GET /api/v1/health` is public. Browser access requires an explicit `api_allowed_origins` list. Use TLS through a trusted proxy or a private management tunnel when accessing the API across hosts. The separate unauthenticated metrics listener defaults to `127.0.0.1:9090`. For remote scraping, explicitly bind a private address and restrict access to the scraper. See [API documentation](docs/api.md) and the [Helm chart](.deploy/helm/eupf/README.md).

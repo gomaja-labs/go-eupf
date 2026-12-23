@@ -5,6 +5,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -98,6 +99,7 @@ type PfcpConnection struct {
 	terminalError error
 	failures      chan error
 
+	writeMu                sync.Mutex // Serializes write deadline changes with all sends.
 	udpConn                *net.UDPConn
 	pfcpHandlerMap         PfcpHandlerMap
 	NodeAssociations       map[string]*NodeAssociation
@@ -108,7 +110,8 @@ type PfcpConnection struct {
 	mapOperations          ebpf.ForwardingPlaneController
 	RecoveryTimestamp      time.Time
 	featuresOctets         []uint8
-	ResourceManager        *service.ResourceManager
+	ResourceManager        *service.ResourceManager // Immutable shared admission and shutdown domain.
+	reservation            *service.ResourceManager // Private allocator view under stateMu.
 	sdfNotifyC             <-chan ebpf.SdfFlowNotification
 	nodes                  []AssociationConnector
 	neValidator            *NeValidator
@@ -450,7 +453,20 @@ func (connection *PfcpConnection) SetRemoteNodes(nodes []AssociationConnector) {
 }
 
 func (connection *PfcpConnection) SendAssociationReleaseRequest() *AssociationRelease {
-	connection.stateMu.Lock()
+	release, _ := connection.SendAssociationReleaseRequestContext(context.Background())
+	return release
+}
+
+// SendAssociationReleaseRequestContext owns initiation and the initial writes.
+// Cancellation leaves committed requests with the reliable delivery loop.
+func (connection *PfcpConnection) SendAssociationReleaseRequestContext(ctx context.Context) (*AssociationRelease, error) {
+	if err := lockForRelease(ctx, connection.stateMu.TryLock); err != nil {
+		return nil, err
+	}
+	if err := lockForRelease(ctx, connection.transport.mu.TryLock); err != nil {
+		connection.stateMu.Unlock()
+		return nil, err
+	}
 	connection.releasing = true
 	release := &AssociationRelease{conn: connection}
 	connection.release = release
@@ -458,31 +474,45 @@ func (connection *PfcpConnection) SendAssociationReleaseRequest() *AssociationRe
 		release.associations = append(release.associations, assoc)
 	}
 	// Do not create new UP-initiated associations while releasing this connection.
-	connection.transport.mu.Lock()
 	for seq, req := range connection.transport.pending {
 		if req.typ == message.MsgTypeAssociationSetupRequest {
 			connection.completeRequestLocked(req, requestResult{outcome: requestCanceled, err: errors.New("PFCP connection releasing")})
 			connection.transport.deletePending(seq)
 		}
 	}
-	connection.transport.mu.Unlock()
-	var outgoing []admittedRequest
+
+	var outgoing []*admittedRequest
 	now := time.Now()
 	for _, assoc := range connection.NodeAssociations {
-		request, err := connection.prepareAssociationReleaseLocked(assoc, now, true)
+		if ctx.Err() != nil {
+			break
+		}
+		request, err := connection.prepareReleaseUnderLocks(assoc, now, true)
 		if err != nil {
 			log.Warn().Err(err).Str("node", assoc.ID).Msg("Start bounded association release procedure")
 		}
 		if request != nil {
-			outgoing = append(outgoing, *request)
+			outgoing = append(outgoing, request)
 		}
 	}
 	if len(connection.NodeAssociations) == 0 {
 		connection.releasing = false
 	}
+	connection.transport.mu.Unlock()
 	connection.stateMu.Unlock()
-	_ = connection.sendAdmitted(outgoing)
-	return release
+	for _, req := range outgoing {
+		err := connection.sendEncodedContext(ctx, req.wire, req.typ, req.peer, req.trace, req.socket)
+		interrupted := err != nil && ctx.Err() != nil
+		if interrupted {
+			req.finished <- time.Time{}
+		} else {
+			req.finished <- time.Now()
+		}
+		if err != nil && !interrupted {
+			log.Warn().Err(err).Msg("Send release indication failed, reliable delivery retains it")
+		}
+	}
+	return release, ctx.Err()
 }
 
 func (connection *PfcpConnection) Run() {
@@ -627,6 +657,8 @@ func (connection *PfcpConnection) handleDatagram(b []byte, addr *net.UDPAddr, lo
 }
 
 func (connection *PfcpConnection) Send(b []byte, addr *net.UDPAddr) (int, error) {
+	connection.writeMu.Lock()
+	defer connection.writeMu.Unlock()
 	return connection.socket().WriteTo(b, addr)
 }
 
@@ -699,8 +731,43 @@ func (connection *PfcpConnection) sendEncoded(wire []byte, typ uint8, addr *net.
 	return connection.sendEncodedAtSocket(wire, typ, addr, trace, connection.socket())
 }
 func (connection *PfcpConnection) sendEncodedAtSocket(wire []byte, typ uint8, addr *net.UDPAddr, trace bool, socket *net.UDPConn) error {
+	ctx := context.Background()
+	if typ == message.MsgTypeAssociationUpdateRequest || typ == message.MsgTypeSessionReportRequest {
+		// A retry or a maintenance pass must also yield the receive loop.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 250*time.Millisecond)
+		defer cancel()
+	}
+	return connection.sendEncodedContext(ctx, wire, typ, addr, trace, socket)
+}
+
+func (connection *PfcpConnection) sendEncodedContext(ctx context.Context, wire []byte, typ uint8, addr *net.UDPAddr, trace bool, socket *net.UDPConn) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if trace && IsMessageTraceable(typ) {
-		connection.traceMessageAtLocal(wire, addr, socket.LocalAddr().(*net.UDPAddr).AddrPort(), false)
+		connection.traceMessageContext(ctx, wire, addr, socket.LocalAddr().(*net.UDPAddr).AddrPort(), false)
+	}
+	if ctx.Done() == nil {
+		connection.writeMu.Lock()
+	} else if err := lockForRelease(ctx, connection.writeMu.TryLock); err != nil {
+		return err
+	}
+	defer connection.writeMu.Unlock()
+	if ctx.Done() != nil {
+		// A socket deadline also interrupts a write already in the network
+		// poller. Join the callback before restoring the shared socket.
+		expired := make(chan struct{})
+		stop := context.AfterFunc(ctx, func() {
+			_ = socket.SetWriteDeadline(time.Now())
+			close(expired)
+		})
+		defer func() {
+			if !stop() {
+				<-expired
+				_ = socket.SetWriteDeadline(time.Time{})
+			}
+		}()
 	}
 	if _, err := socket.WriteToUDP(wire, addr); err != nil {
 		return err
@@ -718,6 +785,10 @@ func (connection *PfcpConnection) TraceMessage(b []byte, addr *net.UDPAddr, rx b
 }
 
 func (connection *PfcpConnection) traceMessageAtLocal(b []byte, addr *net.UDPAddr, local netip.AddrPort, rx bool) {
+	connection.traceMessageContext(context.Background(), b, addr, local, rx)
+}
+
+func (connection *PfcpConnection) traceMessageContext(ctx context.Context, b []byte, addr *net.UDPAddr, local netip.AddrPort, rx bool) {
 	if connection.dumper == nil || addr == nil {
 		return
 	}
@@ -737,7 +808,7 @@ func (connection *PfcpConnection) traceMessageAtLocal(b []byte, addr *net.UDPAdd
 	if rx {
 		connection.dumper.DumpRawIn(peer, local, b)
 	} else {
-		connection.dumper.DumpRawOut(peer, local, b)
+		connection.dumper.DumpRawOutContext(ctx, peer, local, b)
 	}
 }
 
@@ -796,7 +867,7 @@ func (connection *PfcpConnection) deleteSessionWithUsage(session *Session) (_ *d
 	pool := NewOperationPool()
 	pool.Before = start
 	usage := &deletedSessionUsage{}
-	context := NewPDRCreationContext(draft, connection.ResourceManager)
+	context := NewPDRCreationContext(draft, connection.sessionResources())
 	if err = processDeletionRequestRules(connection, log.Logger, pool, context, draft, &usage.reports); err != nil {
 		return nil, err
 	}
@@ -830,16 +901,17 @@ func (connection *PfcpConnection) GetAssiciationCount() int {
 }
 
 func (connection *PfcpConnection) ReleaseResources(seID uint64) {
-	if connection.ResourceManager == nil {
+	resources := connection.sessionResources()
+	if resources == nil {
 		return
 	}
 
-	if connection.ResourceManager.IPAM != nil {
-		connection.ResourceManager.IPAM.ReleaseIP(seID)
+	if resources.IPAM != nil {
+		resources.IPAM.ReleaseIP(seID)
 	}
 
-	if connection.ResourceManager.FTEIDM != nil {
-		connection.ResourceManager.FTEIDM.ReleaseTEID(seID)
+	if resources.FTEIDM != nil {
+		resources.FTEIDM.ReleaseTEID(seID)
 	}
 }
 
@@ -931,36 +1003,59 @@ func (connection *PfcpConnection) handleSDFNotification(notification ebpf.SdfFlo
 }
 
 func (connection *PfcpConnection) ReleaseSessionByID(seid uint64) (SessionReleaseResult, error) {
-	return connection.releaseMatchingSession(func() uint64 { return seid })
+	result, err := connection.ReleaseSessionByIDContext(context.Background(), seid)
+	if err == nil {
+		connection.serviceLocalSessionReleases()
+	}
+	return result, err
+}
+
+// ReleaseSessionByIDContext commits the deletion and leaves final report
+// delivery to Run. A disconnected HTTP client cannot cancel committed usage.
+func (connection *PfcpConnection) ReleaseSessionByIDContext(ctx context.Context, seid uint64) (SessionReleaseResult, error) {
+	return connection.releaseMatchingSession(ctx, func() uint64 { return seid })
 }
 
 // Keep selection and deletion under the same lock. The report sender runs
 // after unlocking and owns only the detached release binding.
-func (connection *PfcpConnection) releaseMatchingSession(selectSEID func() uint64) (SessionReleaseResult, error) {
-	connection.stateMu.Lock()
+func (connection *PfcpConnection) releaseMatchingSession(ctx context.Context, selectSEID func() uint64) (SessionReleaseResult, error) {
+	if err := lockForRelease(ctx, connection.stateMu.TryLock); err != nil {
+		return SessionReleaseResult{}, err
+	}
+	defer connection.stateMu.Unlock()
 	if connection.isClosed() {
-		connection.stateMu.Unlock()
 		return SessionReleaseResult{}, net.ErrClosed
 	}
 	seid := selectSEID()
+	if err := ctx.Err(); err != nil {
+		return SessionReleaseResult{}, err
+	}
 	assoc := connection.sessionAssociation(seid)
 	if seid == 0 || activeAssociation(assoc) == nil {
-		connection.stateMu.Unlock()
 		return SessionReleaseResult{}, ErrSessionNotFound
 	}
-	result, err := connection.beginLocalSessionReleaseLocked(assoc, assoc.Sessions[seid])
-	connection.stateMu.Unlock()
-	connection.serviceLocalSessionReleases()
-	return result, err
+	return connection.beginLocalSessionReleaseLocked(assoc, assoc.Sessions[seid])
 }
 
 func (connection *PfcpConnection) ReleaseSessionByUserID(imsi, msisdn string) (SessionReleaseResult, error) {
-	return connection.releaseMatchingSession(func() uint64 {
+	result, err := connection.ReleaseSessionByUserIDContext(context.Background(), imsi, msisdn)
+	if err == nil {
+		connection.serviceLocalSessionReleases()
+	}
+	return result, err
+}
+
+// ReleaseSessionByUserIDContext uses the same commit boundary as an ID deletion.
+func (connection *PfcpConnection) ReleaseSessionByUserIDContext(ctx context.Context, imsi, msisdn string) (SessionReleaseResult, error) {
+	return connection.releaseMatchingSession(ctx, func() uint64 {
 		for _, assoc := range connection.NodeAssociations {
 			if assoc.cleaning {
 				continue
 			}
 			for id, session := range assoc.Sessions {
+				if ctx.Err() != nil {
+					return 0
+				}
 				if imsi != "" && session.IMSI == imsi || msisdn != "" && session.MSISDN == msisdn {
 					return id
 				}

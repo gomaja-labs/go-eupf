@@ -42,6 +42,7 @@ type requestKey struct {
 	digest   [32]byte
 }
 type pendingRequest struct {
+	initialWrite           <-chan time.Time // A zero time returns an interrupted send without spending a retry.
 	localRelease           *localSessionRelease
 	localReleaseReport     bool
 	localReleaseLast       bool
@@ -95,9 +96,13 @@ func (conn *PfcpConnection) prepareRequest(msg message.Message, peer *net.UDPAdd
 // prepareRequestContext admits reliable delivery using an already resolved
 // session context. Report producers may call it while holding stateMu.
 func (conn *PfcpConnection) prepareRequestContext(msg message.Message, peer *net.UDPAddr, trace bool, socket *net.UDPConn, entity string, association *NodeAssociation, localSEID uint64) ([]byte, error) {
+	conn.transport.mu.Lock()
+	defer conn.transport.mu.Unlock()
+	return conn.prepareRequestLocked(msg, peer, trace, socket, entity, association, localSEID)
+}
+
+func (conn *PfcpConnection) prepareRequestLocked(msg message.Message, peer *net.UDPAddr, trace bool, socket *net.UDPConn, entity string, association *NodeAssociation, localSEID uint64) ([]byte, error) {
 	state := &conn.transport
-	state.mu.Lock()
-	defer state.mu.Unlock()
 	if conn.isClosed() {
 		return nil, net.ErrClosed
 	}
@@ -203,13 +208,33 @@ func (conn *PfcpConnection) serviceTransactions(now time.Time) {
 	conn.stateMu.Lock()
 	state := &conn.transport
 	state.mu.Lock()
-	var resend []*pendingRequest
+	type transmission struct {
+		request *pendingRequest
+		retry   bool
+	}
+	var resend []transmission
 	var failed []*pendingRequest
 	for seq, req := range state.pending {
 		if req.retiredSession() {
 			state.deletePending(seq)
 			conn.completeRequestLocked(req, requestResult{outcome: requestCanceled, err: ErrSessionNotFound})
 			continue
+		}
+		if req.initialWrite != nil {
+			select {
+			case sent := <-req.initialWrite:
+				req.initialWrite = nil
+				if sent.IsZero() {
+					req.lastSent = now
+					req.retryAt = now.Add(req.interval)
+					resend = append(resend, transmission{request: req})
+					continue
+				}
+				req.lastSent = sent
+				req.retryAt = sent.Add(req.interval)
+			default:
+				continue
+			}
 		}
 		if now.Before(req.retryAt) {
 			continue
@@ -228,18 +253,24 @@ func (conn *PfcpConnection) serviceTransactions(now time.Time) {
 		req.remaining--
 		req.lastSent = now
 		req.retryAt = now.Add(req.interval)
-		resend = append(resend, req)
+		resend = append(resend, transmission{request: req, retry: true})
 	}
 	conn.expireResponsesLocked(now)
 	state.mu.Unlock()
 	conn.stateMu.Unlock()
-	for _, req := range resend {
-		PfcpRequestRetransmissions.WithLabelValues(message.MessageTypeName(req.typ)).Inc()
+	for _, tx := range resend {
+		req := tx.request
+		if tx.retry {
+			PfcpRequestRetransmissions.WithLabelValues(message.MessageTypeName(req.typ)).Inc()
+		}
 		if err := conn.sendEncodedAtSocket(req.wire, req.typ, req.peer, req.trace, req.socket); err != nil {
 			log.Warn().Err(err).Str("peer", req.peer.String()).Str("message", message.MessageTypeName(req.typ)).Msg("PFCP retransmission failed")
 		}
 		if req.releasePeriod > 0 {
-			conn.recordReleaseTransmission(req.wire)
+			state.mu.Lock()
+			req.lastSent = time.Now()
+			req.retryAt = req.lastSent.Add(req.interval)
+			state.mu.Unlock()
 		}
 	}
 	for _, req := range failed {
@@ -353,9 +384,11 @@ func (conn *PfcpConnection) originatorCompletion(req *pendingRequest) func(reque
 			// TS 29.244 V20.2.0 clauses 6.2.7.3.2 and 6.4: an identical
 			// retransmission grants the CP the full period from reception.
 			if req.releasePeriod > 0 && !assoc.cleaning {
-				start := req.lastSent
-				if result.outcome == requestAccepted {
-					start = time.Now()
+				// A response can precede collection of the initial write
+				// timestamp. Only the retry timer has observed every write.
+				start := time.Now()
+				if result.outcome == requestTimeout {
+					start = req.lastSent
 				}
 				assoc.releaseDeadline = start.Add(req.releasePeriod)
 			}

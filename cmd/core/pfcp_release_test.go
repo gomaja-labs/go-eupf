@@ -1,8 +1,11 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"net"
+	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -53,10 +56,16 @@ func TestOriginatedReleaseExpiresOnlyAfterGracefulPeriod(t *testing.T) {
 	conn.requestRetries = 1
 	conn.SendAssociationReleaseRequest()
 	_ = identityRead(t, node)
-	conn.serviceHeartbeats(time.Now().Add(time.Second))
+	// Run both maintenance paths, as the receive loop does. An unanswered
+	// transaction must exhaust its retries before its grace timer can expire.
+	firstRetry := time.Now().Add(time.Second)
+	conn.serviceTransactions(firstRetry)
+	_ = identityRead(t, node)
+	conn.serviceHeartbeats(firstRetry)
 	if conn.GetAssiciationCount() != 1 {
 		t.Fatal("release completed before grace period")
 	}
+	conn.serviceTransactions(firstRetry.Add(time.Second))
 	conn.serviceHeartbeats(time.Now().Add(conn.AssociationReleaseWaitTimeout() + time.Second))
 	if conn.GetAssiciationCount() != 0 {
 		t.Fatal("unanswered release exceeded configured local grace period")
@@ -400,5 +409,171 @@ func TestCleanupFailureHistoryEndsWithSuccessfulDeletion(t *testing.T) {
 	conn.serviceHeartbeats(time.Now().Add(200 * time.Millisecond))
 	if len(assoc.cleanupFailures) != 0 || conn.GetAssiciationCount() != 0 {
 		t.Fatal("successful deletion retained its failure history")
+	}
+}
+
+// Hold the socket's actual write lock in the network poller. Only a write
+// deadline (or close) can interrupt the pending datagram.
+func TestReleaseInterruptsBlockedUDPWrite(t *testing.T) {
+	conn := newProtocolConnection(t)
+	peer := identityPeer(t, "127.0.0.226", 0)
+	node := identityPeer(t, "127.0.0.226", 8805)
+	identitySetup(t, conn, peer, "release.example")
+	socket := conn.socket()
+	raw, err := socket.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	occupied := make(chan struct{})
+	freed := make(chan error, 1)
+	go func() {
+		notify := sync.OnceFunc(func() { close(occupied) })
+		freed <- raw.Write(func(uintptr) bool { notify(); return false })
+	}()
+	defer func() { _ = socket.SetWriteDeadline(time.Now()) }()
+	select {
+	case <-occupied:
+	case <-time.After(time.Second):
+		t.Fatal("failed to hold UDP writer")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := conn.SendAssociationReleaseRequestContext(ctx)
+		result <- err
+	}()
+	deadline := time.Now().Add(time.Second)
+	for conn.CurrentRelease() == nil && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if conn.CurrentRelease() == nil {
+		t.Fatal("no release admitted")
+	}
+	select {
+	case err := <-result:
+		t.Fatalf("release did not block on UDP: %v", err)
+	case <-time.After(25 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("send error: %v", err)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("cancellation did not interrupt UDP transmission")
+	}
+	if err := <-freed; !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("UDP poll: %v", err)
+	}
+	// Cancellation must leave the socket usable for the same transaction.
+	conn.serviceTransactions(time.Now().Add(50 * time.Millisecond))
+	if _, ok := identityRead(t, node).(*message.AssociationUpdateRequest); !ok {
+		t.Fatal("canceled indication was lost")
+	}
+}
+
+func TestReleaseAdmissionHonorsCancellation(t *testing.T) {
+	conn := newProtocolConnection(t)
+	for name, lock := range map[string]sync.Locker{"state": &conn.stateMu, "transport": &conn.transport.mu} {
+		t.Run(name, func(t *testing.T) {
+			lock.Lock()
+			defer lock.Unlock()
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+			defer cancel()
+			_, err := conn.SendAssociationReleaseRequestContext(ctx)
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("admission: %v", err)
+			}
+		})
+	}
+	if conn.CurrentRelease() != nil {
+		t.Error("canceled worker started a release")
+	}
+}
+
+func TestShutdownDuringSessionMutation(t *testing.T) {
+	conn := newProtocolConnection(t)
+	base := conn.ResourceManager
+	conn.stateMu.Lock()
+	_, finish := conn.prepareSessionMutation(NewSession(11, 77, "", "", false), updateSessionMutation, true)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- conn.BeginShutdownContext(ctx) }()
+	err := <-done
+	latched := base.ShuttingDown()
+	rollback := finish(false)
+	conn.stateMu.Unlock()
+	if rollback != nil || !errors.Is(err, context.DeadlineExceeded) || !latched {
+		t.Fatalf("shared latch=%v shutdown=%v rollback=%v", latched, err, rollback)
+	}
+
+	// Exercise the pointer reads concurrently with both installation and
+	// restoration of a private reservation view under the race detector.
+	go func() { done <- conn.BeginShutdownContext(t.Context()) }()
+	for range 100 {
+		conn.stateMu.Lock()
+		_, finish := conn.prepareSessionMutation(NewSession(11, 77, "", "", false), updateSessionMutation, true)
+		err := finish(false)
+		conn.stateMu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := <-done; err != nil || !base.ShuttingDown() {
+		t.Fatalf("shutdown lost after rollback: %v", err)
+	}
+}
+
+func TestReleaseGraceWaitsForInitialWrite(t *testing.T) {
+	conn := newProtocolConnection(t)
+	peer := identityPeer(t, "127.0.0.227", 8805)
+	identitySetup(t, conn, peer, "slow.example")
+	conn.requestTimeout = 20 * time.Millisecond
+	conn.requestRetries = 0
+	period := conn.AssociationReleaseTimeout()
+	conn.writeMu.Lock()
+	resume := sync.OnceFunc(conn.writeMu.Unlock)
+	defer resume()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := conn.SendAssociationReleaseRequestContext(ctx)
+		done <- err
+	}()
+	for conn.CurrentRelease() == nil {
+		if ctx.Err() != nil {
+			t.Fatal("no release admitted")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// Advance both maintenance paths beyond the entire admission budget
+	// while the first datagram is still waiting for the socket.
+	late := time.Now().Add(conn.AssociationReleaseWaitTimeout() + time.Second)
+	conn.serviceTransactions(late)
+	conn.serviceHeartbeats(late)
+	if conn.GetAssiciationCount() != 1 {
+		t.Error("expired the association before sending its release indication")
+	}
+	beforeWrite := time.Now()
+	resume()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	update := identityRead(t, peer).(*message.AssociationUpdateRequest)
+	if advertised, err := update.GracefulReleasePeriod.GracefulReleasePeriod(); err != nil || advertised != period {
+		t.Fatalf("advertised period %s: %v", advertised, err)
+	}
+	conn.serviceTransactions(time.Now().Add(conn.requestTimeout))
+	conn.serviceHeartbeats(beforeWrite.Add(period - time.Nanosecond))
+	if conn.GetAssiciationCount() != 1 {
+		t.Fatal("timeout consumed the CP grace period")
+	}
+	conn.serviceHeartbeats(time.Now().Add(period + time.Second))
+	if conn.GetAssiciationCount() != 0 {
+		t.Fatal("unanswered release never expired")
 	}
 }

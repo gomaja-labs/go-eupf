@@ -407,7 +407,7 @@ func (conn *PfcpConnection) sampleInactivity(now time.Time, periodic bool, prior
 			continue
 		}
 		session.inactivityArmed = false
-		requests = append(requests, admittedRequest{wire, request.MessageType(), peer, socket, session.Traced})
+		requests = append(requests, admittedRequest{wire: wire, typ: request.MessageType(), peer: peer, socket: socket, trace: session.Traced})
 	}
 	for _, item := range batch[:n] {
 		binding := item.activity.binding

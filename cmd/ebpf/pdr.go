@@ -54,13 +54,13 @@ type PdrInfo struct {
 	QerIDs                     []uint32    `json:"qer_ids"`
 	UrrIDs                     []uint32    `json:"urr_ids"`
 	SdfFilter                  []SdfFilter `json:"sdf_filters"`
-	QFIs                       []uint8     `json:"qfis"`
-	AssignedIPv4               net.IP      `json:"assigned_ipv4"`
-	AssignedIPv6               net.IP      `json:"assigned_ipv6"`
-	AssignedIPv6Mask           net.IPMask  `json:"assigned_ipv6_mask"`
-	UEIPv4                     net.IP      `json:"ue_ipv4"`
-	UEIPv6                     net.IP      `json:"ue_ipv6"`
-	UEIPv6Mask                 net.IPMask  `json:"ue_ipv6_mask"`
+	QFIs                       []uint8     `json:"qfis" swaggertype:"string" format:"byte" extensions:"x-nullable"`
+	AssignedIPv4               net.IP      `json:"assigned_ipv4" swaggertype:"string" extensions:"x-nullable"`
+	AssignedIPv6               net.IP      `json:"assigned_ipv6" swaggertype:"string" extensions:"x-nullable"`
+	AssignedIPv6Mask           net.IPMask  `json:"assigned_ipv6_mask" swaggertype:"string" extensions:"x-nullable"`
+	UEIPv4                     net.IP      `json:"ue_ipv4" swaggertype:"string" extensions:"x-nullable"`
+	UEIPv6                     net.IP      `json:"ue_ipv6" swaggertype:"string" extensions:"x-nullable"`
+	UEIPv6Mask                 net.IPMask  `json:"ue_ipv6_mask" swaggertype:"string" extensions:"x-nullable"`
 	UEDestination              bool        `json:"ue_destination"`
 	SourceInterface            uint8       `json:"source_interface"`
 	SourceInterfacePresent     bool        `json:"source_interface_present"`
@@ -83,9 +83,9 @@ type SdfFilter struct {
 }
 
 type IpWMask struct {
-	Type uint8 // 0: any, 1: ip4, 2: ip6, 3: session-assigned addresses
-	Ip   net.IP
-	Mask net.IPMask
+	Type uint8      // 0: any, 1: ip4, 2: ip6, 3: session-assigned addresses
+	Ip   net.IP     `swaggertype:"string" extensions:"x-nullable"`
+	Mask net.IPMask `swaggertype:"string" format:"byte" extensions:"x-nullable"`
 }
 
 type PortRange struct {
@@ -145,16 +145,16 @@ type FarInfo struct {
 	BufferCookie    uint64 `json:"-"`
 	BufferLane      uint32 `json:"-"`
 	// EndMarkerSuppressed is derived from the N19/N19mb destination label.
-	EndMarkerSuppressed bool
+	EndMarkerSuppressed bool `json:"end_marker_suppressed"`
 	// InsertHandoverContainer is derived from N3/N9 data-forwarding labels.
-	InsertHandoverContainer     bool
-	DestinationInterface        uint8
-	DestinationInterfacePresent bool
-	Action                      uint8
-	OuterHeaderCreation         uint8
-	Teid                        uint32
-	RemoteIP                    uint32
-	TransportLevelMarking       uint16
+	InsertHandoverContainer     bool   `json:"insert_handover_container"`
+	DestinationInterface        uint8  `json:"destination_interface"`
+	DestinationInterfacePresent bool   `json:"destination_interface_present"`
+	Action                      uint8  `json:"action"`
+	OuterHeaderCreation         uint8  `json:"outer_header_creation"`
+	Teid                        uint32 `json:"teid"`
+	RemoteIP                    uint32 `json:"remote_ip" swaggertype:"string"`
+	TransportLevelMarking       uint16 `json:"transport_level_marking"`
 }
 
 func (f FarInfo) MarshalJSON() ([]byte, error) {

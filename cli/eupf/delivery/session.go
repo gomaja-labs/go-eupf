@@ -33,8 +33,8 @@ func (cli *CLI) newSessionShowCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "show",
-		Short: "Show PFCP sessions filtered by IP or TEID",
-		Long: `Show all PFCP sessions or filter by IP address or TEID.
+		Short: "Show PFCP sessions matching IP and TEID filters",
+		Long: `Filter PFCP sessions by UE address or prefix, local TEID, or both.
 If no parameters are provided, all sessions are listed.`,
 		Args: cobra.NoArgs,
 		Run: func(cmd *cobra.Command, args []string) {
@@ -114,7 +114,7 @@ If no parameters are provided, all sessions are listed.`,
 		},
 	}
 
-	cmd.Flags().StringVar(&ip, "ip", "", "Filter by IP address")
+	cmd.Flags().StringVar(&ip, "ip", "", "Filter by UE address or CIDR prefix")
 	cmd.Flags().StringVarP(&teid, "teid", "t", "", "Filter by TEID")
 	cmd.Flags().BoolVarP(&formatJson, "json", "j", false, "Output the result in JSON format")
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "Show detailed session information")

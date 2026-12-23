@@ -91,7 +91,8 @@ defaultEnv:
   UPF_API_ADDRESS: ":8080"
   # To admit a remote SMF, override both settings in env below.
   UPF_PFCP_ADDRESS: "127.0.0.1:8805"
-  UPF_METRICS_ADDRESS: ":9090"
+  # For external scraping, explicitly override this in env and restrict access.
+  UPF_METRICS_ADDRESS: "127.0.0.1:9090"
   UPF_PFCP_NODE_ID: $(MY_POD_IP)
   UPF_N3_ADDRESS: $(MY_POD_IP)
 
@@ -127,7 +128,7 @@ config:
     #   api_address: :8080
     #   pfcp_address: :8805
     #   pfcp_peer_allow_list: [192.0.2.10]
-    #   metrics_address: :9090
+    #   metrics_address: 127.0.0.1:9090
 
 # create config maps
 configMaps: {}

@@ -2,8 +2,11 @@ package core
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -11,6 +14,102 @@ import (
 	"github.com/gomaja-labs/go-pfcp/ie"
 	"github.com/gomaja-labs/go-pfcp/message"
 )
+
+type stalledReportCapture struct {
+	started chan struct{}
+	resume  chan struct{}
+}
+
+func (*stalledReportCapture) DumpRawIn(netip.AddrPort, netip.AddrPort, []byte) {}
+
+func (d *stalledReportCapture) DumpRawOutContext(ctx context.Context, _, _ netip.AddrPort, _ []byte) {
+	close(d.started)
+	select {
+	case <-ctx.Done():
+	case <-d.resume:
+	}
+}
+
+func TestLocalReleaseBoundsCaptureAndWriter(t *testing.T) {
+	for _, block := range []string{"capture", "writer"} {
+		t.Run(block, func(t *testing.T) {
+			conn, assoc, _, peer := downlinkFixture(t, true)
+			s := NewSession(11, 77, "", "", true)
+			s.CPFSEIDIPv4 = peer.LocalAddr().(*net.UDPAddr).IP
+			assoc.Sessions[11] = s
+			if block == "capture" {
+				capture := &stalledReportCapture{make(chan struct{}), make(chan struct{})}
+				conn.dumper = capture
+				defer close(capture.resume)
+				defer func() {
+					select {
+					case <-capture.started:
+					default:
+						t.Error("did not attempt capture")
+					}
+				}()
+			} else {
+				conn.writeMu.Lock()
+				defer conn.writeMu.Unlock()
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := conn.ReleaseSessionByID(11)
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if err != nil || conn.GetSessionCount() != 0 || len(conn.transport.pending) != 1 {
+					t.Fatalf("committed release or report lost: %v", err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("local release blocked on report delivery")
+			}
+		})
+	}
+}
+
+func TestLocalReleaseContextTransfersReportToMaintenance(t *testing.T) {
+	for _, selector := range []string{"id", "imsi", "msisdn"} {
+		t.Run(selector, func(t *testing.T) {
+			conn, assoc, _, peer := downlinkFixture(t, true)
+			s := NewSession(11, 77, "001010000000011", "123", true)
+			s.CPFSEIDIPv4 = peer.LocalAddr().(*net.UDPAddr).IP
+			assoc.Sessions[11] = s
+			release := func(ctx context.Context) (SessionReleaseResult, error) {
+				switch selector {
+				case "imsi":
+					return conn.ReleaseSessionByUserIDContext(ctx, s.IMSI, "")
+				case "msisdn":
+					return conn.ReleaseSessionByUserIDContext(ctx, "", s.MSISDN)
+				default:
+					return conn.ReleaseSessionByIDContext(ctx, 11)
+				}
+			}
+			conn.stateMu.Lock()
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Millisecond)
+			_, err := release(ctx)
+			cancel()
+			conn.stateMu.Unlock()
+			if !errors.Is(err, context.DeadlineExceeded) || conn.GetSessionCount() != 1 {
+				t.Fatalf("canceled deletion changed state: %v", err)
+			}
+			ctx, cancel = context.WithCancel(t.Context())
+			conn.writeMu.Lock()
+			result, err := release(ctx)
+			cancel()
+			conn.writeMu.Unlock()
+			if err != nil || result.SEID != 11 || conn.GetSessionCount() != 0 || len(conn.transport.pending) != 0 {
+				t.Fatalf("deletion did not stop at local commit: %+v %v", result, err)
+			}
+			conn.serviceLocalSessionReleases()
+			report := identityRead(t, peer).(*message.SessionReportRequest)
+			if report.SEID() != 77 || !report.ReportType.HasUISR() {
+				t.Fatal("canceled client lost committed report")
+			}
+		})
+	}
+}
 
 func TestLocalSessionReleaseDeletesAndSendsUISR(t *testing.T) {
 	conn, assoc, _, peer := downlinkFixture(t, true)

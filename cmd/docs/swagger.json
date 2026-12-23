@@ -86,8 +86,20 @@
                             }
                         }
                     },
+                    "413": {
+                        "description": "Request body exceeds 64 KiB"
+                    },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -141,8 +153,29 @@
                             }
                         }
                     },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "413": {
+                        "description": "Request body exceeds 64 KiB"
+                    },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -196,8 +229,20 @@
                             }
                         }
                     },
+                    "413": {
+                        "description": "Request body exceeds 64 KiB"
+                    },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -250,6 +295,27 @@
                                 "type": "string"
                             }
                         }
+                    },
+                    "413": {
+                        "description": "Request body exceeds 64 KiB"
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
                     }
                 }
             }
@@ -290,6 +356,27 @@
                     },
                     "400": {
                         "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "413": {
+                        "description": "Request body exceeds 64 KiB"
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -343,8 +430,20 @@
                             }
                         }
                     },
+                    "413": {
+                        "description": "Request body exceeds 64 KiB"
+                    },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -398,8 +497,20 @@
                             }
                         }
                     },
+                    "413": {
+                        "description": "Request body exceeds 64 KiB"
+                    },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -453,8 +564,20 @@
                             }
                         }
                     },
+                    "413": {
+                        "description": "Request body exceeds 64 KiB"
+                    },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -508,8 +631,20 @@
                             }
                         }
                     },
+                    "413": {
+                        "description": "Request body exceeds 64 KiB"
+                    },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -651,14 +786,32 @@
         },
         "/pfcp_associations": {
             "get": {
-                "description": "List PFCP associations",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "PFCP"
                 ],
-                "summary": "List PFCP associations",
+                "summary": "List PFCP associations by interface and peer",
+                "parameters": [
+                    {
+                        "maximum": 1000,
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 100,
+                        "description": "Maximum rows per page",
+                        "name": "limit",
+                        "in": "query"
+                    },
+                    {
+                        "minimum": 0,
+                        "type": "integer",
+                        "default": 0,
+                        "description": "Number of matching rows to skip",
+                        "name": "offset",
+                        "in": "query"
+                    }
+                ],
                 "responses": {
                     "200": {
                         "description": "OK",
@@ -667,6 +820,21 @@
                             "items": {
                                 "$ref": "#/definitions/rest.NodeAssociationDescription"
                             }
+                        },
+                        "headers": {
+                            "X-Next-Offset": {
+                                "type": "integer",
+                                "description": "Offset for the next page, absent on the last page"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
                         }
                     }
                 }
@@ -674,21 +842,55 @@
         },
         "/pfcp_associations/full": {
             "get": {
-                "description": "List PFCP associations",
+                "description": "Each session or empty association counts as one row. Merge Sessions by peer key across pages. Duplicate peer keys use interface/peer.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "PFCP"
                 ],
-                "summary": "List PFCP associations",
+                "summary": "List PFCP associations with their sessions",
+                "parameters": [
+                    {
+                        "maximum": 1000,
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 100,
+                        "description": "Maximum rows per page",
+                        "name": "limit",
+                        "in": "query"
+                    },
+                    {
+                        "minimum": 0,
+                        "type": "integer",
+                        "default": 0,
+                        "description": "Number of matching rows to skip",
+                        "name": "offset",
+                        "in": "query"
+                    }
+                ],
                 "responses": {
                     "200": {
                         "description": "OK",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
-                                "$ref": "#/definitions/core.NodeAssociation"
+                                "$ref": "#/definitions/rest.FullAssociation"
+                            }
+                        },
+                        "headers": {
+                            "X-Next-Offset": {
+                                "type": "integer",
+                                "description": "Offset for the next page, absent on the last page"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
                             }
                         }
                     }
@@ -697,7 +899,7 @@
         },
         "/pfcp_associations/release": {
             "post": {
-                "description": "Start bounded UP-initiated release. Associations and sessions remain until CP Release or the advertised grace period expires.",
+                "description": "Queue bounded UP-initiated release. Concurrent requests coalesce into one follow-up pass. Associations and sessions remain until CP Release or the advertised grace period expires.",
                 "tags": [
                     "PFCP"
                 ],
@@ -705,40 +907,88 @@
                 "responses": {
                     "204": {
                         "description": "No Content"
+                    },
+                    "413": {
+                        "description": "Request body exceeds 64 KiB"
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
                     }
                 }
             }
         },
         "/pfcp_sessions": {
             "get": {
+                "description": "Filters may match different PDRs of the same session. IPv6 uses the assigned UE prefix. Results are ordered by interface, peer and local SEID. Empty pages return an empty array.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "PFCP"
                 ],
-                "summary": "If no parameters are given, list all PFCP sessions. If ip or teid is given, single session will be returned. If both ip and teid are given, it is possible to return two sessions.",
+                "summary": "List PFCP sessions matching all supplied filters",
                 "parameters": [
                     {
                         "type": "string",
-                        "description": "ip",
+                        "description": "UE address or overlapping CIDR prefix",
                         "name": "ip",
                         "in": "query"
                     },
                     {
+                        "maximum": 4294967295,
+                        "minimum": 1,
                         "type": "integer",
-                        "description": "teid",
+                        "format": "uint32",
+                        "description": "Local TEID",
                         "name": "teid",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 1000,
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 100,
+                        "description": "Maximum rows per page",
+                        "name": "limit",
+                        "in": "query"
+                    },
+                    {
+                        "minimum": 0,
+                        "type": "integer",
+                        "default": 0,
+                        "description": "Number of matching rows to skip",
+                        "name": "offset",
                         "in": "query"
                     }
                 ],
                 "responses": {
                     "200": {
-                        "description": "OK",
+                        "description": "Session page",
                         "schema": {
                             "type": "array",
                             "items": {
                                 "$ref": "#/definitions/core.Session"
+                            }
+                        },
+                        "headers": {
+                            "X-Next-Offset": {
+                                "type": "integer",
+                                "description": "Offset for the next page, absent on the last page"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
                             }
                         }
                     }
@@ -800,20 +1050,50 @@
                                 "type": "string"
                             }
                         }
+                    },
+                    "413": {
+                        "description": "Request body exceeds 64 KiB"
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
                     }
                 }
             }
         },
         "/qer_map": {
             "get": {
-                "description": "List QER map content",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "QER"
                 ],
-                "summary": "List QER map content",
+                "summary": "List QER slots in ascending ID order",
+                "parameters": [
+                    {
+                        "maximum": 1000,
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 100,
+                        "description": "Maximum rows per page",
+                        "name": "limit",
+                        "in": "query"
+                    },
+                    {
+                        "minimum": 0,
+                        "type": "integer",
+                        "default": 0,
+                        "description": "Number of matching rows to skip",
+                        "name": "offset",
+                        "in": "query"
+                    }
+                ],
                 "responses": {
                     "200": {
                         "description": "OK",
@@ -821,6 +1101,21 @@
                             "type": "array",
                             "items": {
                                 "$ref": "#/definitions/ebpf.QerMapElement"
+                            }
+                        },
+                        "headers": {
+                            "X-Next-Offset": {
+                                "type": "integer",
+                                "description": "Offset for the next page, absent on the last page"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
                             }
                         }
                     }
@@ -850,10 +1145,7 @@
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "type": "array",
-                            "items": {
-                                "$ref": "#/definitions/ebpf.QerMapElement"
-                            }
+                            "$ref": "#/definitions/ebpf.QerMapElement"
                         }
                     }
                 }
@@ -881,7 +1173,7 @@
         },
         "/subscriber_trace": {
             "get": {
-                "description": "List active traces filtered by IMSI or MSISDN",
+                "description": "List traces with at most one identifier (IMSI or MSISDN).",
                 "produces": [
                     "application/json"
                 ],
@@ -901,6 +1193,23 @@
                         "description": "MSISDN of subscriber",
                         "name": "msisdn",
                         "in": "query"
+                    },
+                    {
+                        "maximum": 1000,
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 100,
+                        "description": "Maximum rows per page",
+                        "name": "limit",
+                        "in": "query"
+                    },
+                    {
+                        "minimum": 0,
+                        "type": "integer",
+                        "default": 0,
+                        "description": "Number of matching rows to skip",
+                        "name": "offset",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -910,6 +1219,12 @@
                             "type": "array",
                             "items": {
                                 "$ref": "#/definitions/tracing.TraceRecord"
+                            }
+                        },
+                        "headers": {
+                            "X-Next-Offset": {
+                                "type": "integer",
+                                "description": "Offset for the next page, absent on the last page"
                             }
                         }
                     },
@@ -928,7 +1243,7 @@
                 }
             },
             "post": {
-                "description": "Enable tracing for a subscriber identified by IMSI or MSISDN",
+                "description": "Supply exactly one identifier (IMSI or MSISDN).",
                 "produces": [
                     "application/json"
                 ],
@@ -962,11 +1277,23 @@
                                 "type": "string"
                             }
                         }
+                    },
+                    "413": {
+                        "description": "Request body exceeds 64 KiB"
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
                     }
                 }
             },
             "delete": {
-                "description": "Disable tracing for a subscriber identified by IMSI or MSISDN",
+                "description": "Supply one identifier (IMSI or MSISDN). An empty query disables all traces.",
                 "produces": [
                     "application/json"
                 ],
@@ -1009,6 +1336,18 @@
                     },
                     "404": {
                         "description": "Not Found"
+                    },
+                    "413": {
+                        "description": "Request body exceeds 64 KiB"
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
                     }
                 }
             }
@@ -1330,59 +1669,25 @@
                 }
             }
         },
-        "core.NodeAssociation": {
-            "type": "object",
-            "properties": {
-                "addr": {
-                    "type": "string"
-                },
-                "cpfeatures": {
-                    "type": "array",
-                    "items": {
-                        "type": "integer",
-                        "format": "int32"
-                    }
-                },
-                "id": {
-                    "type": "string"
-                },
-                "recoveryTimestamp": {
-                    "type": "string"
-                },
-                "sessions": {
-                    "type": "object",
-                    "additionalProperties": {
-                        "$ref": "#/definitions/core.Session"
-                    }
-                },
-                "upfeatures": {
-                    "type": "array",
-                    "items": {
-                        "type": "integer",
-                        "format": "int32"
-                    }
-                }
-            }
-        },
         "core.PCCInfo": {
             "type": "object",
             "properties": {
-                "far": {
+                "FAR": {
                     "$ref": "#/definitions/ebpf.FarInfo"
                 },
-                "notify": {
+                "Notify": {
                     "type": "boolean"
                 },
-                "pccname": {
+                "PCCName": {
                     "type": "string"
                 },
-                "qer": {
+                "QER": {
                     "$ref": "#/definitions/ebpf.QerInfo"
                 },
-                "rawSDFFilter": {
+                "RawSDFFilter": {
                     "type": "string"
                 },
-                "sdffilter": {
+                "SDFFilter": {
                     "$ref": "#/definitions/ebpf.SdfFilter"
                 }
             }
@@ -1390,82 +1695,78 @@
         "core.SFarInfo": {
             "type": "object",
             "properties": {
-                "bar_id": {
-                    "type": "integer"
-                },
-                "farInfo": {
+                "FarInfo": {
                     "$ref": "#/definitions/ebpf.FarInfo"
                 },
-                "globalId": {
+                "GlobalId": {
                     "type": "integer",
                     "format": "int32"
                 },
-                "interfaceType": {
+                "InterfaceType": {
                     "description": "TS 29.281 V19.2.0 clause 7.3.2.3 excludes N19 End Markers.",
                     "type": "integer",
                     "format": "int32"
                 },
-                "interfaceTypePresent": {
+                "InterfaceTypePresent": {
                     "type": "boolean"
+                },
+                "bar_id": {
+                    "type": "integer"
                 }
             }
         },
         "core.SPDRInfo": {
             "type": "object",
             "properties": {
-                "allocatedTEID": {
+                "AllocatedTEID": {
                     "type": "boolean"
                 },
-                "allocatedUEIP": {
+                "AllocatedUEIP": {
                     "type": "boolean"
                 },
-                "far_id": {
-                    "type": "integer"
+                "Ipv4": {
+                    "type": "string",
+                    "x-nullable": true
                 },
-                "ipv4": {
-                    "type": "array",
-                    "items": {
-                        "type": "integer"
-                    }
+                "Ipv6": {
+                    "type": "string",
+                    "x-nullable": true
                 },
-                "ipv6": {
-                    "type": "array",
-                    "items": {
-                        "type": "integer"
-                    }
+                "LocalFTEIDIPv4": {
+                    "type": "string",
+                    "x-nullable": true
                 },
-                "localFTEIDIPv4": {
-                    "type": "array",
-                    "items": {
-                        "type": "integer"
-                    }
-                },
-                "networkInstance": {
+                "NetworkInstance": {
                     "type": "string"
                 },
-                "pccinfo": {
+                "PCCInfo": {
                     "$ref": "#/definitions/core.PCCInfo"
                 },
-                "pdrID": {
+                "PdrID": {
                     "type": "integer",
                     "format": "int32"
                 },
-                "pdrInfo": {
+                "PdrInfo": {
                     "$ref": "#/definitions/ebpf.PdrInfo"
+                },
+                "SourceInterface": {
+                    "type": "integer",
+                    "format": "int32"
+                },
+                "Teid": {
+                    "type": "integer",
+                    "format": "uint32",
+                    "maximum": 4294967295,
+                    "minimum": 0
+                },
+                "far_id": {
+                    "type": "integer"
                 },
                 "qer_ids": {
                     "type": "array",
                     "items": {
                         "type": "integer"
                     }
-                },
-                "sourceInterface": {
-                    "type": "integer",
-                    "format": "int32"
-                },
-                "teid": {
-                    "type": "integer",
-                    "format": "int32"
                 },
                 "urr_ids": {
                     "type": "array",
@@ -1478,11 +1779,11 @@
         "core.SQerInfo": {
             "type": "object",
             "properties": {
-                "globalId": {
+                "GlobalId": {
                     "type": "integer",
                     "format": "int32"
                 },
-                "qerInfo": {
+                "QerInfo": {
                     "$ref": "#/definitions/ebpf.QerInfo"
                 }
             }
@@ -1490,23 +1791,23 @@
         "core.SUrrInfo": {
             "type": "object",
             "properties": {
-                "globalId": {
+                "GlobalId": {
                     "type": "integer",
                     "format": "int32"
                 },
-                "reportSeqNumber": {
+                "ReportSeqNumber": {
                     "type": "integer",
                     "format": "int32"
                 },
-                "unreportedDownlink": {
+                "UnreportedDownlink": {
                     "type": "integer",
                     "format": "int64"
                 },
-                "unreportedUplink": {
+                "UnreportedUplink": {
                     "type": "integer",
                     "format": "int64"
                 },
-                "urrInfo": {
+                "UrrInfo": {
                     "$ref": "#/definitions/ebpf.UrrInfo"
                 }
             }
@@ -1514,58 +1815,54 @@
         "core.Session": {
             "type": "object",
             "properties": {
-                "cpfseidipv4": {
+                "CPFSEIDIPv4": {
                     "description": "TS 29.244 V20.2.0 clause 4.3.2: session request destination.",
-                    "type": "array",
-                    "items": {
-                        "type": "integer"
-                    }
+                    "type": "string",
+                    "x-nullable": true
                 },
-                "cpfseidipv6": {
-                    "type": "array",
-                    "items": {
-                        "type": "integer"
-                    }
+                "CPFSEIDIPv6": {
+                    "type": "string",
+                    "x-nullable": true
                 },
-                "fars": {
+                "FARs": {
                     "type": "object",
                     "additionalProperties": {
                         "$ref": "#/definitions/core.SFarInfo"
                     }
                 },
-                "imsi": {
+                "IMSI": {
                     "type": "string"
                 },
-                "is5G": {
+                "Is5G": {
                     "type": "boolean"
                 },
-                "localSEID": {
+                "LocalSEID": {
                     "type": "integer",
                     "format": "int64"
                 },
-                "msisdn": {
+                "MSISDN": {
                     "type": "string"
                 },
-                "pdrs": {
+                "PDRs": {
                     "type": "object",
                     "additionalProperties": {
                         "$ref": "#/definitions/core.SPDRInfo"
                     }
                 },
-                "qers": {
+                "QERs": {
                     "type": "object",
                     "additionalProperties": {
                         "$ref": "#/definitions/core.SQerInfo"
                     }
                 },
-                "remoteSEID": {
+                "RemoteSEID": {
                     "type": "integer",
                     "format": "int64"
                 },
-                "traced": {
+                "Traced": {
                     "type": "boolean"
                 },
-                "urrs": {
+                "URRs": {
                     "type": "object",
                     "additionalProperties": {
                         "$ref": "#/definitions/core.SUrrInfo"
@@ -1588,58 +1885,49 @@
             "type": "object",
             "properties": {
                 "action": {
-                    "type": "integer",
-                    "format": "int32"
+                    "type": "integer"
                 },
-                "destinationInterface": {
-                    "type": "integer",
-                    "format": "int32"
+                "destination_interface": {
+                    "type": "integer"
                 },
-                "destinationInterfacePresent": {
+                "destination_interface_present": {
                     "type": "boolean"
                 },
-                "endMarkerSuppressed": {
+                "end_marker_suppressed": {
                     "description": "EndMarkerSuppressed is derived from the N19/N19mb destination label.",
                     "type": "boolean"
                 },
-                "insertHandoverContainer": {
+                "insert_handover_container": {
                     "description": "InsertHandoverContainer is derived from N3/N9 data-forwarding labels.",
                     "type": "boolean"
                 },
-                "outerHeaderCreation": {
-                    "type": "integer",
-                    "format": "int32"
+                "outer_header_creation": {
+                    "type": "integer"
                 },
-                "remoteIP": {
-                    "type": "integer",
-                    "format": "int32"
+                "remote_ip": {
+                    "type": "string"
                 },
                 "teid": {
-                    "type": "integer",
-                    "format": "int32"
+                    "type": "integer"
                 },
-                "transportLevelMarking": {
-                    "type": "integer",
-                    "format": "int32"
+                "transport_level_marking": {
+                    "type": "integer"
                 }
             }
         },
         "ebpf.IpWMask": {
             "type": "object",
             "properties": {
-                "ip": {
-                    "type": "array",
-                    "items": {
-                        "type": "integer"
-                    }
+                "Ip": {
+                    "type": "string",
+                    "x-nullable": true
                 },
-                "mask": {
-                    "type": "array",
-                    "items": {
-                        "type": "integer"
-                    }
+                "Mask": {
+                    "type": "string",
+                    "format": "byte",
+                    "x-nullable": true
                 },
-                "type": {
+                "Type": {
                     "description": "0: any, 1: ip4, 2: ip6, 3: session-assigned addresses",
                     "type": "integer",
                     "format": "int32"
@@ -1650,22 +1938,16 @@
             "type": "object",
             "properties": {
                 "assigned_ipv4": {
-                    "type": "array",
-                    "items": {
-                        "type": "integer"
-                    }
+                    "type": "string",
+                    "x-nullable": true
                 },
                 "assigned_ipv6": {
-                    "type": "array",
-                    "items": {
-                        "type": "integer"
-                    }
+                    "type": "string",
+                    "x-nullable": true
                 },
                 "assigned_ipv6_mask": {
-                    "type": "array",
-                    "items": {
-                        "type": "integer"
-                    }
+                    "type": "string",
+                    "x-nullable": true
                 },
                 "far_id": {
                     "type": "integer"
@@ -1698,10 +1980,9 @@
                     }
                 },
                 "qfis": {
-                    "type": "array",
-                    "items": {
-                        "type": "integer"
-                    }
+                    "type": "string",
+                    "format": "byte",
+                    "x-nullable": true
                 },
                 "return_far_id": {
                     "type": "integer"
@@ -1737,22 +2018,16 @@
                     "type": "boolean"
                 },
                 "ue_ipv4": {
-                    "type": "array",
-                    "items": {
-                        "type": "integer"
-                    }
+                    "type": "string",
+                    "x-nullable": true
                 },
                 "ue_ipv6": {
-                    "type": "array",
-                    "items": {
-                        "type": "integer"
-                    }
+                    "type": "string",
+                    "x-nullable": true
                 },
                 "ue_ipv6_mask": {
-                    "type": "array",
-                    "items": {
-                        "type": "integer"
-                    }
+                    "type": "string",
+                    "x-nullable": true
                 },
                 "urr_ids": {
                     "type": "array",
@@ -1765,11 +2040,11 @@
         "ebpf.PortRange": {
             "type": "object",
             "properties": {
-                "lowerBound": {
+                "LowerBound": {
                     "type": "integer",
                     "format": "int32"
                 },
-                "upperBound": {
+                "UpperBound": {
                     "type": "integer",
                     "format": "int32"
                 }
@@ -1778,34 +2053,34 @@
         "ebpf.QerInfo": {
             "type": "object",
             "properties": {
-                "dscp": {
+                "Dscp": {
                     "type": "integer",
                     "format": "int32"
                 },
-                "gateStatusDL": {
+                "GateStatusDL": {
                     "type": "integer",
                     "format": "int32"
                 },
-                "gateStatusUL": {
+                "GateStatusUL": {
                     "type": "integer",
                     "format": "int32"
                 },
-                "maxBitrateDL": {
+                "MaxBitrateDL": {
                     "type": "integer",
                     "format": "int64"
                 },
-                "maxBitrateUL": {
+                "MaxBitrateUL": {
                     "type": "integer",
                     "format": "int64"
                 },
-                "qfi": {
-                    "type": "integer",
-                    "format": "int32"
-                },
-                "qfipresent": {
+                "QFIPresent": {
                     "type": "boolean"
                 },
-                "rqi": {
+                "Qfi": {
+                    "type": "integer",
+                    "format": "int32"
+                },
+                "RQI": {
                     "type": "integer",
                     "format": "int32"
                 }
@@ -1837,47 +2112,47 @@
         "ebpf.SdfFilter": {
             "type": "object",
             "properties": {
-                "direction": {
-                    "type": "string"
-                },
-                "dstAddress": {
+                "DstAddress": {
                     "$ref": "#/definitions/ebpf.IpWMask"
                 },
-                "dstPortRange": {
+                "DstPortRange": {
                     "$ref": "#/definitions/ebpf.PortRange"
                 },
-                "portsPresent": {
+                "PortsPresent": {
                     "type": "boolean"
                 },
-                "protocol": {
+                "Protocol": {
                     "description": "IP protocol number, or SDFProtocolAny",
                     "type": "integer",
                     "format": "int32"
                 },
-                "srcAddress": {
+                "SrcAddress": {
                     "$ref": "#/definitions/ebpf.IpWMask"
                 },
-                "srcPortRange": {
+                "SrcPortRange": {
                     "$ref": "#/definitions/ebpf.PortRange"
+                },
+                "direction": {
+                    "type": "string"
                 }
             }
         },
         "ebpf.UrrInfo": {
             "type": "object",
             "properties": {
-                "downlinkVolume": {
+                "DownlinkVolume": {
                     "type": "integer",
                     "format": "int64"
                 },
-                "uplinkVolume": {
+                "UplinkVolume": {
                     "type": "integer",
                     "format": "int64"
                 },
-                "volumeThreshold": {
+                "VolumeThreshold": {
                     "type": "integer",
                     "format": "int64"
                 },
-                "volumeTrigger": {
+                "VolumeTrigger": {
                     "type": "boolean"
                 }
             }
@@ -1938,6 +2213,35 @@
                 }
             }
         },
+        "rest.FullAssociation": {
+            "type": "object",
+            "properties": {
+                "Addr": {
+                    "type": "string"
+                },
+                "CPFeatures": {
+                    "type": "string"
+                },
+                "ID": {
+                    "type": "string"
+                },
+                "RecoveryTimestamp": {
+                    "type": "string"
+                },
+                "Sessions": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "$ref": "#/definitions/core.Session"
+                    }
+                },
+                "UPFeatures": {
+                    "type": "string"
+                },
+                "interface": {
+                    "type": "string"
+                }
+            }
+        },
         "rest.GTPPathConfig": {
             "type": "object",
             "required": [
@@ -1981,10 +2285,13 @@
         "rest.NodeAssociationDescription": {
             "type": "object",
             "properties": {
-                "addr": {
+                "Addr": {
                     "type": "string"
                 },
-                "id": {
+                "ID": {
+                    "type": "string"
+                },
+                "interface": {
                     "type": "string"
                 }
             }
@@ -2171,16 +2478,16 @@
         "tracing.TraceRecord": {
             "type": "object",
             "properties": {
-                "connAddr": {
+                "ConnAddr": {
                     "type": "string"
                 },
-                "imsi": {
+                "Imsi": {
                     "type": "string"
                 },
-                "msisdn": {
+                "Msisdn": {
                     "type": "string"
                 },
-                "timestamp": {
+                "Timestamp": {
                     "type": "string"
                 }
             }

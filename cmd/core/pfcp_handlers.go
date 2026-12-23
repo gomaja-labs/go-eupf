@@ -386,7 +386,7 @@ func HandlePfcpAssociationSetupRequest(conn *PfcpConnection, msg message.Message
 		return conn.errorResponse(message.MsgTypeAssociationSetupResponse, 0, request.Sequence(), ie.CauseNoResourcesAvailable, nil), true, errors.New("PFCP connection releasing")
 	}
 	if value, err := request.NodeID.NodeID(); err == nil {
-		if old := conn.associationByID(nodeIDText(value)); old != nil && (!old.releaseDeadline.IsZero() || old.cleaning || old.enhancedRelease != 0) {
+		if old := conn.associationByID(nodeIDText(value)); old != nil && old.releasing() {
 			return conn.errorResponse(message.MsgTypeAssociationSetupResponse, 0, request.Sequence(), ie.CauseNoResourcesAvailable, nil), true, errors.New("PFCP association releasing")
 		}
 	}

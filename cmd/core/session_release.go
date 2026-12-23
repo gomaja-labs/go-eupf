@@ -353,7 +353,7 @@ func (conn *PfcpConnection) serviceLocalSessionReleases() {
 		conn.transport.mu.Unlock()
 		release.next = end
 		release.inFlight = true
-		outgoing = append(outgoing, admittedRequest{wire, report.MessageType(), peer, socket, session.Traced})
+		outgoing = append(outgoing, admittedRequest{wire: wire, typ: report.MessageType(), peer: peer, socket: socket, trace: session.Traced})
 	}
 	conn.stateMu.Unlock()
 	_ = conn.sendAdmitted(outgoing)

@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/go-resty/resty/v2"
@@ -54,44 +55,30 @@ func (r *EupfHttpRepository) getClient(baseURL string) *resty.Client {
 	return r.client
 }
 
-func buildTraceRequest(client *resty.Client, ctx context.Context, imsi, msisdn *string) *resty.Request {
+func buildTraceRequest(client *resty.Client, ctx context.Context, imsi, msisdn *string) (*resty.Request, error) {
+	hasIMSI, hasMSISDN := imsi != nil && *imsi != "", msisdn != nil && *msisdn != ""
+	if hasIMSI == hasMSISDN {
+		return nil, fmt.Errorf("exactly one trace identifier is required")
+	}
 	req := client.R().SetContext(ctx)
-	if imsi != nil {
-		req.SetQueryParam("imsi", *imsi)
+	if hasIMSI {
+		return req.SetQueryParam("imsi", *imsi), nil
 	}
-
-	if msisdn != nil {
-		req.SetQueryParam("msisdn", *msisdn)
-	}
-
-	return req
+	return req.SetQueryParam("msisdn", *msisdn), nil
 }
 
 func (r *EupfHttpRepository) TraceList(ctx context.Context, baseURL string) ([]domain.TraceRecord, error) {
-	client := r.getClient(baseURL)
-
-	resp, err := client.R().
-		SetContext(ctx).
-		SetResult([]domain.TraceRecord{}).
-		Get("/subscriber_trace/")
-	if err != nil {
-		return nil, err
-	}
-
-	if resp.IsError() {
-		return nil, fmt.Errorf("trace list failed: %s", resp.Status())
-	}
-
-	records := *resp.Result().(*[]domain.TraceRecord)
-
-	return records, nil
+	return listPages[domain.TraceRecord](ctx, r.getClient(baseURL), "/subscriber_trace", nil)
 }
 
 func (r *EupfHttpRepository) StartTrace(ctx context.Context, imsi, msisdn *string, baseURL string) error {
 	client := r.getClient(baseURL)
-	req := buildTraceRequest(client, ctx, imsi, msisdn)
+	req, err := buildTraceRequest(client, ctx, imsi, msisdn)
+	if err != nil {
+		return err
+	}
 
-	resp, err := req.Post("/subscriber_trace/")
+	resp, err := req.Post("/subscriber_trace")
 	if err != nil {
 		return err
 	}
@@ -105,9 +92,12 @@ func (r *EupfHttpRepository) StartTrace(ctx context.Context, imsi, msisdn *strin
 
 func (r *EupfHttpRepository) StopTrace(ctx context.Context, imsi, msisdn *string, baseURL string) error {
 	client := r.getClient(baseURL)
-	req := buildTraceRequest(client, ctx, imsi, msisdn)
+	req, err := buildTraceRequest(client, ctx, imsi, msisdn)
+	if err != nil {
+		return err
+	}
 
-	resp, err := req.Delete("/subscriber_trace/")
+	resp, err := req.Delete("/subscriber_trace")
 	if err != nil {
 		return err
 	}
@@ -257,39 +247,51 @@ func (r *EupfHttpRepository) RestoreConfigGTPPath(ctx context.Context, gtpPeer [
 }
 
 func (r *EupfHttpRepository) SessionShow(ctx context.Context, ip, teid, baseURL string) ([]domain.PfcpSession, error) {
-	client := r.getClient(baseURL)
-	req := client.R().SetContext(ctx)
-
+	filters := make(map[string]string)
 	if ip != "" {
-		req.SetQueryParam("ip", ip)
+		filters["ip"] = ip
 	}
-
 	if teid != "" {
-		req.SetQueryParam("teid", teid)
+		filters["teid"] = teid
 	}
+	return listPages[domain.PfcpSession](ctx, r.getClient(baseURL), "/pfcp_sessions", filters)
+}
 
-	var sessions []domain.PfcpSession
-
-	resp, err := req.
-		SetResult(&sessions).
-		ForceContentType("application/json").
-		Get("/pfcp_sessions/")
-	if err != nil {
-		return nil, err
+// Older servers return a single array without a continuation header.
+func listPages[T any](ctx context.Context, client *resty.Client, path string, filters map[string]string) ([]T, error) {
+	var all []T
+	for {
+		var rows []T
+		req := client.R().SetContext(ctx).SetResult(&rows).ForceContentType("application/json").SetQueryParam("limit", "1000")
+		for key, value := range filters {
+			req.SetQueryParam(key, value)
+		}
+		if len(all) > 0 {
+			req.SetQueryParam("offset", strconv.Itoa(len(all)))
+		}
+		resp, err := req.Get(path)
+		if err != nil {
+			return nil, err
+		}
+		if resp.IsError() {
+			return nil, fmt.Errorf("get %s failed: %s", path, resp.Status())
+		}
+		all = append(all, rows...)
+		next := resp.Header().Get("X-Next-Offset")
+		if next == "" {
+			return all, nil
+		}
+		if len(rows) == 0 || next != strconv.Itoa(len(all)) {
+			return nil, fmt.Errorf("invalid continuation offset for %s", path)
+		}
 	}
-
-	if resp.IsError() {
-		return nil, fmt.Errorf("get pfcp sessions failed: %s", resp.Status())
-	}
-
-	return sessions, nil
 }
 
 func (r *EupfHttpRepository) SessionReleaseByIMSI(ctx context.Context, imsi, baseURL string) error {
 	client := r.getClient(baseURL)
 	req := client.R().SetContext(ctx).SetQueryParam("imsi", imsi)
 
-	resp, err := req.Delete("/pfcp_sessions/")
+	resp, err := req.Delete("/pfcp_sessions")
 	if err != nil {
 		return err
 	}
@@ -305,7 +307,7 @@ func (r *EupfHttpRepository) SessionReleaseByMSISDN(ctx context.Context, msisdn,
 	client := r.getClient(baseURL)
 	req := client.R().SetContext(ctx).SetQueryParam("msisdn", msisdn)
 
-	resp, err := req.Delete("/pfcp_sessions/")
+	resp, err := req.Delete("/pfcp_sessions")
 	if err != nil {
 		return err
 	}
@@ -321,7 +323,7 @@ func (r *EupfHttpRepository) SessionReleaseByID(ctx context.Context, id, baseURL
 	client := r.getClient(baseURL)
 	req := client.R().SetContext(ctx).SetQueryParam("id", id)
 
-	resp, err := req.Delete("/pfcp_sessions/")
+	resp, err := req.Delete("/pfcp_sessions")
 	if err != nil {
 		return err
 	}

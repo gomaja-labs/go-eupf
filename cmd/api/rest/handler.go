@@ -5,6 +5,7 @@
 package rest
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"mime"
@@ -12,12 +13,15 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/cilium/ebpf/link"
 	"github.com/gomaja-labs/go-eupf/cmd/config"
 	"github.com/gomaja-labs/go-eupf/cmd/core"
 	_ "github.com/gomaja-labs/go-eupf/cmd/docs"
 	"github.com/gomaja-labs/go-eupf/cmd/ebpf"
+	"github.com/gomaja-labs/go-eupf/cmd/server"
+	"github.com/rs/zerolog/log"
 
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
@@ -39,16 +43,20 @@ import (
 //	@license.url	http://www.apache.org/licenses/LICENSE-2.0.html
 
 type ApiHandler struct {
+	stopping atomic.Bool
+	handlers sync.Mutex
+	active   int
+	drained  chan struct{}
 	// cfgMu protects the API-owned configuration; editMu serializes runtime edits.
-	cfgMu                  sync.RWMutex
-	editMu                 sync.Mutex
-	BpfObjects             *ebpf.BpfObjects
-	pfcpSrv                map[string]*core.PfcpConnection
-	ForwardPlaneStats      *ebpf.UpfXdpActionStatistic
-	Cfg                    *config.UpfConfig
-	Links                  *[]link.Link
-	GtpPathManager         *core.GtpPathManager
-	associationReleaseChan chan struct{}
+	cfgMu             sync.RWMutex
+	editMu            sync.Mutex
+	BpfObjects        *ebpf.BpfObjects
+	pfcpSrv           map[string]*core.PfcpConnection
+	ForwardPlaneStats *ebpf.UpfXdpActionStatistic
+	Cfg               *config.UpfConfig
+	Links             *[]link.Link
+	GtpPathManager    *core.GtpPathManager
+	requestRelease    func(context.Context) bool
 }
 
 func NewApiHandler(
@@ -58,17 +66,17 @@ func NewApiHandler(
 	cfg *config.UpfConfig,
 	links *[]link.Link,
 	gtpPathManager *core.GtpPathManager,
-	releaseChan chan struct{},
+	requestRelease func(context.Context) bool,
 ) *ApiHandler {
 	snapshot := cfg.Clone()
 	return &ApiHandler{
-		BpfObjects:             bpfObjects,
-		pfcpSrv:                pfcpSrv,
-		ForwardPlaneStats:      forwardPlaneStats,
-		Cfg:                    &snapshot,
-		Links:                  links,
-		GtpPathManager:         gtpPathManager,
-		associationReleaseChan: releaseChan,
+		BpfObjects:        bpfObjects,
+		pfcpSrv:           pfcpSrv,
+		ForwardPlaneStats: forwardPlaneStats,
+		Cfg:               &snapshot,
+		Links:             links,
+		GtpPathManager:    gtpPathManager,
+		requestRelease:    requestRelease,
 	}
 }
 
@@ -76,11 +84,87 @@ func (h *ApiHandler) GetPFCPSrv() map[string]*core.PfcpConnection {
 	return h.pfcpSrv
 }
 
+// BeginShutdown closes mutation admission but leaves reads available while
+// the control plane releases associations.
+func (h *ApiHandler) BeginShutdown() { h.stopping.Store(true) }
+
+// Drain permanently closes both routers to new work. Server.Close can leave a
+// handler running, so wait only within the remaining process shutdown budget.
+func (h *ApiHandler) Drain(ctx context.Context) error {
+	h.BeginShutdown()
+	h.handlers.Lock()
+	if h.drained == nil {
+		h.drained = make(chan struct{})
+		if h.active == 0 {
+			close(h.drained)
+		}
+	}
+	done, active := h.drained, h.active
+	h.handlers.Unlock()
+	if active == 0 {
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (h *ApiHandler) serveRequest(c *gin.Context) {
+	if c.Request.Method != http.MethodGet && h.stopping.Load() {
+		c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "service shutting down"})
+		return
+	}
+	if !server.CheckBody(c.Writer, c.Request) {
+		c.Abort()
+		return
+	}
+	h.handlers.Lock()
+	if h.drained != nil || c.Request.Context().Err() != nil || (c.Request.Method != http.MethodGet && h.stopping.Load()) {
+		h.handlers.Unlock()
+		c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "service shutting down"})
+		return
+	}
+	h.active++
+	h.handlers.Unlock()
+	defer func() {
+		h.handlers.Lock()
+		h.active--
+		if h.active == 0 && h.drained != nil {
+			close(h.drained)
+		}
+		h.handlers.Unlock()
+	}()
+	c.Next()
+}
+
+// Panic values and connection errors can include raw URIs (RFC 9110 §§17.8–17.9).
+// Only log the route template, never the request, panic value or query.
+func recoverRequest(c *gin.Context) {
+	defer func() {
+		if recover() != nil {
+			log.Error().Str("route", c.FullPath()).Msg("HTTP handler panic")
+			c.AbortWithStatus(http.StatusInternalServerError)
+		}
+	}()
+	c.Next()
+}
+
+func newRouter() *gin.Engine {
+	router := gin.New()
+	// RFC 9110 §§17.8–17.9: subscriber identifiers occur in query strings.
+	router.Use(gin.LoggerWithConfig(gin.LoggerConfig{SkipQueryString: true}), recoverRequest)
+	return router
+}
+
 func (h *ApiHandler) InitRoutes() *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
-	router := gin.Default()
+	router := newRouter()
 	if len(h.Cfg.ApiAllowedOrigins) > 0 {
 		corsConfig := cors.DefaultConfig()
+		corsConfig.ExposeHeaders = []string{nextOffsetHeader}
 		corsConfig.AllowOrigins = h.Cfg.ApiAllowedOrigins
 		corsConfig.AllowHeaders = []string{"Origin", "Content-Type", "Authorization"}
 		router.Use(cors.New(corsConfig))
@@ -122,6 +206,7 @@ func (h *ApiHandler) InitRoutes() *gin.Engine {
 		c.Next()
 	})
 
+	router.Use(h.serveRequest)
 	v1 := router.Group("/api/v1")
 	{
 		v1.GET("/health", health)
@@ -140,13 +225,7 @@ func (h *ApiHandler) initDefaultRoutes(group *gin.RouterGroup) {
 	group.GET("packet_stats", h.displayPacketStats)
 	group.GET("route_stats", h.displayRouteStats)
 
-	config := group.Group("config", func(c *gin.Context) {
-		if c.Request.Method != http.MethodGet {
-			h.editMu.Lock()
-			defer h.editMu.Unlock()
-		}
-		c.Next()
-	})
+	config := group.Group("config")
 	{
 		config.GET("", h.displayConfig)
 		config.POST("/logging_level", h.editLoggingLevelConfig)
@@ -212,8 +291,9 @@ func (h *ApiHandler) InitMetricsRoute() *gin.Engine {
 
 	core.RegisterMetrics(*h.ForwardPlaneStats, conns)
 
-	router := gin.Default()
+	router := newRouter()
 
+	router.Use(h.serveRequest)
 	router.GET("/metrics", func() gin.HandlerFunc {
 		return func(c *gin.Context) {
 			promhttp.Handler().ServeHTTP(c.Writer, c.Request)

@@ -48,7 +48,5 @@ func (conn *PfcpConnection) forgetSession(assoc *NodeAssociation, seid uint64) {
 	}
 	conn.moveSessionLocked(assoc, assoc, seid, true)
 	delete(conn.sessionBindings, seid)
-	delete(assoc.Sessions, seid)
-	delete(assoc.sessionEntities, seid)
-	delete(assoc.cleanupFailures, seid)
+	assoc.removeSessionLocked(seid)
 }

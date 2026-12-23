@@ -169,13 +169,13 @@ Usage: eupf trace [command]
 
 Available Commands:
 
-- set Start trace for IMSI and/or MSISDN
+- set Start trace for IMSI or MSISDN
 - show Show current trace records
-- stop Stop trace for IMSI and/or MSISDN
+- stop Stop trace for IMSI or MSISDN
 
 ### Start subscriber trace session
 
-Use --imsi and/or --msisdn to filter, and --baseurl to override the eupf endpoint.
+Use either --imsi or --msisdn to filter, and --baseurl to override the eupf endpoint.
 
 Usage: eupf trace set [flags]
 
@@ -205,7 +205,7 @@ failed to list traces: trace list failed: 404 Not Found
 
 ### Stop subscriber trace session
 
-Use --imsi and/or --msisdn to match, and --baseurl to override the eupf endpoint.
+Use either --imsi or --msisdn to match, and --baseurl to override the eupf endpoint.
 
 Usage: eupf trace stop [flags]
 
@@ -226,7 +226,7 @@ root@aeb8218ffaea:~# eupf trace show --baseurl http://127.0.0.1:8080/api/v1/
 {250020000000016  2025-05-22 20:22:02.686731014 +0300 +0300 }
 {250020000000016  2025-05-22 20:22:02.686733069 +0300 +0300 }
 root@aeb8218ffaea:~# eupf trace stop --baseurl http://127.0.0.1:8080/api/v1/
-error: at least one of --imsi or --msisdn must be provided
+error: exactly one of --imsi or --msisdn must be provided
 root@aeb8218ffaea:~# eupf trace stop --imsi 250020000000016 --baseurl http://127.0.0.1:8080/api/v1/
 Trace stopped (imsi=250020000000016, msisdn=)
 root@aeb8218ffaea:~# eupf trace show --baseurl http://127.0.0.1:8080/api/v1/

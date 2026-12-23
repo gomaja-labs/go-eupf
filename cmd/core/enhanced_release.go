@@ -1,7 +1,6 @@
 package core
 
 import (
-	"net"
 	"time"
 
 	"github.com/gomaja-labs/go-pfcp/ie"
@@ -18,6 +17,11 @@ const (
 // TS 29.244 V20.2.0 clauses 5.18.1, 6.2.7.3.1 and 8.2.120.
 // PARPS precedes local release; URSS follows all terminal session reports.
 func (conn *PfcpConnection) prepareEnhancedAssociationRequestLocked(assoc *NodeAssociation, preparing bool, now time.Time, trace bool) (*admittedRequest, error) {
+	conn.transport.mu.Lock()
+	defer conn.transport.mu.Unlock()
+	return conn.prepareEnhancedUnderLocks(assoc, preparing, now, trace)
+}
+func (conn *PfcpConnection) prepareEnhancedUnderLocks(assoc *NodeAssociation, preparing bool, now time.Time, trace bool) (*admittedRequest, error) {
 	if conn.ResourceManager.ShuttingDown() && assoc.enhancedDeadline.IsZero() {
 		interval, retries := conn.requestPolicy(message.MsgTypeAssociationUpdateRequest)
 		assoc.enhancedDeadline = now.Add(interval*time.Duration(retries+1) + conn.releasePeriod())
@@ -30,33 +34,26 @@ func (conn *PfcpConnection) prepareEnhancedAssociationRequestLocked(assoc *NodeA
 		children = append(children, ie.NewPFCPAssociationReleaseRequest(false, true))
 	}
 	request := message.NewAssociationUpdateRequest(0, children...)
-	endpoint := assoc.endpoint
-	if endpoint == "" {
-		endpoint = net.JoinHostPort(assoc.Addr, "8805")
-	}
-	peer, err := net.ResolveUDPAddr("udp", endpoint)
+	peer, err := assoc.releasePeer()
 	if err != nil {
 		return nil, err
 	}
 	socket := conn.socket()
-	wire, err := conn.prepareRequestContext(request, peer, trace, socket, assoc.Addr, assoc, 0)
+	_, err = conn.prepareRequestLocked(request, peer, trace, socket, assoc.Addr, assoc, 0)
 	if err != nil {
 		return nil, err
 	}
-	conn.transport.mu.Lock()
 	pending := conn.transport.pending[request.Sequence()]
 	pending.enhancedPrepare = preparing
 	if !preparing {
 		pending.releasePeriod = conn.releasePeriod()
 	}
-	conn.transport.mu.Unlock()
 	assoc.releaseRequestSent = true
 	if !preparing {
-		interval, retries := conn.requestPolicy(message.MsgTypeAssociationUpdateRequest)
-		assoc.releaseDeadline = now.Add(interval*time.Duration(retries+1) + conn.releasePeriod())
+		assoc.releaseDeadline = time.Time{}
 		assoc.enhancedRelease = enhancedWaiting
 	}
-	return &admittedRequest{wire, request.MessageType(), peer, socket, trace}, nil
+	return pending.admitReleaseWrite(), nil
 }
 
 func (conn *PfcpConnection) serviceEnhancedAssociationLocked(assoc *NodeAssociation, now time.Time) []admittedRequest {
@@ -78,7 +75,7 @@ func (conn *PfcpConnection) serviceEnhancedAssociationLocked(assoc *NodeAssociat
 		return nil
 	}
 	if assoc.enhancedRelease == enhancedWaiting {
-		if !now.Before(assoc.releaseDeadline) {
+		if !assoc.releaseDeadline.IsZero() && !now.Before(assoc.releaseDeadline) {
 			conn.beginAssociationCleanupLocked(assoc, now)
 		}
 		return nil

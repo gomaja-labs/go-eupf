@@ -24,6 +24,15 @@ func joinRollbackError(cause, rollbackErr error) error {
 // sessionMapProxy lets a validated plan bind to its journal only when applying.
 type sessionMapProxy struct{ ebpf.ForwardingPlaneController }
 
+// Only allocator operations use the journal view. The process shutdown
+// latch must remain visible even while the mutation owns stateMu.
+func (conn *PfcpConnection) sessionResources() *service.ResourceManager {
+	if conn.reservation != nil {
+		return conn.reservation
+	}
+	return conn.ResourceManager
+}
+
 // prepareSessionMutation creates the private reservation view under stateMu.
 // Parsing and validation finish before map publication. Commit then
 // reserves every rule slot before applying the first map write.
@@ -45,9 +54,8 @@ func (conn *PfcpConnection) prepareSessionMutation(session *Session, kind sessio
 	} else {
 		journal = resources.BeginUnchangedReservation(owner)
 	}
-	reserved := journal.View()
 	proxy := &sessionMapProxy{maps}
-	conn.mapOperations, conn.ResourceManager = proxy, reserved
+	conn.mapOperations, conn.reservation = proxy, journal.View()
 	var tx ebpf.RuleTransaction
 	start := func() error {
 		var err error
@@ -100,7 +108,7 @@ func (conn *PfcpConnection) prepareSessionMutation(session *Session, kind sessio
 		finished = true
 		defer func() { session.bufferPlan = nil }()
 		defer unlockReservations()
-		defer func() { conn.mapOperations, conn.ResourceManager = maps, resources }()
+		defer func() { conn.mapOperations, conn.reservation = maps, nil }()
 		retirement := func(reclaim func() error, committing bool) (func() error, func()) {
 			release := kind == createSessionMutation && !committing || kind == deleteSessionMutation && committing
 			activity := session.activity
@@ -302,7 +310,8 @@ func (completion *sessionRetirement) finish(permit bool) {
 // reconcileSessionResources runs on the reservation view after map changes,
 // before commit. An uplink UE-IP constraint also retains its address lease.
 func (conn *PfcpConnection) reconcileSessionResources(session *Session) {
-	if conn.ResourceManager == nil {
+	resources := conn.sessionResources()
+	if resources == nil {
 		return
 	}
 	teids := make(map[uint32]uint32)
@@ -319,12 +328,12 @@ func (conn *PfcpConnection) reconcileSessionResources(session *Session) {
 			prefixes = append(prefixes, v6)
 		}
 	}
-	if conn.ResourceManager.FTEIDM != nil {
-		conn.ResourceManager.FTEIDM.ReleaseUnused(session.LocalSEID, teids)
+	if resources.FTEIDM != nil {
+		resources.FTEIDM.ReleaseUnused(session.LocalSEID, teids)
 	}
-	if conn.ResourceManager.IPAM != nil {
-		conn.ResourceManager.IPAM.ReleaseUnused(session.LocalSEID, ips)
-		conn.ResourceManager.IPAM.ReleaseUnusedPrefixes(session.LocalSEID, prefixes)
+	if resources.IPAM != nil {
+		resources.IPAM.ReleaseUnused(session.LocalSEID, ips)
+		resources.IPAM.ReleaseUnusedPrefixes(session.LocalSEID, prefixes)
 	}
 }
 

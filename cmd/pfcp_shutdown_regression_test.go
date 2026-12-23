@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -29,6 +31,8 @@ func releaseProbeConn(t *testing.T) *core.PfcpConnection {
 	return conn
 }
 
+// Keep these peers separate from the core package's registered-port
+// fixtures. Both packages may send to port 8805 concurrently.
 func releaseProbePeer(t *testing.T, ip string) *net.UDPConn {
 	t.Helper()
 	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP(ip)})
@@ -81,7 +85,7 @@ func TestShutdownRefusesSetupAcrossAllConnections(t *testing.T) {
 
 	t.Run("second connection idle at shutdown", func(t *testing.T) {
 		n4, sxb := releaseProbeConn(t), releaseProbeConn(t)
-		sgw := releaseProbePeer(t, "127.0.0.91")
+		sgw := releaseProbePeer(t, "127.0.0.220")
 		releaseProbeSend(t, sxb, sgw, setup("sgw-c.example"))
 		releaseProbeSetupCause(t, sgw) // Sxb association; this CP never answers the release indication
 		beginShutdown(n4, sxb)
@@ -90,7 +94,7 @@ func TestShutdownRefusesSetupAcrossAllConnections(t *testing.T) {
 		start := time.Now()
 		errc := make(chan error, 1)
 		go func() { errc <- waitForAllAssocReleases(context.Background(), n4, sxb) }()
-		smf := releaseProbePeer(t, "127.0.0.92")
+		smf := releaseProbePeer(t, "127.0.0.221")
 		releaseProbeSend(t, n4, smf, setup("smf.example")) // an SMF associates with N4 during shutdown
 		cause := releaseProbeSetupCause(t, smf)
 		err := <-errc
@@ -105,7 +109,7 @@ func TestShutdownRefusesSetupAcrossAllConnections(t *testing.T) {
 
 	t.Run("CP re-associates right after its Release", func(t *testing.T) {
 		n4 := releaseProbeConn(t)
-		smf := releaseProbePeer(t, "127.0.0.93")
+		smf := releaseProbePeer(t, "127.0.0.222")
 		releaseProbeSend(t, n4, smf, setup("smf.example"))
 		releaseProbeSetupCause(t, smf)
 		safeReleaseConn(n4) // REST POST /pfcp_associations/release or SIGTERM
@@ -121,12 +125,12 @@ func TestShutdownRefusesSetupAcrossAllConnections(t *testing.T) {
 	})
 }
 
-func TestShutdownWatcherLatchesWhileManagementReleaseWaits(t *testing.T) {
+func TestShutdownLatchesWhileManagementReleaseWaits(t *testing.T) {
 	old := config.Conf
 	config.Conf = config.UpfConfig{PfcpRequestTimeout: 1}
 	t.Cleanup(func() { config.Conf = old })
 	n4, sxb := releaseProbeConn(t), releaseProbeConn(t)
-	peer := releaseProbePeer(t, "127.0.0.38")
+	peer := releaseProbePeer(t, "127.0.0.223")
 	releaseProbeSend(t, sxb, peer, message.NewAssociationSetupRequest(1, ie.NewNodeIDFQDN("cp.example"), ie.NewRecoveryTimeStamp(time.Now())))
 	if cause := releaseProbeSetupCause(t, peer); cause != 1 {
 		t.Fatal("setup failed")
@@ -135,16 +139,34 @@ func TestShutdownWatcherLatchesWhileManagementReleaseWaits(t *testing.T) {
 	safeReleaseConn(sxb)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	done := make(chan struct{})
+	resets := make(releaseRequests, 1)
+	resets <- make(chan bool, 1)
+	started := make(chan struct{})
 	latched := make(chan struct{})
-	go func() { watchShutdown(ctx, done, n4, sxb); close(latched) }()
+	go func() {
+		events := serviceEvents{resets: resets}
+		pending, _ := events.wait(ctx, func(ctx context.Context) error {
+			close(started)
+			return waitForAllAssocReleases(ctx, n4, sxb)
+		})
+		beginShutdown(n4, sxb)
+		if pending != nil {
+			<-pending
+		}
+		close(latched)
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("management release did not start")
+	}
 	cancel()
 	select {
 	case <-latched:
 	case <-time.After(time.Second):
 		t.Fatal("signal latch waited for management release")
 	}
-	newcomer := releaseProbePeer(t, "127.0.0.39")
+	newcomer := releaseProbePeer(t, "127.0.0.224")
 	releaseProbeSend(t, n4, newcomer, message.NewAssociationSetupRequest(1, ie.NewNodeIDFQDN("new.example"), ie.NewRecoveryTimeStamp(time.Now())))
 	if cause := releaseProbeSetupCause(t, newcomer); cause != ie.CauseNoResourcesAvailable {
 		t.Fatalf("idle connection setup cause %d", cause)
@@ -152,5 +174,93 @@ func TestShutdownWatcherLatchesWhileManagementReleaseWaits(t *testing.T) {
 	releaseProbeSend(t, sxb, peer, message.NewAssociationReleaseRequest(2, ie.NewNodeIDFQDN("cp.example")))
 	if err := waitForAllAssocReleases(context.Background(), n4, sxb); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// safeReleaseConn starts the CP Release procedure and keeps associations and
+// rules until CP Release or the bounded graceful period (TS 29.244 V20.2.0
+// clause 6.2.7.3.1). Optional Sxa/Sxb connections may be nil.
+func safeReleaseConn(conn *core.PfcpConnection) {
+	if conn != nil {
+		conn.SendAssociationReleaseRequest()
+	}
+}
+
+func beginShutdown(conns ...*core.PfcpConnection) {
+	for _, conn := range conns {
+		conn.BeginShutdown()
+	}
+}
+
+func waitForAllAssocReleases(ctx context.Context, conns ...*core.PfcpConnection) error {
+	releases := make([]*core.AssociationRelease, 0, len(conns))
+	for _, conn := range conns {
+		releases = append(releases, conn.CurrentRelease())
+	}
+	return waitForReleases(ctx, releases)
+}
+
+type blockedReleaseCapture struct{ started chan struct{} }
+
+func (*blockedReleaseCapture) DumpRawIn(netip.AddrPort, netip.AddrPort, []byte) {}
+func (b *blockedReleaseCapture) DumpRawOutContext(ctx context.Context, _, _ netip.AddrPort, wire []byte) {
+	if len(wire) > 1 && wire[1] == message.MsgTypeAssociationUpdateRequest {
+		close(b.started)
+		<-ctx.Done()
+	}
+}
+
+func TestShutdownInterruptsManagementTransmission(t *testing.T) {
+	old := config.Conf
+	config.Conf = config.UpfConfig{TraceAssociation: true, PfcpRequestTimeout: 1}
+	t.Cleanup(func() { config.Conf = old })
+	resources, err := service.NewResourceManager("", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	capture := &blockedReleaseCapture{started: make(chan struct{})}
+	conn, err := core.NewPfcpConnection("127.0.0.1:0", "127.0.0.1", "127.0.0.1", "127.0.0.1", nil, resources, capture, nil, core.DefaultProfile{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	peer := releaseProbePeer(t, "127.0.0.223")
+	releaseProbeSend(t, conn, peer, message.NewAssociationSetupRequest(1, ie.NewNodeIDFQDN("cp.example"), ie.NewRecoveryTimeStamp(time.Now())))
+	if cause := releaseProbeSetupCause(t, peer); cause != ie.CauseRequestAccepted {
+		t.Fatal("setup failed")
+	}
+	resets := make(releaseRequests, 1)
+	resets <- make(chan bool, 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		events := serviceEvents{resets: resets}
+		pending, err := events.wait(ctx, func(ctx context.Context) error { return releaseAssociations(ctx, conn) })
+		shutdown, stop := context.WithTimeout(context.WithoutCancel(ctx), 500*time.Millisecond)
+		defer stop()
+		done <- errors.Join(err, stopManagementRelease(shutdown, pending, conn))
+	}()
+	select {
+	case <-capture.started:
+	case <-time.After(time.Second):
+		t.Fatal("did not enter release transmission")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil || !resources.ShuttingDown() {
+			t.Fatalf("shutdown: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("management worker outlived shutdown")
+	}
+}
+
+func TestManagementJoinDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if err := stopManagementRelease(ctx, make(chan struct{})); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("join: %v", err)
 	}
 }

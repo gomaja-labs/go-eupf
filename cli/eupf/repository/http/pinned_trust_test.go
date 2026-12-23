@@ -43,15 +43,15 @@ func testCA(t *testing.T, name string) (*x509.Certificate, *ecdsa.PrivateKey, []
 }
 
 func TestCABundleReplacesSystemTrust(t *testing.T) {
-	// crypto/x509 caches system roots once per process. Start this test alone
-	// so SSL_CERT_FILE is set before any TLS verification loads that cache.
+	// SetFallbackRoots is process-wide. Use a child with the Go verifier so
+	// the synthetic default CA works even on platforms with native trust stores.
 	if os.Getenv("EUPF_TEST_SYSTEM_ROOTS") != "1" {
 		exe, err := os.Executable()
 		if err != nil {
 			t.Fatal(err)
 		}
 		cmd := exec.Command(exe, "-test.run=^TestCABundleReplacesSystemTrust$", "-test.v")
-		cmd.Env = append(os.Environ(), "EUPF_TEST_SYSTEM_ROOTS=1")
+		cmd.Env = append(os.Environ(), "EUPF_TEST_SYSTEM_ROOTS=1", "GODEBUG="+os.Getenv("GODEBUG")+",x509usefallbackroots=1")
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("isolated trust test: %v\n%s", err, out)
@@ -60,15 +60,14 @@ func TestCABundleReplacesSystemTrust(t *testing.T) {
 	}
 	dir := t.TempDir()
 	_, _, pinnedPEM := testCA(t, "configured CA")
-	systemCA, systemKey, systemPEM := testCA(t, "system CA")
-	bundle, system := filepath.Join(dir, "bundle.pem"), filepath.Join(dir, "system.pem")
-	for path, data := range map[string][]byte{bundle: pinnedPEM, system: systemPEM} {
-		if err := os.WriteFile(path, data, 0600); err != nil {
-			t.Fatal(err)
-		}
+	systemCA, systemKey, _ := testCA(t, "system CA")
+	roots := x509.NewCertPool()
+	roots.AddCert(systemCA)
+	x509.SetFallbackRoots(roots)
+	bundle := filepath.Join(dir, "bundle.pem")
+	if err := os.WriteFile(bundle, pinnedPEM, 0600); err != nil {
+		t.Fatal(err)
 	}
-	t.Setenv("SSL_CERT_FILE", system)
-	t.Setenv("SSL_CERT_DIR", filepath.Join(dir, "empty"))
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)

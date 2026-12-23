@@ -158,7 +158,7 @@ type PdrInfo struct {
 }
 
 type SdfFilter struct {
-	Protocol     uint8
+	Protocol     uint16
 	SrcAddress   IpWMask
 	SrcPortRange PortRange
 	DstAddress   IpWMask

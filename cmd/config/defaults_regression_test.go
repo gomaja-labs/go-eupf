@@ -54,3 +54,21 @@ func TestConfigUpdateUsesSelectedConfigFile(t *testing.T) {
 		t.Errorf("selected file still contains %q, want debug", got)
 	}
 }
+
+func TestMetricsLoopbackDefault(t *testing.T) {
+	for _, tc := range []struct{ data, want string }{
+		{"logging_level: info\n", "127.0.0.1:9090"},
+		{"metrics_address: ':9090'\n", ":9090"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			initConfigFixture(t, tc.data)
+			var c UpfConfig
+			if err := c.Unmarshal(); err != nil {
+				t.Fatal(err)
+			}
+			if c.MetricsAddress != tc.want {
+				t.Fatalf("metrics_address=%q, want %q", c.MetricsAddress, tc.want)
+			}
+		})
+	}
+}
