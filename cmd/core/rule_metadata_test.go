@@ -101,7 +101,7 @@ func TestForwardingEstablishmentsFromCommonSMFShapes(t *testing.T) {
 					ie.NewCreateFAR(ie.NewFARID(3), ie.NewApplyAction(2), ie.NewForwardingParameters(ie.NewDestinationInterface(ie.DstInterfaceCPFunction), ie.NewOuterHeaderCreation(0x100, 300, "192.0.2.40", "", 0, 0, 0))))
 			}
 			request := message.NewSessionEstablishmentRequest(0, 1, append([]*ie.IE{ie.NewNodeIDFQDN("test"), ie.NewFSEID(42, net.ParseIP(peer), nil)}, rules...)...)
-			reply, _, err := HandlePfcpSessionEstablishmentRequest(conn, request, peer)
+			reply, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, conn, request, peer)
 			if err != nil {
 				t.Fatal(err)
 			}

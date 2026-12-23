@@ -68,13 +68,15 @@ type PfcpConnection struct {
 	// transport.mu -> socketMu, and before the shared packet registry lock.
 	// Grace notifications must not take any of these locks.
 	stateMu               sync.RWMutex
-	nextSessionID         uint64 // UPF-wide SEID allocator, also owned by stateMu.
+	socketGeneration      uint64
+	peerBindings          map[string][]netip.Prefix
 	transport             transportState
 	requestTimeout        time.Duration
 	requestRetries        uint32
 	heartbeatTimeout      time.Duration
 	heartbeatRetries      uint32
 	responseRetention     time.Duration
+	recoveryClock         func() time.Time
 	maxReplayEntries      uint32
 	maxOriginatedRequests uint32
 	replayMemoryMiB       uint32
@@ -141,6 +143,10 @@ func NewPfcpConnection(
 	if err != nil {
 		return nil, err
 	}
+	bindings, err := config.Conf.PFCPPeerBindings()
+	if err != nil {
+		return nil, err
+	}
 	if err := validateLocalNodeID(profile, nodeId); err != nil {
 		return nil, err
 	}
@@ -200,6 +206,7 @@ func NewPfcpConnection(
 
 	return &PfcpConnection{
 		udpConn:                  udpConn,
+		peerBindings:             bindings,
 		done:                     make(chan struct{}),
 		failures:                 make(chan error, 1),
 		pfcpHandlerMap:           pfcpHandlers,
@@ -290,6 +297,7 @@ func (connection *PfcpConnection) updateEndpoint(pfcpAddress, pfcpNodeId string,
 		connection.socketMu.Lock()
 		old = connection.udpConn
 		connection.udpConn = replacement
+		connection.socketGeneration++
 		connection.socketMu.Unlock()
 		for _, req := range connection.transport.pending {
 			connection.completeRequestLocked(req, requestResult{outcome: requestCanceled, err: net.ErrClosed})
@@ -560,7 +568,8 @@ func (connection *PfcpConnection) Run() {
 			nextDownlinkService = time.Now().Add(20 * time.Millisecond)
 		}
 		connection.serviceHeartbeats(time.Now())
-		socket := connection.socket()
+		ctx := connection.receiveContext()
+		socket := ctx.socket
 		_ = socket.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
 		n, addr, err := socket.ReadFromUDP(buf)
 		if err != nil {
@@ -579,7 +588,7 @@ func (connection *PfcpConnection) Run() {
 			log.Warn().Err(err).Msg("Error reading PFCP socket")
 			continue
 		}
-		connection.handleDatagram(buf[:n], addr, socket.LocalAddr().(*net.UDPAddr).AddrPort())
+		connection.handleDatagram(buf[:n], addr, ctx)
 	}
 }
 
@@ -630,18 +639,15 @@ func (connection *PfcpConnection) Receive(b []byte) (int, *net.UDPAddr, error) {
 }
 
 func (connection *PfcpConnection) Handle(b []byte, addr *net.UDPAddr) {
-	connection.stateMu.RLock()
-	local := connection.nodeAddrV4
-	connection.stateMu.RUnlock()
-	connection.handleDatagram(b, addr, local)
+	connection.handleDatagram(b, addr, connection.receiveContext())
 }
 
-func (connection *PfcpConnection) handleDatagram(b []byte, addr *net.UDPAddr, local netip.AddrPort) {
+func (connection *PfcpConnection) handleDatagram(b []byte, addr *net.UDPAddr, ctx RequestContext) {
 	if connection.isClosed() || addr == nil || len(b) > 65535 || !connection.admitPeer(addr.IP) {
 		return
 	}
 
-	if err := connection.pfcpHandlerMap.Handle(connection, b, addr, local); err != nil {
+	if err := connection.pfcpHandlerMap.Handle(connection, b, addr, ctx); err != nil {
 		var failures message.DatagramErrors
 		if errors.As(err, &failures) {
 			// Share one warning per second across all peers on this socket.
@@ -705,7 +711,8 @@ func (connection *PfcpConnection) SendMessageWithTrace(msg message.Message, addr
 func (connection *PfcpConnection) sendMessageWithTrace(msg message.Message, addr *net.UDPAddr, trace bool) error {
 	var responseBytes []byte
 	var err error
-	socket := connection.socket()
+	ctx := connection.receiveContext()
+	socket := ctx.socket
 	if msg.IsRequest() {
 		responseBytes, err = connection.prepareRequest(msg, addr, trace, socket)
 	} else {
@@ -715,16 +722,11 @@ func (connection *PfcpConnection) sendMessageWithTrace(msg message.Message, addr
 	if err != nil {
 		return err
 	}
-	return connection.sendEncodedAtSocket(responseBytes, msg.MessageType(), addr, trace, socket)
-}
-
-// Session reports use the CP F-SEID literal. Never invoke the resolver under stateMu.
-func (s *Session) reportPeer(conn *PfcpConnection) *net.UDPAddr {
-	ip, ok := netip.AddrFromSlice(s.controlIP(conn))
-	if !ok {
-		return nil
+	if !msg.IsRequest() {
+		ctx.peer = addr.AddrPort()
+		return connection.sendResponse(ctx, responseBytes, msg.MessageType(), trace)
 	}
-	return net.UDPAddrFromAddrPort(netip.AddrPortFrom(ip.Unmap(), 8805))
+	return connection.sendEncodedAtSocket(responseBytes, msg.MessageType(), addr, trace, socket)
 }
 
 func (connection *PfcpConnection) sendEncoded(wire []byte, typ uint8, addr *net.UDPAddr, trace bool) error {
@@ -856,8 +858,8 @@ func (connection *PfcpConnection) DeleteSession(session *Session) (err error) {
 }
 
 type deletedSessionUsage struct {
-	reports []*ie.IE
-	ready   <-chan error
+	detachedUsage
+	ready <-chan error
 }
 
 func (connection *PfcpConnection) deleteSessionWithUsage(session *Session) (_ *deletedSessionUsage, err error) {
@@ -868,7 +870,7 @@ func (connection *PfcpConnection) deleteSessionWithUsage(session *Session) (_ *d
 	pool.Before = start
 	usage := &deletedSessionUsage{}
 	context := NewPDRCreationContext(draft, connection.sessionResources())
-	if err = processDeletionRequestRules(connection, log.Logger, pool, context, draft, &usage.reports); err != nil {
+	if err = processDeletionRequestRules(connection, log.Logger, pool, context, draft, &usage.detachedUsage); err != nil {
 		return nil, err
 	}
 	if draft.buffers != nil {
@@ -1222,23 +1224,37 @@ func SendDownlinkNotificationReport(
 
 }
 
+// resolveConnector is the only DNS boundary for PFCP. Call it during
+// connector preparation, before acquiring the edit or connection locks.
+func resolveConnector(address string) (netip.AddrPort, error) {
+	resolved, err := net.ResolveIPAddr("ip", address)
+	if err != nil {
+		return netip.AddrPort{}, fmt.Errorf("failed to resolve remote node address %s: %w", address, err)
+	}
+	ip, ok := netip.AddrFromSlice(resolved.IP)
+	if !ok {
+		return netip.AddrPort{}, fmt.Errorf("empty PFCP remote node address %q", address)
+	}
+	return netip.AddrPortFrom(ip.Unmap().WithZone(resolved.Zone), 8805), nil
+}
+
 type DefaultAssociationConnector struct {
-	address string
+	endpoint netip.AddrPort
 }
 
 func NewDefaultAssociationConnector(address string) (*DefaultAssociationConnector, error) {
-	resolvedAddr, err := net.ResolveIPAddr("ip", address)
+	endpoint, err := resolveConnector(address)
 	if err != nil {
-		return nil, fmt.Errorf("failed to resolve remote node address %s: %w", address, err)
+		return nil, err
 	}
 
 	return &DefaultAssociationConnector{
-		address: resolvedAddr.String(),
+		endpoint: endpoint,
 	}, nil
 }
 
 func (connector *DefaultAssociationConnector) getAddress() string {
-	return connector.address
+	return connector.endpoint.Addr().String()
 }
 
 func (connector *DefaultAssociationConnector) sendAssociationSetupRequest(connection *PfcpConnection) {
@@ -1247,37 +1263,33 @@ func (connector *DefaultAssociationConnector) sendAssociationSetupRequest(connec
 	AssociationSetupRequest := message.NewAssociationSetupRequest(0, ies...)
 	log.Info().Msgf("Sent Default Association Setup Request to: %s", associationAddr)
 
-	udpAddr, err := net.ResolveUDPAddr("udp", connection.peerAddress(associationAddr))
-	if err != nil {
-		log.Error().Msgf("Failed to resolve udp address from PFCP peer address %s. Error: %s\n", associationAddr, err.Error())
-		return
-	}
+	udpAddr := net.UDPAddrFromAddrPort(connector.endpoint)
 	if err := connection.SendMessageWithTrace(AssociationSetupRequest, udpAddr, true); err != nil {
 		log.Info().Msgf("Failed to send Association Setup Request: %s\n", err.Error())
 	}
 }
 
 type SxaAssociationConnector struct {
-	address     string
+	endpoint    netip.AddrPort
 	s1uAddress  string
 	s5s8Address string
 }
 
 func NewSxaAssociationConnector(address string, s1uAddress string, s5s8Address string) (*SxaAssociationConnector, error) {
-	resolvedAddr, err := net.ResolveIPAddr("ip", address)
+	endpoint, err := resolveConnector(address)
 	if err != nil {
-		return nil, fmt.Errorf("failed to resolve remote node address %s: %w", address, err)
+		return nil, err
 	}
 
 	return &SxaAssociationConnector{
-		address:     resolvedAddr.String(),
+		endpoint:    endpoint,
 		s1uAddress:  s1uAddress,
 		s5s8Address: s5s8Address,
 	}, nil
 }
 
 func (connector *SxaAssociationConnector) getAddress() string {
-	return connector.address
+	return connector.endpoint.Addr().String()
 }
 
 func (connector *SxaAssociationConnector) sendAssociationSetupRequest(connection *PfcpConnection) {
@@ -1290,35 +1302,31 @@ func (connector *SxaAssociationConnector) sendAssociationSetupRequest(connection
 	AssociationSetupRequest := message.NewAssociationSetupRequest(0, ies...)
 	log.Info().Msgf("Sent Sxa Association Setup Request to: %s", associationAddr)
 
-	udpAddr, err := net.ResolveUDPAddr("udp", connection.peerAddress(associationAddr))
-	if err != nil {
-		log.Error().Msgf("Failed to resolve udp address from PFCP peer address %s. Error: %s\n", associationAddr, err.Error())
-		return
-	}
+	udpAddr := net.UDPAddrFromAddrPort(connector.endpoint)
 	if err := connection.SendMessageWithTrace(AssociationSetupRequest, udpAddr, true); err != nil {
 		log.Info().Msgf("Failed to send Association Setup Request: %s\n", err.Error())
 	}
 }
 
 type SxbAssociationConnector struct {
-	address   string
+	endpoint  netip.AddrPort
 	paAddress string
 }
 
 func NewSxbAssociationConnector(address string, paAddress string) (*SxbAssociationConnector, error) {
-	resolvedAddr, err := net.ResolveIPAddr("ip", address)
+	endpoint, err := resolveConnector(address)
 	if err != nil {
-		return nil, fmt.Errorf("failed to resolve remote node address %s: %w", address, err)
+		return nil, err
 	}
 
 	return &SxbAssociationConnector{
-		address:   resolvedAddr.String(),
+		endpoint:  endpoint,
 		paAddress: paAddress,
 	}, nil
 }
 
 func (connector *SxbAssociationConnector) getAddress() string {
-	return connector.address
+	return connector.endpoint.Addr().String()
 }
 
 func (connector *SxbAssociationConnector) sendAssociationSetupRequest(connection *PfcpConnection) {
@@ -1331,11 +1339,7 @@ func (connector *SxbAssociationConnector) sendAssociationSetupRequest(connection
 	AssociationSetupRequest := message.NewAssociationSetupRequest(0, ies...)
 	log.Info().Msgf("Sent Sxb Association Setup Request to: %s", associationAddr)
 
-	udpAddr, err := net.ResolveUDPAddr("udp", connection.peerAddress(associationAddr))
-	if err != nil {
-		log.Error().Msgf("Failed to resolve udp address from PFCP peer address %s. Error: %s\n", associationAddr, err.Error())
-		return
-	}
+	udpAddr := net.UDPAddrFromAddrPort(connector.endpoint)
 	if err := connection.SendMessageWithTrace(AssociationSetupRequest, udpAddr, true); err != nil {
 		log.Info().Msgf("Failed to send Association Setup Request: %s\n", err.Error())
 	}

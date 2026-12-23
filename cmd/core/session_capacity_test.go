@@ -39,7 +39,7 @@ func sessionLimitConnection(t *testing.T, maximum uint32, resources *service.Res
 }
 
 func sessionLimitRequest(node string, sequence uint32, far uint32) *message.SessionEstablishmentRequest {
-	return message.NewSessionEstablishmentRequest(0, sequence, ie.NewNodeIDFQDN(node), ie.NewFSEID(uint64(sequence+1000), net.ParseIP("127.0.0.25"), nil),
+	return message.NewSessionEstablishmentRequest(0, sequence, newIeNodeID(node), ie.NewFSEID(uint64(sequence+1000), net.ParseIP("127.0.0.25"), nil),
 		ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(1), ie.NewPDI(ie.NewSourceInterface(0), ie.NewFTEID(5, 0, nil, nil, 0)), ie.NewFARID(far)),
 		ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(1)))
 }
@@ -170,7 +170,7 @@ func TestRestartedContextsKeepTheirSessionSlotsUntilCleanup(t *testing.T) {
 	if cause := pipelineCause(t, sessionLimitExchange(t, conn, peer, sessionLimitRequest("limit.example", 2, 1))); cause != 1 {
 		t.Fatal(cause)
 	}
-	for i, stamp := range []int64{1800000000, 1800000100} {
+	for i, stamp := range []int64{1700000000, 1700000100} {
 		response := sessionLimitExchange(t, conn, peer, message.NewHeartbeatRequest(uint32(i+3), ie.NewRecoveryTimeStamp(time.Unix(stamp, 0))))
 		if response.MessageType() != message.MsgTypeHeartbeatResponse {
 			t.Fatal("no heartbeat")

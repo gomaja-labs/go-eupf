@@ -39,7 +39,7 @@ func TestReplacementAndRestartAnswerBeforeRuleCleanup(t *testing.T) {
 			}
 			var request message.Message
 			if mode == "restart" {
-				assoc.recoveries["127.0.0.25"] = time.Unix(100, 0)
+				assoc.recoveries["127.0.0.25"] = recoveryEntry{stamp: time.Unix(100, 0)}
 				request = message.NewHeartbeatRequest(2, ie.NewRecoveryTimeStamp(time.Unix(101, 0)))
 			} else {
 				ies := []*ie.IE{ie.NewNodeIDFQDN(assoc.ID), ie.NewRecoveryTimeStamp(time.Unix(100, 0))}

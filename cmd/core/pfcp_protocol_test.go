@@ -162,7 +162,7 @@ func TestProtocolDecodeErrors(t *testing.T) {
 
 func TestProtocolResponseEncodeFailure(t *testing.T) {
 	conn := newProtocolConnection(t)
-	conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeAssociationUpdateRequest: func(_ *PfcpConnection, request message.Message, _ string) (message.Message, bool, error) {
+	conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeAssociationUpdateRequest: func(_ *PfcpConnection, request message.Message, _ RequestContext) (message.Message, bool, error) {
 		return message.NewAssociationUpdateResponse(request.Sequence(), ie.NewNodeIDFQDN(""), ie.NewCause(ie.CauseRequestAccepted)), false, nil
 	}}
 	request := message.NewAssociationUpdateRequest(37, ie.NewNodeIDFQDN("synthetic.example"))

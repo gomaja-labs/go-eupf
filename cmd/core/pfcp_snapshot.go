@@ -6,6 +6,7 @@ package core
 import (
 	"maps"
 	"slices"
+	"strconv"
 )
 
 // AssociationKeys copies only the registry keys. A peer can disappear between
@@ -27,7 +28,7 @@ func (conn *PfcpConnection) SnapshotAssociation(key string, offset, limit int, m
 		return nil, nil, 0
 	}
 	header := &NodeAssociation{
-		ID: a.ID, Addr: a.Addr, RecoveryTimestamp: a.RecoveryTimestamp,
+		ID: a.ID, Addr: a.Addr, RecoveryTimestamp: a.recoveryStamp(a.Addr),
 		CPFeatures: slices.Clone(a.CPFeatures), UPFeatures: slices.Clone(a.UPFeatures),
 	}
 	if limit == 0 || len(a.Sessions) == 0 {
@@ -100,6 +101,8 @@ func (conn *PfcpConnection) SnapshotAssociation(key string, offset, limit int, m
 // must never follow those handles back to a live session.
 func snapshotSession(s *Session) *Session {
 	snapshot := cloneSession(s)
+	snapshot.LocalSEIDString = strconv.FormatUint(s.LocalSEID, 10)
+	snapshot.RemoteSEIDString = strconv.FormatUint(s.RemoteSEID, 10)
 	snapshot.activity = nil
 	snapshot.buffers = nil
 	snapshot.bufferPlan = nil

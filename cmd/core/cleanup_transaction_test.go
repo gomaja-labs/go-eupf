@@ -44,7 +44,7 @@ func TestDeletionReportsSystemFailureWithoutLosingSession(t *testing.T) {
 	s := NewSession(2, 42, "", "", false)
 	s.NewFar(7, 1, ebpf.FarInfo{Action: 2})
 	conn.GetAssociation(peer).Sessions[2] = s
-	reply, _, err := HandlePfcpSessionDeletionRequest(conn, message.NewSessionDeletionRequest(2, 1), peer)
+	reply, _, err := handleFrom(HandlePfcpSessionDeletionRequest, conn, message.NewSessionDeletionRequest(2, 1), peer)
 	if err != nil {
 		t.Fatal(err)
 	}

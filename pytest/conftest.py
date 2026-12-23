@@ -75,7 +75,8 @@ def server(request, evidence):
 
     def start(extra=()):
         suffix = "" if not processes else f"-{len(processes) + 1}"
-        output = (directory / (request.node.name.replace("/", "_") + suffix + ".log")).open("w")
+        safe_name = "".join("_" if ch in '/:*?"<>|\\' else ch for ch in request.node.name)
+        output = (directory / (safe_name + suffix + ".log")).open("w")
         started_ns = time.time_ns()
         process = subprocess.Popen([
             binary, "--iface", "lo", "--attach", "generic", "--maxsessions", "64",

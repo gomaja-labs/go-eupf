@@ -16,7 +16,7 @@ func associationSetup(t *testing.T, conn *PfcpConnection, addr string, seq uint3
 	t.Helper()
 	ies := []*ie.IE{ie.NewNodeIDFQDN("synthetic.example"), ie.NewRecoveryTimeStamp(time.Unix(1700000000, 0))}
 	ies = append(ies, extra...)
-	response, _, err := HandlePfcpAssociationSetupRequest(conn, message.NewAssociationSetupRequest(seq, ies...), addr)
+	response, _, err := handleFrom(HandlePfcpAssociationSetupRequest, conn, message.NewAssociationSetupRequest(seq, ies...), addr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func TestAssociationReplacementAndRetention(t *testing.T) {
 }
 func TestAssociationReleaseAlwaysAccepted(t *testing.T) {
 	conn := newProtocolConnection(t)
-	response, _, err := HandlePfcpAssociationReleaseRequest(conn, message.NewAssociationReleaseRequest(8, ie.NewNodeIDFQDN("synthetic.example")), "127.0.0.9")
+	response, _, err := handleFrom(HandlePfcpAssociationReleaseRequest, conn, message.NewAssociationReleaseRequest(8, ie.NewNodeIDFQDN("synthetic.example")), "127.0.0.9")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestHeartbeatRestartAndStaleTimestamp(t *testing.T) {
 	assoc := conn.GetAssociation("127.0.0.1")
 	heartbeat := func(seconds int64) message.Message {
 		t.Helper()
-		reply, _, err := HandlePfcpHeartbeatRequest(conn, message.NewHeartbeatRequest(3, ie.NewRecoveryTimeStamp(time.Unix(seconds, 0))), assoc.Addr)
+		reply, _, err := handleFrom(HandlePfcpHeartbeatRequest, conn, message.NewHeartbeatRequest(3, ie.NewRecoveryTimeStamp(time.Unix(seconds, 0))), assoc.Addr)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -153,7 +153,7 @@ func TestAssociationCleanupRemovesUsageRules(t *testing.T) {
 func TestAssociationReleaseUsesNodeID(t *testing.T) {
 	conn := newProtocolConnection(t)
 	associationSetup(t, conn, "127.0.0.1", 1)
-	reply, _, err := HandlePfcpAssociationReleaseRequest(conn, message.NewAssociationReleaseRequest(2, ie.NewNodeIDFQDN("other.example")), "127.0.0.1")
+	reply, _, err := handleFrom(HandlePfcpAssociationReleaseRequest, conn, message.NewAssociationReleaseRequest(2, ie.NewNodeIDFQDN("other.example")), "127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,8 +166,8 @@ func TestPartialRetentionUsesSessionControlEntity(t *testing.T) {
 	conn := newProtocolConnection(t)
 	associationSetup(t, conn, "127.0.0.1", 1)
 	peer := transactionPeer(t)
-	conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeSessionEstablishmentRequest: func(conn *PfcpConnection, msg message.Message, addr string) (message.Message, bool, error) {
-		conn.GetAssociation(addr).Sessions[3] = NewSession(3, 4, "", "", false)
+	conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeSessionEstablishmentRequest: func(conn *PfcpConnection, msg message.Message, addr RequestContext) (message.Message, bool, error) {
+		addr.association.Sessions[3] = NewSession(3, 4, "", "", false)
 		return message.NewSessionEstablishmentResponse(4, msg.Sequence(), ie.NewNodeIDFQDN("upf.example"), ie.NewCause(ie.CauseRequestAccepted), ie.NewFSEID(3, net.ParseIP("127.0.0.1"), nil)), false, nil
 	}}
 	request := message.NewSessionEstablishmentRequest(0, 2, ie.NewNodeIDFQDN("synthetic.example"), ie.NewFSEID(4, net.ParseIP("192.0.2.10"), nil), ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(1), ie.NewPDI(ie.NewSourceInterface(0))), ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(1)))
@@ -190,7 +190,7 @@ func TestHeartbeatSourceEntityRestartIsSelective(t *testing.T) {
 	assoc.sessionEntities[5] = "192.0.2.11"
 	conn.addressReference(assoc, "192.0.2.11", 1)
 	for _, stamp := range []int64{1700000000, 1700000010} {
-		_, _, err := HandlePfcpHeartbeatRequest(conn, message.NewHeartbeatRequest(7, ie.NewRecoveryTimeStamp(time.Unix(stamp, 0)), ie.NewSourceIPAddress(net.ParseIP("192.0.2.10"), nil, 0)), assoc.Addr)
+		_, _, err := handleFrom(HandlePfcpHeartbeatRequest, conn, message.NewHeartbeatRequest(7, ie.NewRecoveryTimeStamp(time.Unix(stamp, 0)), ie.NewSourceIPAddress(net.ParseIP("192.0.2.10"), nil, 0)), assoc.Addr)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -198,7 +198,7 @@ func TestHeartbeatSourceEntityRestartIsSelective(t *testing.T) {
 	if assoc.Sessions[3] != nil || assoc.Sessions[5] == nil {
 		t.Fatal("NAT Source IP heartbeat restart did not remove only the affected entity's sessions")
 	}
-	if !assoc.RecoveryTimestamp.IsZero() {
+	if !assoc.recoveryStamp(assoc.Addr).IsZero() {
 		t.Fatal("entity timestamp was attributed to the transport source")
 	}
 }
@@ -208,7 +208,7 @@ func TestDifferentNodeCoexistsAtOccupiedPeerAddress(t *testing.T) {
 	associationSetup(t, conn, "127.0.0.1", 1)
 	old := conn.GetAssociation("127.0.0.1")
 	old.Sessions[3] = NewSession(3, 4, "", "", false)
-	reply, _, _ := HandlePfcpAssociationSetupRequest(conn, message.NewAssociationSetupRequest(2, ie.NewNodeIDFQDN("different.example"), ie.NewRecoveryTimeStamp(conn.RecoveryTimestamp)), old.Addr)
+	reply, _, _ := handleFrom(HandlePfcpAssociationSetupRequest, conn, message.NewAssociationSetupRequest(2, ie.NewNodeIDFQDN("different.example"), ie.NewRecoveryTimeStamp(conn.RecoveryTimestamp)), old.Addr)
 	cause, _ := reply.(*message.AssociationSetupResponse).Cause.Cause()
 	if cause != ie.CauseRequestAccepted || conn.associationByID(old.ID) != old || len(old.Sessions) != 1 || conn.GetAssiciationCount() != 2 {
 		t.Fatal("a different Node ID did not coexist without changing another node's sessions")

@@ -24,7 +24,7 @@ func TestFTEIDChooseOfferedAddressFamilies(t *testing.T) {
 			req := message.NewSessionEstablishmentRequest(0, 1, ie.NewNodeIDFQDN("test"), ie.NewFSEID(42, net.ParseIP(peer), nil),
 				ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(2), ie.NewForwardingParameters(ie.NewDestinationInterface(1))),
 				ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(100), ie.NewPDI(ie.NewSourceInterface(0), ie.NewFTEID(test.flags, 0, nil, nil, 0)), ie.NewOuterHeaderRemoval(0), ie.NewFARID(1)))
-			reply, _, err := HandlePfcpSessionEstablishmentRequest(conn, req, peer)
+			reply, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, conn, req, peer)
 			if err != nil {
 				t.Fatal(err)
 			}

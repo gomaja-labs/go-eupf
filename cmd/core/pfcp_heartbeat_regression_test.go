@@ -22,7 +22,7 @@ func TestHeartbeatUnexpectedResponseDoesNotBlock(t *testing.T) {
 	conn.NodeAssociations[assoc.Addr] = assoc
 	done := make(chan struct{})
 	go func() {
-		_, _, _ = HandlePfcpHeartbeatResponse(conn, message.NewHeartbeatResponse(48, ie.NewRecoveryTimeStamp(time.Unix(1700000000, 0))), assoc.Addr)
+		_, _, _ = handleFrom(HandlePfcpHeartbeatResponse, conn, message.NewHeartbeatResponse(48, ie.NewRecoveryTimeStamp(time.Unix(1700000000, 0))), assoc.Addr)
 		close(done)
 	}()
 	select {
@@ -37,7 +37,7 @@ func TestHeartbeatMissingTimestamp(t *testing.T) {
 	if reply := exchangeProtocolDatagram(t, conn, protocolWire(t, message.NewHeartbeatRequest(49))); reply != nil {
 		t.Fatalf("missing timestamp response = %v", reply)
 	}
-	_, _, err := HandlePfcpHeartbeatResponse(conn, message.NewHeartbeatResponse(49), "127.0.0.1")
+	_, _, err := handleFrom(HandlePfcpHeartbeatResponse, conn, message.NewHeartbeatResponse(49), "127.0.0.1")
 	if err == nil {
 		t.Fatal("missing response timestamp was accepted")
 	}

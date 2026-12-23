@@ -238,12 +238,11 @@ def test_restart_allocates_new_teid_generation_and_restores_predecessor(server, 
         first = remote.establish([uplink_far(), uplink_pdr()])
         assert first[pfcp.IE_Cause].cause == 1
         predecessor = first[pfcp.IE_FTEID].TEID
+        old_seid = first[pfcp.IE_FSEID].seid
+        assert old_seid >> 32 == (setup_stamp - 2208988800) & 0xffffffff
         assert predecessor == ((1 + (((setup_stamp - 2208988800) & 0xffffffff) % ((1 << 26) - 1))) << 6) + 1
         process.send_signal(signal.SIGTERM)
         assert process.wait(timeout=34) == 0
-        # The PFCP timestamp has second resolution. Wait for a different second.
-        while int(time.time()) == ((setup_stamp - 2208988800) & 0xffffffff):
-            time.sleep(.01)
         restarted = Peer(server(("--restoration-period", "60")))
         try:
             restarted.associate()
@@ -252,6 +251,15 @@ def test_restart_allocates_new_teid_generation_and_restores_predecessor(server, 
             assert chosen[pfcp.IE_Cause].cause == 1
             current = chosen[pfcp.IE_FTEID].TEID
             assert next_stamp != setup_stamp and current != predecessor
+            new_seid = chosen[pfcp.IE_FSEID].seid
+            assert new_seid >> 32 == (next_stamp - 2208988800) & 0xffffffff
+            assert new_seid != old_seid and (new_seid & 0xffffffff) == (old_seid & 0xffffffff)
+            # TS 29.244 §7.2.2.4.2. A delayed request cannot affect the new session.
+            for payload in (pfcp.PFCPSessionModificationRequest(), pfcp.PFCPSessionDeletionRequest()):
+                stale = restarted.request(payload, old_seid)
+                assert stale.seid == 0 and stale[pfcp.IE_Cause].cause == 65
+            live = restarted.request(pfcp.PFCPSessionModificationRequest(), new_seid)
+            assert live[pfcp.IE_Cause].cause == 1
             assert current == ((1 + (((next_stamp - 2208988800) & 0xffffffff) % ((1 << 26) - 1))) << 6) + 1
             restored = restarted.establish([uplink_far(), uplink_pdr(teid=predecessor),
                 pfcp.IE_NotImplemented(ietype=186, data=b"\x01")])
@@ -262,6 +270,7 @@ def test_restart_allocates_new_teid_generation_and_restores_predecessor(server, 
             (evidence / "restart-generations.json").write_text(json.dumps({
                 "pool": 32, "before_timestamp": setup_stamp, "after_timestamp": next_stamp,
                 "before_teid": predecessor, "after_teid": current,
+                "before_seid": old_seid, "after_seid": new_seid,
                 "restoration_cause": restored[pfcp.IE_Cause].cause,
                 "collision_cause": collision[pfcp.IE_Cause].cause,
             }, indent=2) + "\n")
@@ -518,7 +527,8 @@ def test_invalid_report_response_stops_retransmission(server):
 
 
 def test_session_requests_from_additional_cp_addresses(server):
-    remote = Peer(server())
+    peers = '[{"node_id":"127.0.0.2","addresses":["127.0.0.2","127.0.0.7","127.0.0.8"]}]'
+    remote = Peer(server(("--pfcp-peers", peers)))
     second = Peer(remote.process, "127.0.0.7")
     third = Peer(remote.process, "127.0.0.8")
     second.node_address = remote.node_address

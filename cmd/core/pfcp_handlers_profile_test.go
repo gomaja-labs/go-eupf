@@ -29,7 +29,7 @@ func TestHandlePfcpAssociationSetupRequestProfileNodeID(t *testing.T) {
 				ie.NewNodeIDFQDN("test"),
 				ie.NewRecoveryTimeStamp(time.Now()),
 			)
-			response, _, err := HandlePfcpAssociationSetupRequest(&pfcpConn, asReq, "127.0.0.1")
+			response, _, err := handleFrom(HandlePfcpAssociationSetupRequest, &pfcpConn, asReq, "127.0.0.1")
 			if err != nil {
 				t.Fatalf("Error handling association setup request: %s", err)
 			}
@@ -68,7 +68,7 @@ func TestHandlePfcpSessionEstablishmentResponseSecondFSEID(t *testing.T) {
 					ie.NewPDRID(0xffff),
 				),
 			)
-			response, _, err := HandlePfcpSessionEstablishmentRequest(pfcpConn, estReq, smfIP)
+			response, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, pfcpConn, estReq, smfIP)
 			if err != nil {
 				t.Fatalf("Error handling session establishment request: %s", err)
 			}

@@ -14,7 +14,7 @@ func TestSessionEstablishmentRecoveryUsesCPAddressAndRejectsStale(t *testing.T) 
 	entity := "192.0.2.77"
 	send := func(seq uint32, stamp int64) message.Message {
 		req := message.NewSessionEstablishmentRequest(0, seq, ie.NewNodeIDFQDN("test"), ie.NewFSEID(uint64(seq), net.ParseIP(entity), nil), ie.NewRecoveryTimeStamp(time.Unix(stamp, 0)))
-		reply, _, err := HandlePfcpSessionEstablishmentRequest(conn, req, peer)
+		reply, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, conn, req, peer)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -38,7 +38,7 @@ func TestSessionEstablishmentRecoveryUsesCPAddressAndRejectsStale(t *testing.T) 
 	if got := len(conn.GetAssociation(peer).Sessions); got != 1 {
 		t.Fatalf("restart retained %d sessions", got)
 	}
-	if got := conn.GetAssociation(peer).recoveries[entity]; !got.Equal(time.Unix(30, 0)) {
+	if got := conn.GetAssociation(peer).recoveries[entity].stamp; !got.Equal(time.Unix(30, 0)) {
 		t.Fatal(got)
 	}
 }

@@ -32,7 +32,7 @@ func TestPDRKeyCapacityIsValidatedBeforeAnyMapWrite(t *testing.T) {
 	for i := uint16(1); i <= 5; i++ {
 		req.CreatePDR = append(req.CreatePDR, ie.NewCreatePDR(ie.NewPDRID(i), ie.NewPrecedence(100), ie.NewPDI(ie.NewSourceInterface(1), ie.NewUEIPAddress(6, "192.0.2.10", "", 0, 0)), ie.NewFARID(1)))
 	}
-	reply, _, err := HandlePfcpSessionEstablishmentRequest(conn, req, peer)
+	reply, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, conn, req, peer)
 	if err != nil {
 		t.Fatal(err)
 	}

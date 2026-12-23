@@ -34,12 +34,9 @@ func (conn *PfcpConnection) prepareEnhancedUnderLocks(assoc *NodeAssociation, pr
 		children = append(children, ie.NewPFCPAssociationReleaseRequest(false, true))
 	}
 	request := message.NewAssociationUpdateRequest(0, children...)
-	peer, err := assoc.releasePeer()
-	if err != nil {
-		return nil, err
-	}
+	peer := assoc.peer()
 	socket := conn.socket()
-	_, err = conn.prepareRequestLocked(request, peer, trace, socket, assoc.Addr, assoc, 0)
+	_, err := conn.prepareRequestLocked(request, peer, trace, socket, assoc.Addr, assoc, 0)
 	if err != nil {
 		return nil, err
 	}

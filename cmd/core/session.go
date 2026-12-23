@@ -30,18 +30,21 @@ type Session struct {
 	bar                   *bufferingActionRule
 	barRevision           uint64
 	urrGeneration         uint64
-	LocalSEID             uint64
-	RemoteSEID            uint64
-	CPFSEIDIPv4           net.IP `swaggertype:"string" extensions:"x-nullable"` // TS 29.244 V20.2.0 clause 4.3.2: session request destination.
-	CPFSEIDIPv6           net.IP `swaggertype:"string" extensions:"x-nullable"`
-	IMSI                  string
-	MSISDN                string
-	PDRs                  map[uint32]SPDRInfo
-	FARs                  map[uint32]SFarInfo
-	QERs                  map[uint32]SQerInfo
-	URRs                  map[uint32]SUrrInfo
-	Traced                bool
-	Is5G                  bool
+	LocalSEID             uint64 `json:"localSEID" format:"uint64" minimum:"0"`
+	RemoteSEID            uint64 `json:"remoteSEID" format:"uint64" minimum:"0"`
+	// Decimal strings preserve all 64 bits for clients using binary64 numbers.
+	LocalSEIDString  string `json:"localSEIDString" example:"7730941132800000002"`
+	RemoteSEIDString string `json:"remoteSEIDString" example:"18446744073709551615"`
+	CPFSEIDIPv4      net.IP `swaggertype:"string" extensions:"x-nullable"` // TS 29.244 V20.2.0 clause 4.3.2: session request destination.
+	CPFSEIDIPv6      net.IP `swaggertype:"string" extensions:"x-nullable"`
+	IMSI             string
+	MSISDN           string
+	PDRs             map[uint32]SPDRInfo
+	FARs             map[uint32]SFarInfo
+	QERs             map[uint32]SQerInfo
+	URRs             map[uint32]SUrrInfo
+	Traced           bool
+	Is5G             bool
 }
 
 func NewSession(localSEID, remoteSEID uint64, IMSI, MSISDN string, traced bool) *Session {

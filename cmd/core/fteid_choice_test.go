@@ -18,7 +18,7 @@ func TestChooseIDCannotProduceDifferentInterfaceAddresses(t *testing.T) {
 	for i, source := range []uint8{0, 1} {
 		request.CreatePDR = append(request.CreatePDR, ie.NewCreatePDR(ie.NewPDRID(uint16(i+1)), ie.NewPrecedence(100), ie.NewPDI(ie.NewSourceInterface(source), ie.NewFTEID(13, 0, nil, nil, 7)), ie.NewFARID(1)))
 	}
-	reply, _, err := HandlePfcpSessionEstablishmentRequest(conn, request, peer)
+	reply, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, conn, request, peer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func TestRestorationRejectsUnavailableLocalFTEIDAddress(t *testing.T) {
 	conn, peer := PreparePfcpConnectionWithConfig(t, config.UpfConfig{})
 	conn.ResourceManager, _ = service.NewResourceManager("", 4)
 	request := message.NewSessionEstablishmentRequest(0, 1, ie.NewNodeIDFQDN("test"), ie.NewFSEID(42, net.ParseIP(peer), nil), ie.NewPFCPSEReqFlags(1), ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(1)), ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(100), ie.NewPDI(ie.NewSourceInterface(0), ie.NewFTEID(1, 17, net.ParseIP("192.0.2.99"), nil, 0)), ie.NewFARID(1)))
-	reply, _, err := HandlePfcpSessionEstablishmentRequest(conn, request, peer)
+	reply, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, conn, request, peer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestNewPDRCanReferenceExistingUPFAllocatedFTEID(t *testing.T) {
 	conn, peer := PreparePfcpConnectionWithConfig(t, config.UpfConfig{})
 	conn.ResourceManager, _ = service.NewResourceManager("", 4)
 	request := message.NewSessionEstablishmentRequest(0, 1, ie.NewNodeIDFQDN("test"), ie.NewFSEID(42, net.ParseIP(peer), nil), ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(1)), ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(100), ie.NewPDI(ie.NewSourceInterface(0), ie.NewFTEID(5, 0, nil, nil, 0)), ie.NewFARID(1)))
-	reply, _, err := HandlePfcpSessionEstablishmentRequest(conn, request, peer)
+	reply, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, conn, request, peer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestNewPDRCanReferenceExistingUPFAllocatedFTEID(t *testing.T) {
 	created, _ := initial.CreatedPDR[0].CreatedPDR()
 	tunnel, _ := created.FTEID[0].FTEID()
 	modification := message.NewSessionModificationRequest(fseid.SEID, 2, ie.NewCreatePDR(ie.NewPDRID(2), ie.NewPrecedence(10), ie.NewPDI(ie.NewSourceInterface(0), ie.NewFTEID(1, tunnel.TEID, tunnel.IPv4Address, nil, 0)), ie.NewFARID(1)))
-	changed, _, err := HandlePfcpSessionModificationRequest(conn, modification, peer)
+	changed, _, err := handleFrom(HandlePfcpSessionModificationRequest, conn, modification, peer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestSharedEndpointsAdvertiseTheAllocatorRecoveryTimestamp(t *testing.T) {
 		if !endpoint.RecoveryTimestamp.Equal(conn.ResourceManager.RecoveryTimestamp) {
 			t.Fatal("endpoint and allocator have different recovery timestamps")
 		}
-		response, _, err := HandlePfcpHeartbeatRequest(endpoint, message.NewHeartbeatRequest(1, ie.NewRecoveryTimeStamp(conn.RecoveryTimestamp)), "127.0.0.2")
+		response, _, err := handleFrom(HandlePfcpHeartbeatRequest, endpoint, message.NewHeartbeatRequest(1, ie.NewRecoveryTimeStamp(conn.RecoveryTimestamp)), "127.0.0.2")
 		if err != nil {
 			t.Fatal(err)
 		}

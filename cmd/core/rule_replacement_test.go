@@ -27,7 +27,7 @@ func TestUpdatedRulesReplaceSlotsAndRebindEveryPDR(t *testing.T) {
 	for _, addr := range []string{"192.0.2.10", "192.0.2.11"} {
 		req.CreatePDR = append(req.CreatePDR, ie.NewCreatePDR(ie.NewPDRID(uint16(len(req.CreatePDR)+1)), ie.NewPrecedence(100), ie.NewPDI(ie.NewSourceInterface(1), ie.NewUEIPAddress(6, addr, "", 0, 0)), ie.NewFARID(1), ie.NewQERID(1)))
 	}
-	reply, _, err := HandlePfcpSessionEstablishmentRequest(conn, req, peer)
+	reply, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, conn, req, peer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestUpdatedRulesReplaceSlotsAndRebindEveryPDR(t *testing.T) {
 		t.Fatal(err)
 	}
 	update := message.NewSessionModificationRequest(fseid.SEID, 2, ie.NewUpdateFAR(ie.NewFARID(1), ie.NewApplyAction(1)), ie.NewUpdateQER(ie.NewQERID(1), ie.NewGateStatus(1, 0)))
-	result, _, err := HandlePfcpSessionModificationRequest(conn, update, peer)
+	result, _, err := handleFrom(HandlePfcpSessionModificationRequest, conn, update, peer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestUpdatedRulesReplaceSlotsAndRebindEveryPDR(t *testing.T) {
 	if state.UlStart != 123456 || state.DlStart != 654321 || version.PolicerId != oldQer {
 		t.Fatalf("replacement lost live policer: state=%+v version=%+v", state, version)
 	}
-	deleted, _, err := HandlePfcpSessionDeletionRequest(conn, message.NewSessionDeletionRequest(fseid.SEID, 3), peer)
+	deleted, _, err := handleFrom(HandlePfcpSessionDeletionRequest, conn, message.NewSessionDeletionRequest(fseid.SEID, 3), peer)
 	if err != nil {
 		t.Fatal(err)
 	}

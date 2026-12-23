@@ -87,7 +87,7 @@ func TestPFCPParseBudgetDropsEntireBundle(t *testing.T) {
 			}
 			counter := PfcpDatagramParseErrors.WithLabelValues("budget")
 			before := counterValue(t, counter)
-			err = conn.pfcpHandlerMap.Handle(conn, wire, address, conn.nodeAddrV4)
+			err = conn.pfcpHandlerMap.Handle(conn, wire, address, conn.receiveContext())
 			var limit *ie.LimitError
 			if !errors.As(err, &limit) || limit.Resource != tc.resource || limit.Limit != tc.limit {
 				t.Fatalf("unexpected parse result: %v", err)

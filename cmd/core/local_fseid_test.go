@@ -13,7 +13,7 @@ func TestIPv6LocalFSEIDRemainsEncodable(t *testing.T) {
 	conn, peer := PreparePfcpConnection(t)
 	conn.nodeAddrV4 = netip.MustParseAddrPort("[::1]:8805")
 	request := message.NewSessionEstablishmentRequest(0, 1, ie.NewNodeIDFQDN("test"), ie.NewFSEID(42, net.ParseIP(peer), nil))
-	reply, _, err := HandlePfcpSessionEstablishmentRequest(conn, request, peer)
+	reply, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, conn, request, peer)
 	if err != nil {
 		t.Fatal(err)
 	}

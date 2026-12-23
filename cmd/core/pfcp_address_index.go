@@ -19,6 +19,10 @@ func (conn *PfcpConnection) addressReference(assoc *NodeAssociation, address str
 	if refs[assoc] <= 0 {
 		delete(refs, assoc)
 	}
+	if entry, ok := assoc.recoveries[address]; ok && (refs[assoc] == 0 || entry.idle != nil) {
+		conn.trackRecovery(assoc, address, entry)
+		conn.pruneIdleRecoveries(assoc)
+	}
 	if len(refs) == 0 {
 		delete(conn.addressIndex, address)
 	}

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gomaja-labs/go-eupf/cmd/config"
 	"github.com/gomaja-labs/go-eupf/cmd/core/service"
 	"github.com/gomaja-labs/go-pfcp/ie"
 	"github.com/gomaja-labs/go-pfcp/message"
@@ -71,7 +72,7 @@ func identityEstablish(t *testing.T, conn *PfcpConnection, peer *net.UDPConn, no
 }
 
 func TestOriginatedNodeRequestUsesNodeIDAndRegisteredPort(t *testing.T) {
-	conn := newProtocolConnection(t)
+	conn := policyConnection(t, config.UpfConfig{PfcpPeers: []config.PFCPPeerConfig{{NodeID: "127.0.0.3", Addresses: []string{"127.0.0.2"}}}})
 	source := identityPeer(t, "127.0.0.2", 0)
 	node := identityPeer(t, "127.0.0.3", 8805)
 	identitySetup(t, conn, source, "127.0.0.3")
@@ -94,11 +95,11 @@ func TestSessionIdentityIndependentOfSourceAddress(t *testing.T) {
 	source := identityPeer(t, "127.0.0.2", 0)
 	second := identityPeer(t, "127.0.0.4", 0)
 	third := identityPeer(t, "127.0.0.7", 0)
-	entity := identityPeer(t, "127.0.0.6", 8805)
+	endpoint := identityPeer(t, "127.0.0.6", 8805)
 	identitySetup(t, conn, source, "cp.example")
 	seid := identityEstablish(t, conn, second, "cp.example", "127.0.0.6")
 	SendSessionReportUsage(conn, seid, 0, "cp.example", 9, 0, 1, 0, time.Now(), false)
-	if got := identityRead(t, entity); got.MessageType() != message.MsgTypeSessionReportRequest || got.SEID() != 77 {
+	if got := identityRead(t, endpoint); got.MessageType() != message.MsgTypeSessionReportRequest || got.SEID() != 77 {
 		t.Fatalf("report %T SEID %d", got, got.SEID())
 	}
 	for _, request := range []message.Message{message.NewSessionModificationRequest(seid, 3), message.NewSessionDeletionRequest(seid, 4)} {
@@ -176,4 +177,46 @@ func TestSessionControlAddressesChangeOnlyAfterAcceptedModification(t *testing.T
 			}
 		}
 	}
+}
+
+func testContext(conn *PfcpConnection, source string) RequestContext {
+	ctx := conn.receiveContext()
+	ctx.peer = netip.AddrPortFrom(netip.MustParseAddr(source).Unmap(), 8805)
+	return ctx
+}
+
+// Direct rule tests bypass wire validation but use the same identity lookup.
+func handleFrom(handler PfcpFunc, conn *PfcpConnection, msg message.Message, source string) (message.Message, bool, error) {
+	ctx := testContext(conn, source)
+	ctx.bind(conn, msg, nil)
+	return handler(conn, msg, ctx)
+}
+
+func testSEID(m *service.ResourceManager, index uint64) uint64 {
+	return uint64(m.RecoveryTimestamp.Unix())<<32 | index
+}
+
+// Dual-stack fixtures intentionally signal from addresses other than the IP
+// Node ID, including NAT and the peer's other address family.
+func bindTestSources(conn *PfcpConnection, node string) {
+	conn.peerBindings = map[string][]netip.Prefix{node: {netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::1/128")}}
+}
+
+func restartTestEndpoint(t *testing.T, conn *PfcpConnection, cp *net.UDPConn, node string) *net.UDPConn {
+	t.Helper()
+	bindTestSources(conn, node)
+	if node != "::1" {
+		return cp
+	}
+	// Admit IPv4 signalling for an IPv6 Node ID on the dual-stack socket.
+	conn.allowOffLoopback = true
+	if err := conn.Update(":0", "127.0.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	endpoint, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6loopback, Port: 8805})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = endpoint.Close() })
+	return endpoint
 }

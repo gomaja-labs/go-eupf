@@ -155,7 +155,10 @@ func (conn *PfcpConnection) serviceReportCleanupLocked(now time.Time) {
 }
 
 func (conn *PfcpConnection) reportAddressCurrent(req *pendingRequest, session *Session) bool {
-	return req.remoteSEID == session.RemoteSEID && req.peer.IP.Equal(session.controlIP(conn))
+	assoc := req.binding.association
+	peer := session.reportPeer(conn)
+	return peer != nil && req.remoteSEID == session.RemoteSEID && peer.AddrPort() == req.peer.AddrPort() &&
+		req.entity == entityAddresses(session.CPFSEIDIPv4, session.CPFSEIDIPv6, assoc.Addr)
 }
 
 // Completion can run while transport.mu is held. Queue re-origination there;
@@ -184,10 +187,9 @@ func (conn *PfcpConnection) flushReportRetries() {
 		}
 		report := msg.(*message.SessionReportRequest)
 		report.Header.SEID = session.RemoteSEID
-		peer := *old.peer
-		peer.IP = append(peer.IP[:0:0], session.controlIP(conn)...)
+		peer := session.reportPeer(conn)
 		socket := conn.socket()
-		wire, err := conn.prepareRequestContext(report, &peer, old.trace, socket, assoc.sessionEntities[old.localSEID], assoc, old.localSEID)
+		wire, err := conn.prepareRequestContext(report, peer, old.trace, socket, assoc.sessionEntities[old.localSEID], assoc, old.localSEID)
 		if err != nil {
 			conn.reportRetries = append(conn.reportRetries, old)
 			continue
@@ -196,7 +198,7 @@ func (conn *PfcpConnection) flushReportRetries() {
 		conn.transport.pending[report.Sequence()].usage = old.usage
 		conn.transport.pending[report.Sequence()].downlink = old.downlink
 		conn.transport.mu.Unlock()
-		outgoing = append(outgoing, admittedRequest{wire: wire, typ: report.MessageType(), peer: &peer, socket: socket, trace: old.trace})
+		outgoing = append(outgoing, admittedRequest{wire: wire, typ: report.MessageType(), peer: peer, socket: socket, trace: old.trace})
 	}
 	conn.stateMu.Unlock()
 	_ = conn.sendAdmitted(outgoing)

@@ -931,7 +931,7 @@ const docTemplate = `{
         },
         "/pfcp_sessions": {
             "get": {
-                "description": "Filters may match different PDRs of the same session. IPv6 uses the assigned UE prefix. Results are ordered by interface, peer and local SEID. Empty pages return an empty array.",
+                "description": "Filters may match different PDRs of the same session. IPv6 uses the assigned UE prefix. Results are ordered by interface, peer and local SEID. Empty pages return an empty array. Use localSEIDString and remoteSEIDString for lossless unsigned 64-bit identifiers.",
                 "produces": [
                     "application/json"
                 ],
@@ -1027,7 +1027,7 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "ID of the session to delete",
+                        "description": "Unsigned decimal localSEIDString returned by GET",
                         "name": "id",
                         "in": "query"
                     }
@@ -1426,6 +1426,20 @@ const docTemplate = `{
         }
     },
     "definitions": {
+        "config.PFCPPeerConfig": {
+            "type": "object",
+            "properties": {
+                "addresses": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "node_id": {
+                    "type": "string"
+                }
+            }
+        },
         "config.UpfConfig": {
             "type": "object",
             "required": [
@@ -1573,6 +1587,12 @@ const docTemplate = `{
                     "type": "array",
                     "items": {
                         "type": "string"
+                    }
+                },
+                "pfcp_peers": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/config.PFCPPeerConfig"
                     }
                 },
                 "pfcp_profile": {
@@ -1842,10 +1862,6 @@ const docTemplate = `{
                 "Is5G": {
                     "type": "boolean"
                 },
-                "LocalSEID": {
-                    "type": "integer",
-                    "format": "int64"
-                },
                 "MSISDN": {
                     "type": "string"
                 },
@@ -1861,10 +1877,6 @@ const docTemplate = `{
                         "$ref": "#/definitions/core.SQerInfo"
                     }
                 },
-                "RemoteSEID": {
-                    "type": "integer",
-                    "format": "int64"
-                },
                 "Traced": {
                     "type": "boolean"
                 },
@@ -1873,6 +1885,25 @@ const docTemplate = `{
                     "additionalProperties": {
                         "$ref": "#/definitions/core.SUrrInfo"
                     }
+                },
+                "localSEID": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                },
+                "localSEIDString": {
+                    "description": "Decimal strings preserve all 64 bits for clients using binary64 numbers.",
+                    "type": "string",
+                    "example": "7730941132800000002"
+                },
+                "remoteSEID": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                },
+                "remoteSEIDString": {
+                    "type": "string",
+                    "example": "18446744073709551615"
                 }
             }
         },
@@ -1883,7 +1914,13 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "seid": {
-                    "type": "integer"
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0
+                },
+                "seidString": {
+                    "type": "string",
+                    "example": "7730941132800000002"
                 }
             }
         },

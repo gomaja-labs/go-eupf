@@ -17,7 +17,7 @@ func retainSessions(t *testing.T, conn *PfcpConnection, old *NodeAssociation) *N
 	t.Helper()
 	conn.stateMu.Lock()
 	defer conn.stateMu.Unlock()
-	retained, err := conn.replaceAssociation(old.ID, old.Addr, ie.NewPFCPSessionRetentionInformation(), nil)
+	retained, err := conn.replaceAssociation(old.ID, old.endpoint.Addr(), ie.NewPFCPSessionRetentionInformation(), nil)
 	fresh := conn.associationByID(old.ID)
 	if err != nil || !retained || fresh == old || len(old.Sessions) != 0 {
 		t.Fatalf("retain sessions: retained=%v remaining=%d err=%v", retained, len(old.Sessions), err)
@@ -62,7 +62,7 @@ func TestSessionBindingDeferredUpdateSurvivesRetention(t *testing.T) {
 	conn.noteDownlinkPacketLocked(session, 1, ebpf.BufferRecord{SessionID: 11, Cookie: 7, Notify: true, PDRID: 1}, time.Now())
 	conn.serviceDownlinkNotifications(time.Now())
 	page := identityRead(t, peer)
-	req := conn.takeResponse(message.MsgTypeSessionReportResponse, page.Sequence(), peer.LocalAddr().(*net.UDPAddr))
+	req := conn.takeResponse(message.MsgTypeSessionReportResponse, page.Sequence(), peer.LocalAddr().(*net.UDPAddr), nil)
 	response := message.NewSessionReportResponse(11, page.Sequence(), ie.NewCause(ie.CauseRequestAccepted), ie.NewPFCPSRRspFlags(1))
 	conn.stateMu.Lock()
 	err := conn.validateBufferReportResponseLocked(req, response)
@@ -119,7 +119,7 @@ func TestSessionBindingRetryAndInactivityFollowRetention(t *testing.T) {
 	// The CP changes its F-SEID while the report is outstanding. Hold the
 	// failed report between completion and re-origination across another Setup.
 	conn.stateMu.Lock()
-	request := conn.takeResponse(message.MsgTypeSessionReportResponse, report.Sequence(), peer.LocalAddr().(*net.UDPAddr))
+	request := conn.takeResponse(message.MsgTypeSessionReportResponse, report.Sequence(), peer.LocalAddr().(*net.UDPAddr), nil)
 	after := cloneSession(session)
 	after.RemoteSEID++
 	binding.publish(after)

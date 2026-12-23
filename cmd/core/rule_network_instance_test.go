@@ -26,7 +26,7 @@ func TestNetworkInstanceAliasesAndAdmission(t *testing.T) {
 					forwarding = append(forwarding, instance)
 				}
 				request := message.NewSessionEstablishmentRequest(0, 1, ie.NewNodeIDFQDN("test"), ie.NewFSEID(42, net.ParseIP(peer), nil), ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(100), ie.NewPDI(pdi...), ie.NewFARID(1)), ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(2), ie.NewForwardingParameters(forwarding...)))
-				reply, _, err := HandlePfcpSessionEstablishmentRequest(conn, request, peer)
+				reply, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, conn, request, peer)
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -35,7 +35,7 @@ func TestRuleIdentityRejectedBeforeMutation(t *testing.T) {
 			session.NewFar(1, 10, session.GetFar(1).FarInfo)
 			conn.GetAssociation(peer).Sessions[2] = session
 			before := cloneSession(session)
-			response, _, err := HandlePfcpSessionModificationRequest(conn, message.NewSessionModificationRequest(2, 1, tt.ies...), peer)
+			response, _, err := handleFrom(HandlePfcpSessionModificationRequest, conn, message.NewSessionModificationRequest(2, 1, tt.ies...), peer)
 			if err != nil {
 				t.Fatal(err)
 			}

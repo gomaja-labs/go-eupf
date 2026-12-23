@@ -182,9 +182,19 @@ func UpdatePFCPConnections(pfcpSrv map[string]*PfcpConnection, keyName, address,
 // UpdatePFCPConnectionsAndPersist resolves peers and binds a replacement socket
 // before committing configuration and publishing the new endpoint together.
 func UpdatePFCPConnectionsAndPersist(pfcpSrv map[string]*PfcpConnection, keyName, address, nodeID string, remoteNodes []string, persist func() error) error {
+	apply, err := PreparePFCPUpdate(pfcpSrv, keyName, address, nodeID, remoteNodes)
+	if err != nil {
+		return err
+	}
+	return apply(persist)
+}
+
+// PreparePFCPUpdate resolves all configured connectors without holding the
+// REST edit lock. Only the returned publication step needs serialization.
+func PreparePFCPUpdate(pfcpSrv map[string]*PfcpConnection, keyName, address, nodeID string, remoteNodes []string) (func(func() error) error, error) {
 	conn := pfcpSrv[keyName]
 	if conn == nil {
-		return ErrNonePFCPConn
+		return nil, ErrNonePFCPConn
 	}
 	var create func(string) (AssociationConnector, error)
 	switch keyName {
@@ -195,17 +205,17 @@ func UpdatePFCPConnectionsAndPersist(pfcpSrv map[string]*PfcpConnection, keyName
 	case SxbPFCPKeyName:
 		create = conn.profile.SxbConnector
 	default:
-		return ErrNonePFCPConn
+		return nil, ErrNonePFCPConn
 	}
 	nodes := make([]AssociationConnector, 0, len(remoteNodes))
 	for _, remote := range remoteNodes {
 		connector, err := create(remote)
 		if err != nil {
-			return fmt.Errorf("prepare PFCP remote node: %w", err)
+			return nil, fmt.Errorf("prepare PFCP remote node: %w", err)
 		}
 		nodes = append(nodes, connector)
 	}
-	return conn.updateEndpoint(address, nodeID, &nodes, persist)
+	return func(persist func() error) error { return conn.updateEndpoint(address, nodeID, &nodes, persist) }, nil
 }
 
 func UpdateAssociationSetupTimeout(

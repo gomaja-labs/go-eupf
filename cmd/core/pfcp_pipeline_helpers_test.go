@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"net"
 	"testing"
 	"time"
@@ -18,11 +19,17 @@ func pipelineQuiet(t *testing.T) {
 
 func pipelineRead(t *testing.T, c *net.UDPConn, wait time.Duration) message.Message {
 	t.Helper()
-	_ = c.SetReadDeadline(time.Now().Add(wait))
+	if err := c.SetReadDeadline(time.Now().Add(wait)); err != nil {
+		t.Fatal(err)
+	}
 	buf := make([]byte, 65535)
 	n, _, err := c.ReadFromUDP(buf)
 	if err != nil {
-		return nil
+		var timeout net.Error
+		if errors.As(err, &timeout) && timeout.Timeout() {
+			return nil
+		}
+		t.Fatal(err)
 	}
 	m, err := message.Parse(buf[:n])
 	if err != nil {

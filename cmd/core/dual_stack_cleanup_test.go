@@ -27,14 +27,15 @@ func TestDualStackHeartbeatRestartKeepsOtherEntityTransactions(t *testing.T) {
 				conn := sessionLimitConnection(t, 2, nil, nil)
 				cp := identityPeer(t, "127.0.0.25", 8805)
 				cpAddr := cp.LocalAddr().(*net.UDPAddr)
+				endpoint := restartTestEndpoint(t, conn, cp, node)
 				identitySetup(t, conn, cp, node)
 				assoc := conn.associationByID(node)
 				entity := "127.0.0.25"
 				if nat {
 					entity = "127.0.0.27"
 				}
-				entityPeer := cp
-				if nat {
+				entityPeer := endpoint
+				if nat && node != "::1" {
 					entityPeer = identityPeer(t, entity, 8805)
 				}
 				other := identityPeer(t, "127.0.0.26", 8805)
@@ -72,7 +73,7 @@ func TestDualStackHeartbeatRestartKeepsOtherEntityTransactions(t *testing.T) {
 					t.Fatal(err)
 				}
 				_ = identityRead(t, entityPeer)
-				for i, stamp := range []int64{1800000000, 1800000100} {
+				for i, stamp := range []int64{1700000000, 1700000100} {
 					heartbeat := message.NewHeartbeatRequest(uint32(20+i), ie.NewRecoveryTimeStamp(time.Unix(stamp, 0)))
 					if nat {
 						heartbeat.SourceIPAddress = ie.NewSourceIPAddress(net.ParseIP(entity), nil, 0)

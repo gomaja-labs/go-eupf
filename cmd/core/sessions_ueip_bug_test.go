@@ -39,7 +39,7 @@ func TestSessionUEIpOverwrite(t *testing.T) {
 		ie.NewNodeIDFQDN("test"),
 		ie.NewRecoveryTimeStamp(time.Now()),
 	)
-	response, _, err := HandlePfcpAssociationSetupRequest(&pfcpConn, asReq, smfIP)
+	response, _, err := handleFrom(HandlePfcpAssociationSetupRequest, &pfcpConn, asReq, smfIP)
 	if err != nil {
 		t.Errorf("Error handling association setup request: %s", err)
 	}
@@ -97,22 +97,22 @@ func TestSessionUEIpOverwrite(t *testing.T) {
 	)
 
 	// Send first request
-	_, _, err = HandlePfcpSessionEstablishmentRequest(&pfcpConn, seReq1, smfIP)
+	_, _, err = handleFrom(HandlePfcpSessionEstablishmentRequest, &pfcpConn, seReq1, smfIP)
 	if err != nil {
 		t.Errorf("Error handling session establishment request: %s", err)
 	}
 
 	// Send second request
-	_, _, err = HandlePfcpSessionEstablishmentRequest(&pfcpConn, seReq2, smfIP)
+	_, _, err = handleFrom(HandlePfcpSessionEstablishmentRequest, &pfcpConn, seReq2, smfIP)
 	if err != nil {
 		t.Errorf("Error handling session establishment request: %s", err)
 	}
 
 	// Check that session PDRs are correct
-	if pfcpConn.GetAssociation(smfIP).Sessions[2].PDRs[1].Ipv4.String() != "1.1.1.1" {
+	if pfcpConn.GetAssociation(smfIP).Sessions[testSEID(pfcpConn.ResourceManager, 2)].PDRs[1].Ipv4.String() != "1.1.1.1" {
 		t.Errorf("Session 1, got broken")
 	}
-	if pfcpConn.GetAssociation(smfIP).Sessions[3].PDRs[1].Ipv4.String() != "2.2.2.2" {
+	if pfcpConn.GetAssociation(smfIP).Sessions[testSEID(pfcpConn.ResourceManager, 3)].PDRs[1].Ipv4.String() != "2.2.2.2" {
 		t.Errorf("Session 2, got broken")
 	}
 

@@ -42,6 +42,7 @@ func TestDualStackFSEIDRestartFromIPv6Heartbeat(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = cp.Close() })
 			cpAddr := cp.LocalAddr().(*net.UDPAddr)
+			bindTestSources(conn, node)
 			identitySetup(t, conn, cp, node)
 			establishment := protocolWire(t, message.NewSessionEstablishmentRequest(0, 5,
 				newIeNodeID(node), ie.NewFSEID(1, tc.v4, net.IPv6loopback),
@@ -53,7 +54,7 @@ func TestDualStackFSEIDRestartFromIPv6Heartbeat(t *testing.T) {
 				t.Fatal("establishment rejected")
 			}
 			before, _ := first.UPFSEID.FSEID()
-			for i, stamp := range []int64{1800000000, 1800000100} {
+			for i, stamp := range []int64{1700000000, 1700000100} {
 				conn.Handle(protocolWire(t, message.NewHeartbeatRequest(uint32(20+i), ie.NewRecoveryTimeStamp(time.Unix(stamp, 0)))), cpAddr)
 				if _, ok := identityRead(t, cp).(*message.HeartbeatResponse); !ok {
 					t.Fatal("no heartbeat response")
@@ -63,7 +64,7 @@ func TestDualStackFSEIDRestartFromIPv6Heartbeat(t *testing.T) {
 			assoc := conn.associationByID(node)
 			live := assoc.Sessions[before.SEID] != nil
 			entity := assoc.sessionEntities[before.SEID]
-			recorded := assoc.recoveries[cpAddr.IP.String()]
+			recorded := assoc.recoveries[cpAddr.IP.String()].stamp
 			conn.stateMu.RUnlock()
 			conn.Handle(establishment, cpAddr)
 			second := identityRead(t, cp).(*message.SessionEstablishmentResponse)
@@ -85,8 +86,12 @@ func TestDualStackFSEIDRestartFromHeartbeatResponse(t *testing.T) {
 			pipelineQuiet(t)
 			conn := sessionLimitConnection(t, 1, nil, nil)
 			cp := identityPeer(t, "127.0.0.25", 0)
+			bindTestSources(conn, node)
 			identitySetup(t, conn, cp, node)
 			request := sessionLimitRequest(node, 5, 1)
+			// TS 23.007 §19A. Establish the baseline for both CP F-SEID
+			// addresses, including the IPv4 source of the heartbeat response.
+			request.RecoveryTimeStamp = ie.NewRecoveryTimeStamp(time.Unix(1700000000, 0))
 			request.CPFSEID = ie.NewFSEID(1, net.ParseIP("127.0.0.25"), net.IPv6loopback)
 			response := sessionLimitExchange(t, conn, cp, request).(*message.SessionEstablishmentResponse)
 			if pipelineCause(t, response) != ie.CauseRequestAccepted {
@@ -98,14 +103,18 @@ func TestDualStackFSEIDRestartFromHeartbeatResponse(t *testing.T) {
 			}
 			conn.stateMu.Lock()
 			assoc := conn.associationByID(node)
-			conn.observeRecovery(node, time.Unix(1800000000, 0))
+			source := cp.LocalAddr().(*net.UDPAddr).IP.String()
+			baseline := assoc.recoveryStamp(source)
 			heartbeat := message.NewHeartbeatRequest(0, ie.NewRecoveryTimeStamp(conn.RecoveryTimestamp), nil)
-			_, err = conn.prepareRequestContext(heartbeat, cp.LocalAddr().(*net.UDPAddr), false, conn.socket(), assoc.Addr, assoc, 0)
+			_, err = conn.prepareRequestContext(heartbeat, cp.LocalAddr().(*net.UDPAddr), false, conn.socket(), source, assoc, 0)
 			conn.stateMu.Unlock()
+			if !baseline.Equal(time.Unix(1700000000, 0)) {
+				t.Fatal("missing heartbeat source baseline")
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			conn.Handle(protocolWire(t, message.NewHeartbeatResponse(heartbeat.Sequence(), ie.NewRecoveryTimeStamp(time.Unix(1800000100, 0)))), cp.LocalAddr().(*net.UDPAddr))
+			conn.Handle(protocolWire(t, message.NewHeartbeatResponse(heartbeat.Sequence(), ie.NewRecoveryTimeStamp(time.Unix(1700000100, 0)))), cp.LocalAddr().(*net.UDPAddr))
 			conn.stateMu.RLock()
 			survived := assoc.Sessions[seid.SEID] != nil
 			conn.stateMu.RUnlock()

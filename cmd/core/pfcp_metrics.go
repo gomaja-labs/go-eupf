@@ -16,6 +16,8 @@ var inactivitySendErrors = promauto.NewCounter(prometheus.CounterOpts{Name: "upf
 // PfcpUndeliveredUsage counts octets whose failed report outlived its URR.
 var PfcpUndeliveredUsage = promauto.NewCounter(prometheus.CounterOpts{Name: "upf_pfcp_undelivered_usage_octets_total", Help: "Undelivered usage octets belonging to removed or replaced URRs"})
 
+var unavailableUsageCounters = promauto.NewCounter(prometheus.CounterOpts{Name: "upf_pfcp_final_usage_unavailable_total", Help: "Detached URRs whose final counter delta could not be collected"})
+
 // PfcpCleanupPending counts invalidated session contexts awaiting deletion.
 var PfcpCleanupPending = promauto.NewGauge(prometheus.GaugeOpts{Name: "upf_pfcp_cleanup_sessions", Help: "Invalidated PFCP session contexts awaiting rule cleanup"})
 

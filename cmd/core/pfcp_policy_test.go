@@ -58,7 +58,7 @@ func TestAssociationCapacityDoesNotReplaceOtherPeer(t *testing.T) {
 	conn := policyConnection(t, config.UpfConfig{PfcpMaxAssociations: 1})
 	associationSetup(t, conn, "127.0.0.1", 1)
 	request := message.NewAssociationSetupRequest(2, ie.NewNodeIDFQDN("other.example"), ie.NewRecoveryTimeStamp(conn.RecoveryTimestamp))
-	reply, _, _ := HandlePfcpAssociationSetupRequest(conn, request, "127.0.0.2")
+	reply, _, _ := handleFrom(HandlePfcpAssociationSetupRequest, conn, request, "127.0.0.2")
 	cause, _ := reply.(*message.AssociationSetupResponse).Cause.Cause()
 	if cause != ie.CauseNoResourcesAvailable || conn.GetAssiciationCount() != 1 || conn.GetAssociation("127.0.0.1") == nil {
 		t.Fatalf("capacity cause=%d count=%d", cause, conn.GetAssiciationCount())
@@ -70,7 +70,7 @@ func TestMalformedMatchedHeartbeatResponseReleasesProbe(t *testing.T) {
 	peer := transactionPeer(t)
 	associationSetup(t, conn, "127.0.0.1", 1)
 	assoc := conn.GetAssociation("127.0.0.1")
-	assoc.endpoint = peer.LocalAddr().String()
+	assoc.endpoint = peer.LocalAddr().(*net.UDPAddr).AddrPort()
 	conn.serviceHeartbeats(time.Now().Add(2 * time.Second))
 	request, err := message.Parse(readTransaction(t, peer))
 	if err != nil {
@@ -96,7 +96,7 @@ func TestTransportPolicyAndHeartbeatGrace(t *testing.T) {
 	peer := transactionPeer(t)
 	associationSetup(t, conn, "127.0.0.1", 1)
 	assoc := conn.GetAssociation("127.0.0.1")
-	assoc.endpoint = peer.LocalAddr().String()
+	assoc.endpoint = peer.LocalAddr().(*net.UDPAddr).AddrPort()
 	now := time.Now()
 	conn.serviceHeartbeats(now.Add(2 * time.Second))
 	first := readTransaction(t, peer)
@@ -117,7 +117,7 @@ func TestTransportPolicyAndHeartbeatGrace(t *testing.T) {
 		t.Fatal("pruned before grace expired")
 	}
 	// A valid heartbeat received during grace recovers the peer.
-	_, _, err := HandlePfcpHeartbeatRequest(conn, message.NewHeartbeatRequest(9, ie.NewRecoveryTimeStamp(conn.RecoveryTimestamp)), assoc.Addr)
+	_, _, err := handleFrom(HandlePfcpHeartbeatRequest, conn, message.NewHeartbeatRequest(9, ie.NewRecoveryTimeStamp(conn.RecoveryTimestamp)), assoc.Addr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestVersionRejectionCompletesHeartbeatProbe(t *testing.T) {
 	peer := transactionPeer(t)
 	associationSetup(t, conn, "127.0.0.1", 1)
 	assoc := conn.GetAssociation("127.0.0.1")
-	assoc.endpoint = peer.LocalAddr().String()
+	assoc.endpoint = peer.LocalAddr().(*net.UDPAddr).AddrPort()
 	conn.serviceHeartbeats(time.Now().Add(2 * time.Second))
 	request, err := message.Parse(readTransaction(t, peer))
 	if err != nil {
@@ -163,7 +163,7 @@ func TestMalformedFramingCompletesHeartbeatProbe(t *testing.T) {
 	peer := transactionPeer(t)
 	associationSetup(t, conn, "127.0.0.1", 1)
 	assoc := conn.GetAssociation("127.0.0.1")
-	assoc.endpoint = peer.LocalAddr().String()
+	assoc.endpoint = peer.LocalAddr().(*net.UDPAddr).AddrPort()
 	conn.serviceHeartbeats(time.Now().Add(2 * time.Second))
 	request, err := message.Parse(readTransaction(t, peer))
 	if err != nil {

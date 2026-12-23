@@ -11,7 +11,8 @@ change `heartbeat_timeout` and `association_setup_timeout` while running.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `pfcp_peer_allow_list` | `[]` | Source IP addresses or CIDR networks admitted before decoding any PFCP datagram. An empty list is accepted by default only when every enabled listener resolves to loopback. |
+| `pfcp_peer_allow_list` | `[]` | Source IP addresses or CIDR networks admitted before decoding any PFCP datagram. An empty list is accepted by default only when every enabled listener is on loopback. |
+| `pfcp_peers` | `[]` | Optional Node ID to source IP/CIDR bindings. Every Node ID must be listed when the list is nonempty. The pre-decode allow-list still applies. |
 | `pfcp_allow_any_peer` | `false` | Permit an empty list on wildcard or non-loopback N4, Sxa and Sxb listeners. This admits every source, including unknown heartbeat peers. A nonempty list still applies. |
 | `pfcp_request_timeout` | `5` | T1 in seconds for originated requests other than heartbeat. Range 1–3600; zero selects 5. |
 | `pfcp_request_retries` | `3` | N1 retransmissions after the initial request, 0–100. Zero sends once. |
@@ -33,6 +34,9 @@ For example:
 
 ```yaml
 pfcp_peer_allow_list: [192.0.2.0/24, '2001:db8::/32']
+pfcp_peers:
+  - node_id: smf.example
+    addresses: [192.0.2.10, '2001:db8:1::/48']
 pfcp_request_timeout: 5
 pfcp_request_retries: 3
 pfcp_response_retention: 60
@@ -55,12 +59,31 @@ final-usage response is still waiting is dropped until that response is ready.
 Its state change has already committed, so a later request sees the changed
 session. Responses can leave in sequence-independent order.
 
-Replay entries and memory have independent process-wide bounds, shared by N4, Sxa and Sxb through their common resource manager. Accounting
-charges the encoded response, stored peer/entity strings and 640 bytes of
-metadata per completed outcome. A pending final-usage response reserves the
-maximum 65535-byte encoding plus metadata. This covers the measured retained
-metadata; it is not a bound on process RSS, transient IE trees, decoding or Go
-allocator overhead. The originated queue has its own entry bound and a separate
+Every reply uses the socket generation that received the datagram, including
+framing errors, unsupported versions and replays. The send path obtains the
+socket descriptor before taking the state lock. It checks the generation and,
+for cached responses, the original association and replay entry immediately
+before one nonblocking UDP send. Cleanup invalidates replies before the first
+session batch. A retained session cannot carry a reply to a new association.
+Deferred modifications also require the same session lifetime and track the CP
+entity committed by the modification. Deletion replies remain replayable after
+the session is gone.
+
+The replay entry holds per-URR volumes until the first successful UDP send.
+After a failed send a duplicate can still deliver the response. If the entry
+expires or is invalidated before any send succeeds, the UPF counts the known
+octets once in `upf_pfcp_undelivered_usage_octets_total`. Each detached URR
+starts with its carried usage. A successful counter read adds its final delta.
+When collection fails, `upf_pfcp_final_usage_unavailable_total` counts URRs with
+an unknown delta and the known carried volumes still count toward lost usage.
+
+N4, Sxa and Sxb share process-wide bounds for replay entries and memory.
+A completed response costs its encoded length, the peer and entity strings,
+640 bytes of metadata and 24 bytes per allocated URR accounting slot. The
+charge lasts until removal even if a successful send frees the slots earlier.
+A pending response reserves 65,535 bytes for encoding, 512 for addresses,
+640 for metadata and space for 1,024 slots. These figures exclude transient
+IE trees, decoding and Go allocator overhead. The originated queue has its own entry bound and a separate
 16 MiB encoded-payload ceiling. Unassociated sources allocate no replay entries;
 a successful initial Setup is charged to the learned Node ID.
 
@@ -75,7 +98,7 @@ work is deferred. Heartbeat and Association Release always bypass replay
 capacity. `upf_pfcp_replay_capacity_drops_total` counts capacity deferrals.
 
 Capacity planning uses `rate * retention` entries and
-`entries * (encoded response bytes + peer/entity bytes + 640)` accounting bytes,
+`entries * (encoded response bytes + peer/entity bytes + 640 + 24 * URR slots)` bytes,
 plus one maximum-response reservation. At 2000 small cacheable requests/second
 and 60 seconds, 120000 outcomes fit the default 131072 entries and 128 MiB.
 A Linux/amd64 Go 1.27.4 heap probe retaining 120000 80-byte replies measured
@@ -155,6 +178,28 @@ for an established Node ID retains that association and its sessions (clause
 6.2.6.3). Configured connectors remember the Node ID learned from the response
 and stop Setup attempts while that identity remains associated.
 
+A local clock-skew check rejects Recovery Time Stamps more than one hour ahead
+of the UPF on Setup, Release and session establishment. Establishment can omit
+the IE. An implausible heartbeat request still gets a response without changing
+recovery state. Keep peer clocks synchronized. Setup timestamps never advance
+the restart history.
+
+Recovery history is keyed by CP entity address (TS 23.007 §19A). When a
+retained FQDN association moves from A to B, only B's own retained timestamp
+can be its baseline. Without one, the first valid observation establishes it.
+Both addresses of a dual-stack CP F-SEID pass the stale timestamp check before
+either is updated. A valid endpoint heartbeat clears the failure grace timer
+even when idle history is full. Stale or implausibly future timestamps cannot
+clear it.
+
+Association endpoints and live session addresses remain protected for their
+entire lifetime. Each association can additionally remember 1,024 idle
+addresses. An address becomes idle when its last reference disappears.
+Idle history expires after `pfcp_response_retention` seconds since the last
+observation or final reference removal. Under churn the oldest idle record can
+be evicted sooner. A later observation of a forgotten address starts a fresh
+baseline. This eviction policy applies only to recovery history.
+
 PFCP receives use a 65535-byte buffer so reassembled UDP datagrams larger than a
 link MTU are not truncated. Unknown message types and unmatched responses are
 discarded (clauses 7.6.4 and 7.6.5). Valid heartbeats from admitted, unknown peers
@@ -167,30 +212,51 @@ capacity for PFCP while forwarding traffic. A delayed receive loop sends each
 configured retry before declaring failure; it does not consume the entire
 budget merely because several timer intervals elapsed during local overload.
 
-Associations are indexed by the CP Node ID, independent of source addresses
-(TS 29.244 V20.2.0 clause 5.8.1). Establishment uses the request's Node ID;
-Modification and Deletion resolve the local SEID and its owning association.
-Different Node IDs may share an address. The source allow-list still applies
-before decoding, so every additional CP address must be admitted by that list.
+## Peer identity and routing
 
-Responses return to the request's source IP and UDP port (clause 4.2.2).
-Originated requests always use destination port 8805. Node requests use the
-Node ID address when it is an IP. For FQDN Node IDs this implementation uses
-the admitted Setup source IP, without a DNS lookup in the receive loop; those
-peers must provide a routable source address, or configure an IP Node ID when
-using NAT (clause 5.8.1 NOTE 2). Setup source ports are never saved as request
-destinations. Heartbeats cover that node endpoint; incoming heartbeat recovery
-is attributed only to an unambiguous known source/entity. Arbitrary source
-addresses are not accumulated as a growing address registry.
+The UPF applies `pfcp_peer_allow_list` to the datagram before decoding. It then
+checks the source IP against the Node ID for Setup, Update, Release and session
+establishment. Modification and Deletion use the local SEID's owner. An explicit
+Node ID on Modification must identify that owner. Mismatches get Cause 64 before
+replay admission or state changes.
 
-Session requests use the session's CP F-SEID address on port 8805 (clause
-4.3.2), including an accepted Modification that changes it. Both IPv4 and IPv6
-are retained; IPv4 is preferred on an IPv4 socket and IPv6 on an IPv6 socket.
-A session's advertised addresses also identify its CP entity for recovery. Every
-session originator carries the local UP SEID through destination selection and
-completion; CP SEID values can collide between entities of one association
-(clauses 5.6.2 and 5.22.2). The address index counts Setup, association and CP
-F-SEID references, removing each only after its final session reference leaves.
+With an empty `pfcp_peers` list, an IP Node ID must match the source IP
+(TS 29.244 V20.2.0 §5.8.1). An FQDN may change source. A warning records
+`node_id`, `previous_source` and `source`. Use a nonempty list for peers behind
+NAT or to restrict FQDN mobility. Include each Node ID once and supply at least
+one source IP or CIDR. Use `[]` or omit the option to disable bindings.
+An explicit `null` is invalid. The parser normalizes IPv4-mapped addresses
+before rejecting unspecified or multicast Node IDs. Two addresses in the same
+binding cannot denote the same masked prefix. Unknown nodes are denied. Hostnames are case-insensitive,
+without a trailing dot. Send IP literals using an IP Node ID type (§8.2.38).
+Use a JSON array for the environment and flag forms, for example
+
+```sh
+export UPF_PFCP_PEERS='[{"node_id":"smf.example","addresses":["192.0.2.10","2001:db8:1::/48"]}]'
+```
+
+Listeners accept literal IPs, the wildcard host or `localhost` (127.0.0.1) and
+a numeric UDP port. Only remote connector preparation resolves DNS names.
+Responses go back to the request's source IP and port (§4.2.2). Update,
+Release and Heartbeat responses must come from the expected transaction
+endpoint and pass the associated Node ID's source policy. An explicit Node ID
+must match that association. A mismatch leaves the transaction outstanding.
+
+Node procedures use UDP port 8805 at the IP Node ID or, for an FQDN, the
+source IP of the accepted Setup. A new Setup can move this node endpoint.
+Session reports use UDP port 8805 at the committed CP F-SEID address compatible
+with the local socket (TS 29.244 §§4.3.2 and 5.8.1 Note 4). This applies to
+usage, application detection, inactivity, downlink data and local release.
+The UPF uses IP literals throughout. If no compatible address exists, report
+admission fails.
+
+A retained session with an unchanged report endpoint keeps its pending
+transaction and retry budget even when the node endpoint moves. If a
+transfer to a superseded CP F-SEID fails, a new procedure uses the original
+report contents, the current remote SEID and a fresh sequence number. Both CP F-SEID addresses
+participate in ownership, handover and recovery tracking.
+The local UP SEID disambiguates sessions with the same remote SEID (§§5.6.2
+and 5.22.2). The address index retains each address through its final reference.
 
 The CLI retains every configuration field returned by `GET /config` in `eupf show`
 and backup archives. Archives use the server's YAML key names. Restore checks all
@@ -231,7 +297,7 @@ stays with the original transaction for delivery. Shutdown joins the worker
 before initiating a final release. A management wait
 timeout is logged and does not terminate the UPF.
 
-CP Association Release is always accepted, including unknown Node IDs and
+CP Association Release that passes admission is accepted, including unknown Node IDs and
 retransmissions. Its response precedes cleanup. Admission to that association
 stops immediately, and receive-loop maintenance deletes sessions in batches of
 64, releasing locks between batches. Successful progress has no cleanup time
@@ -279,6 +345,23 @@ completion never substitutes for the CP Release procedure.
 Setup replacement and changed CP recovery timestamps invalidate affected session contexts immediately and reclaim their rules in maintenance batches of 64. Setup/Heartbeat responses precede deletion. Only sessions requested for retention remain active; PSREI confirms that operation. Requests for an invalidated local SEID receive Cause 65 while its detached context awaits cleanup. New establishments use the current association immediately; identifiers still held for reclamation can produce No resources available, or the restoration resource-unavailable cause for an explicit RESTI reservation. `upf_pfcp_cleanup_sessions` counts detached contexts still awaiting deletion.
 
 `restoration_period` (default 60 seconds, range 0–86400) is the time after a UPF start reserved for the SMF to restore its sessions. Set it with `UPF_RESTORATION_PERIOD` or `--restoration-period`. Only automatic UE IPv4 allocation (`feature_ueip`) waits for this period; such requests receive Cause 75 while explicit RESTI reservations remain available. Zero disables this hold and permits immediate reuse of an unrestored predecessor UE IPv4 address. During this same period, the data plane silently discards G-PDUs for unknown nonzero TEIDs instead of sending GTP-U Error Indication, and counts them in `upf_gtp_error_indications_suppressed_total` (TS 23.527 V20.0.0 clause 4.3.2; TS 23.007 V19.2.0 clauses 16.1A.4 and 17.1b.1). The guard starts before XDP attachment and uses the kernel monotonic clock. It expires automatically, does not suppress Echo Responses or consume the diagnostic rate budget, and has no lookup on known-tunnel forwarding. Zero disables both restoration holds. The 60-second default is an initial deployment value: size it to exceed restart detection, association establishment and the deployment's complete proactive restoration time (TS 23.527 clause 4.3.4 NOTE 2; TS 23.007 clause 16.1A.4 NOTE 3).
+
+Local UP SEIDs share one allocator across N4, Sxa and Sxb (TS 29.244 §§5.6.2,
+8.2.37 and 8.2.65). The high 32 bits hold the UPF recovery time in Unix seconds
+modulo 2^32, with zero mapped to one. The low word runs from 2 through
+4,294,967,295. Exhaustion returns Cause 75 without wrapping. An old SEID from
+a different epoch receives Cause 65 on an established association. Startup
+crosses a second boundary before sampling the timestamp, adding up to one
+second for fast restarts.
+
+**Restart limitation.** This implementation derives the local Recovery Time
+Stamp from the wall clock and does not persist it. It therefore falls short
+of the non-volatile local timestamp requirement in TS 23.007 V19.2.0 §19A.
+Clock rollback, overlapping instances and repeated 32-bit timestamps can reuse
+an epoch and its SEIDs. Run only one instance per identity and ensure its clock
+has advanced beyond the previous start before restarting. The one-second wait
+alone cannot guarantee uniqueness. REST clients can use the [decimal SEID
+fields](api.md#pfcp-session-identifiers) to preserve all 64 bits.
 
 Automatic TEIDs are available immediately, including on the first start. For a fixed `teid_pool` size n, b = ceil(log2(n + 1)), P = 2^(32-b) - 1 seconds, and the TEID is ((1 + (Recovery Time Stamp in Unix seconds mod P)) << b) + index, with index 1..n. Generation zero is excluded so an upgrade cannot allocate the previous release's TEIDs 1..n. The same timestamp is advertised in Setup and Heartbeat on every endpoint. Two instances with the same pool size can allocate the same automatic TEID only when their integer start seconds differ by an exact multiple of P: 65,535 seconds (18 h 12 min 15 s) for the default 65,535-entry pool, or 2,047 seconds (34 min 7 s) for the maximum 1,048,576-entry pool. This includes two starts in one second. A backward or forward clock step obeys the same modulo rule; a repeated timestamp or exact-period step can reuse a generation. This is not a persistent uniqueness guarantee, and changing pool size changes the bit partition. Explicit RESTI can reserve a predecessor TEID of any generation immediately; a TEID held by another live or retiring session returns Cause 73 with its Failed PDR ID. At session capacity every establishment returns Cause 75. Cause 86 applies only to resources no session could use, such as a restored local F-TEID address unavailable on its requested interface (TS 23.527 V20.0.0 clause 4.3.2 NOTE). A CP-provisioned UE IPv4 address has the same acceptance rules during restoration and new admission; the UPF pool bounds only automatic allocation. Only explicit reservations in the current automatic range consume free-chain indices. Within an instance, freed indices retain FIFO reuse; allocating or reserving a pool index never scans the pool. TS 23.527 V20.0.0 clause 4.3.2; TS 23.007 V19.2.0 clauses 16.1b.1/17.1b.1.
 

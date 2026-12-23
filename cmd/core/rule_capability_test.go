@@ -30,7 +30,7 @@ func TestUnsupportedRuleContentRejected(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			conn, peer := PreparePfcpConnection(t)
 			request := message.NewSessionEstablishmentRequest(0, 1, ie.NewNodeIDFQDN("test"), ie.NewFSEID(42, net.ParseIP(peer), nil), test.rule)
-			reply, _, err := HandlePfcpSessionEstablishmentRequest(conn, request, peer)
+			reply, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, conn, request, peer)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -55,7 +55,7 @@ func TestUnsupportedOuterHeaderFormsHaveServiceCause(t *testing.T) {
 	for _, outer := range []*ie.IE{ie.NewOuterHeaderCreation(0x400, 0, "192.0.2.1", "", 2152, 0, 0), ie.NewOuterHeaderCreation(0x200, 100, "", "2001:db8::1", 0, 0, 0)} {
 		conn, peer := PreparePfcpConnection(t)
 		request := message.NewSessionEstablishmentRequest(0, 1, ie.NewNodeIDFQDN("test"), ie.NewFSEID(42, net.ParseIP(peer), nil), ie.NewCreateFAR(ie.NewFARID(7), ie.NewApplyAction(2), ie.NewForwardingParameters(ie.NewDestinationInterface(0), outer)))
-		reply, _, err := HandlePfcpSessionEstablishmentRequest(conn, request, peer)
+		reply, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, conn, request, peer)
 		if err != nil {
 			t.Fatal(err)
 		}

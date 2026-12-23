@@ -5,6 +5,9 @@
 package core
 
 import (
+	"container/list"
+	"net"
+	"net/netip"
 	"sync/atomic"
 	"time"
 
@@ -19,13 +22,14 @@ type NodeAssociation struct {
 	Addr               string
 	Sessions           map[uint64]*Session
 	sessionIDs         *sessionIDIndex
-	RecoveryTimestamp  time.Time
+	RecoveryTimestamp  time.Time // Populated only on snapshots, from the endpoint record.
 	CPFeatures         []byte
-	endpoint           string
+	endpoint           netip.AddrPort
 	setupSource        string
 	UPFeatures         []byte
 	sessionEntities    map[uint64]string
-	recoveries         map[string]time.Time
+	recoveries         map[string]recoveryEntry
+	idleRecoveries     list.List
 	nextHeartbeat      time.Time
 	heartbeatInFlight  bool
 	failedAt           time.Time
@@ -48,49 +52,48 @@ type cleanupFailure struct {
 	err         error
 }
 
-func NewNodeAssociation(remoteNodeID, addr string) *NodeAssociation {
-	return &NodeAssociation{ID: remoteNodeID, Addr: addr, Sessions: make(map[uint64]*Session), sessionEntities: make(map[uint64]string), recoveries: make(map[string]time.Time)}
+type recoveryEntry struct {
+	stamp time.Time
+	// Local time of the last observation or removal of the final reference.
+	idleSince time.Time
+	idle      *list.Element
 }
 
-// newLocalSEID runs under stateMu, like the session registry it consults.
-// TS 29.244 V20.2.0 clause 5.6.2: a SEID identifies a session at the UPF's
-// address, independently of the CP peer that owns the session.
-func (conn *PfcpConnection) newLocalSEID() uint64 {
-	if conn.ResourceManager != nil {
-		for {
-			id := conn.ResourceManager.NextSessionID()
-			if id == 0 {
-				return 0
-			}
-			occupied := false
-			for _, assoc := range conn.NodeAssociations {
-				if assoc.Sessions[id] != nil {
-					occupied = true
-					break
-				}
-			}
-			if !occupied {
-				return id
-			}
-		}
+func NewNodeAssociation(remoteNodeID, addr string) *NodeAssociation {
+	ip, _ := netip.ParseAddr(addr)
+	return &NodeAssociation{ID: remoteNodeID, Addr: addr, endpoint: netip.AddrPortFrom(ip.Unmap(), 8805), Sessions: make(map[uint64]*Session), sessionEntities: make(map[uint64]string), recoveries: make(map[string]recoveryEntry)}
+}
+
+func (assoc *NodeAssociation) peer() *net.UDPAddr {
+	return net.UDPAddrFromAddrPort(assoc.endpoint)
+}
+
+// TS 29.244 V20.2.0 §§4.3.2 and 5.8.1 NOTE 4. A session's CP SEID
+// is scoped to its F-SEID address. Select a literal the listener can reach.
+func (s *Session) reportPeer(conn *PfcpConnection) *net.UDPAddr {
+	local := conn.nodeAddrV4.Addr().Unmap()
+	ip := s.CPFSEIDIPv4
+	if local.Is6() && len(s.CPFSEIDIPv6) != 0 {
+		ip = s.CPFSEIDIPv6
 	}
-	if conn.nextSessionID == 0 {
-		conn.nextSessionID = 1
+	addr, ok := netip.AddrFromSlice(ip)
+	addr = addr.Unmap()
+	if !ok || addr.IsUnspecified() || (local.Is4() && !addr.Is4()) || (local.Is6() && !local.IsUnspecified() && !addr.Is6()) {
+		return nil
+	}
+	return net.UDPAddrFromAddrPort(netip.AddrPortFrom(addr, 8805))
+}
+
+// All endpoints use the forwarding plane's shared allocator. Directly
+// populated associations can also contain IDs unknown to that allocator.
+func (conn *PfcpConnection) newLocalSEID() uint64 {
+	if conn.ResourceManager == nil {
+		return 0
 	}
 	for {
-		conn.nextSessionID++
-		if conn.nextSessionID == 0 {
-			continue
-		}
-		occupied := false
-		for _, association := range conn.NodeAssociations {
-			if _, ok := association.Sessions[conn.nextSessionID]; ok {
-				occupied = true
-				break
-			}
-		}
-		if !occupied {
-			return conn.nextSessionID
+		id := conn.ResourceManager.NextSessionID()
+		if id == 0 || conn.sessionAssociation(id) == nil {
+			return id
 		}
 	}
 }

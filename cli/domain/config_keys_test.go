@@ -9,6 +9,47 @@ import (
 	"github.com/gomaja-labs/go-eupf/cmd/config"
 )
 
+func typesMatch(server, client reflect.Type) bool {
+	if server == nil || client == nil {
+		return false
+	}
+	if server == client {
+		return true
+	}
+	if server.Kind() != client.Kind() {
+		return false
+	}
+	switch server.Kind() {
+	case reflect.Slice, reflect.Pointer:
+		return typesMatch(server.Elem(), client.Elem())
+	case reflect.Map:
+		return typesMatch(server.Key(), client.Key()) && typesMatch(server.Elem(), client.Elem())
+	case reflect.Struct:
+		if server.NumField() != client.NumField() {
+			return false
+		}
+		for i := 0; i < server.NumField(); i++ {
+			sf := server.Field(i)
+			cf, ok := client.FieldByName(sf.Name)
+			if !ok {
+				return false
+			}
+			if sf.Tag.Get("json") != cf.Tag.Get("json") {
+				return false
+			}
+			if ms := sf.Tag.Get("mapstructure"); ms != "" && cf.Tag.Get("yaml") != ms {
+				return false
+			}
+			if !typesMatch(sf.Type, cf.Type) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
 func TestConfigurationJSONKeysMatchServer(t *testing.T) {
 	server := reflect.TypeFor[config.UpfConfig]()
 	client := reflect.TypeFor[domain.UpfConfig]()
@@ -27,11 +68,16 @@ func TestConfigurationJSONKeysMatchServer(t *testing.T) {
 		if !exists || clientField.Tag.Get("yaml") != f.Tag.Get("mapstructure") {
 			t.Errorf("server key %s has incorrect CLI backup YAML key", key)
 		}
-		if keys[key] != f.Type {
+		if !typesMatch(f.Type, keys[key]) {
 			t.Errorf("server key %s (%v) missing or wrong type in CLI (%v)", key, f.Type, keys[key])
 		}
 	}
-	wire, err := json.Marshal(config.UpfConfig{})
+	wire, err := json.Marshal(config.UpfConfig{
+		PfcpPeers: []config.PFCPPeerConfig{{
+			NodeID:    "smf.example",
+			Addresses: []string{"192.0.2.1"},
+		}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

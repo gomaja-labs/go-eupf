@@ -20,13 +20,14 @@ import (
 // the invalidated session. observeEntityRecovery calls forgetEntityTransactions
 // precisely to drop that entity's replay outcomes and pending requests.
 func TestHeartbeatRestartForgetsEntityReplaysForEveryNodeIDType(t *testing.T) {
-	for _, node := range []string{"127.0.0.25", "2001:db8::25", "smf.example"} {
+	for _, node := range []string{"127.0.0.25", "::1", "smf.example"} {
 		for _, nat := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/nat=%t", node, nat), func(t *testing.T) {
 				pipelineQuiet(t)
 				conn := identityConnection(t)
 				cp := identityPeer(t, "127.0.0.25", 8805)
 				cpAddr := cp.LocalAddr().(*net.UDPAddr)
+				bindTestSources(conn, node)
 				identitySetup(t, conn, cp, node)
 				assoc := conn.associationByID(node)
 				entity := "127.0.0.25"
@@ -72,7 +73,7 @@ func TestHeartbeatRestartForgetsEntityReplaysForEveryNodeIDType(t *testing.T) {
 					t.Fatal(err)
 				}
 				_ = identityRead(t, entityPeer)
-				for i, stamp := range []int64{1800000000, 1800000100} {
+				for i, stamp := range []int64{1700000000, 1700000100} {
 					heartbeat := message.NewHeartbeatRequest(uint32(20+i), ie.NewRecoveryTimeStamp(time.Unix(stamp, 0)))
 					if nat {
 						heartbeat.SourceIPAddress = ie.NewSourceIPAddress(net.ParseIP(entity), nil, 0)

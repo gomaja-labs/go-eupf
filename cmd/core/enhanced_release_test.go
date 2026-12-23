@@ -165,3 +165,28 @@ func TestEnhancedShutdownHasOneBoundAndKeepsUnreclaimedOwnership(t *testing.T) {
 		t.Fatal("incomplete shutdown claimed success or returned unreclaimed ownership")
 	}
 }
+
+func TestEnhancedReleaseWithoutPeer(t *testing.T) {
+	conn := newProtocolConnection(t)
+	node := identityPeer(t, "127.0.0.91", 8805)
+	identitySetup(t, conn, node, "enhanced.example")
+	assoc := conn.associationByID("enhanced.example")
+	assoc.CPFeatures = []byte{4}
+	s := NewSession(11, 77, "", "", false)
+	s.CPFSEIDIPv6 = net.IPv6loopback // The UPF listener is IPv4 only.
+	assoc.Sessions[11] = s
+	prepare := message.NewAssociationUpdateRequest(2, ie.NewNodeIDFQDN(assoc.ID), ie.NewPFCPAUReqFlags(1))
+	if pipelineCause(t, sessionLimitExchange(t, conn, node, prepare)) != ie.CauseRequestAccepted {
+		t.Fatal("CP PARPS rejected")
+	}
+	conn.serviceHeartbeats(time.Now())
+	conn.serviceLocalSessionReleases()
+	if conn.FatalError() != nil || len(assoc.Sessions) != 0 || len(conn.localReleases) != 0 {
+		t.Fatal("unaddressable final report blocked enhanced release")
+	}
+	conn.serviceHeartbeats(time.Now())
+	completion := identityRead(t, node).(*message.AssociationUpdateRequest)
+	if !completion.PFCPAssociationReleaseRequest.HasURSS() {
+		t.Fatal("missing release completion after draining sessions")
+	}
+}
