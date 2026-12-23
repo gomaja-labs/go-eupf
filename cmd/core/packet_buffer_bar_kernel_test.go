@@ -57,9 +57,9 @@ func TestPacketBufferBARCountsShareDirectionsWithoutRestrictingOtherFARs(t *test
 		t.Fatal(err)
 	}
 	secondID := uint32(2)
-	after.PDRs[10] = SPDRInfo{FARID: &secondID, PdrID: 10, Ipv4: net.IP{198, 51, 100, 3}, SourceInterface: 1, PdrInfo: ebpf.PdrInfo{SessionID: 11, PdrID: 10}}
+	after.PDRs[10] = SPDRInfo{keys: pdrKeys{v4: fixtureUEKey(t, net.IP{198, 51, 100, 3}, 32)}, FARID: &secondID, PdrID: 10, Ipv4: net.IP{198, 51, 100, 3}, SourceInterface: 1, PdrInfo: ebpf.PdrInfo{SessionID: 11, PdrID: 10}}
 	firstID := uint32(1)
-	after.PDRs[11] = SPDRInfo{FARID: &firstID, PdrID: 11, Teid: 10, SourceInterface: 0, PdrInfo: ebpf.PdrInfo{SessionID: 11, PdrID: 11, SourceInterfacePresent: true, SourceInterface: 0}}
+	after.PDRs[11] = SPDRInfo{keys: pdrKeys{tunnel: ebpf.TunnelKey(10)}, FARID: &firstID, PdrID: 11, Teid: 10, SourceInterface: 0, PdrInfo: ebpf.PdrInfo{SessionID: 11, PdrID: 11, SourceInterfacePresent: true, SourceInterface: 0}}
 	if err := conn.rebindSessionRules(after); err != nil {
 		conn.stateMu.Unlock()
 		t.Fatal(err)

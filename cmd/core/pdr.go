@@ -14,20 +14,34 @@ import (
 const flagPresentIPv4 = 2
 const flagPresentIPv6 = 1
 
+// UE prefixes on tunnel PDRs remain address constraints and leases.
+// Only the TEID participates in the lookup for those rules.
+type pdrKeys struct {
+	tunnel, v4, v6 ebpf.PDRLookupKey
+}
+
+func (keys pdrKeys) lookups() []ebpf.PDRLookupKey {
+	if keys.tunnel.TEID() != 0 {
+		return []ebpf.PDRLookupKey{keys.tunnel}
+	}
+	var result []ebpf.PDRLookupKey
+	if keys.v4.Prefix().IsValid() {
+		result = append(result, keys.v4)
+	}
+	if keys.v6.Prefix().IsValid() {
+		result = append(result, keys.v6)
+	}
+	return result
+}
+
 func applyPDR(info SPDRInfo, maps ebpf.ForwardingPlaneController) error {
 	if info.PCCInfo != nil {
 		return nil
 	}
-	if info.Teid > 0 {
-		return maps.PutPdrUplink(info.Teid, info.PdrInfo)
-	}
-	if info.Ipv4 != nil {
-		if err := maps.PutPdrDownlink(info.Ipv4, info.PdrInfo); err != nil {
+	for _, key := range info.keys.lookups() {
+		if err := maps.PutPDR(key, info.PdrInfo); err != nil {
 			return err
 		}
-	}
-	if info.Ipv6 != nil {
-		return maps.PutDownlinkPdrIp6(info.Ipv6, info.PdrInfo)
 	}
 	return nil
 }

@@ -460,20 +460,19 @@ func displayFar(sb *strings.Builder, far *ie.IE, profile PfcpProfile) {
 
 func displayPdr(sb *strings.Builder, pdr *ie.IE) {
 	var id, removal, farID, pdiIE *ie.IE
-	var qerIDs, urrIDs []*ie.IE
 	switch pdr.Type {
 	case ie.CreatePDR:
 		f, err := pdr.CreatePDR()
 		if err != nil {
 			return
 		}
-		id, removal, farID, pdiIE, qerIDs, urrIDs = f.PDRID, f.OuterHeaderRemoval, f.FARID, f.PDI, f.QERID, f.URRID
+		id, removal, farID, pdiIE = f.PDRID, f.OuterHeaderRemoval, f.FARID, f.PDI
 	case ie.UpdatePDR:
 		f, err := pdr.UpdatePDR()
 		if err != nil {
 			return
 		}
-		id, removal, farID, pdiIE, qerIDs, urrIDs = f.PDRID, f.OuterHeaderRemoval, f.FARID, f.PDI, f.QERID, f.URRID
+		id, removal, farID, pdiIE = f.PDRID, f.OuterHeaderRemoval, f.FARID, f.PDI
 	case ie.RemovePDR:
 		f, err := pdr.RemovePDR()
 		if err != nil {
@@ -495,13 +494,12 @@ func displayPdr(sb *strings.Builder, pdr *ie.IE) {
 		writeLineTabbed(sb, fmt.Sprintf("FAR ID: %d ", farid), 2)
 	}
 
-	for _, value := range qerIDs {
-		if id, err := value.QERID(); err == nil {
+	if pdr.Type != ie.RemovePDR {
+		refs, _ := readPDRReferences(pdr, nil)
+		for _, id := range refs.qers {
 			writeLineTabbed(sb, fmt.Sprintf("QER ID: %d", id), 2)
 		}
-	}
-	for _, value := range urrIDs {
-		if id, err := value.URRID(); err == nil {
+		for _, id := range refs.urrs {
 			writeLineTabbed(sb, fmt.Sprintf("URR ID: %d", id), 2)
 		}
 	}

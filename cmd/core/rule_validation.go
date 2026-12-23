@@ -4,7 +4,6 @@ import (
 	"fmt"
 
 	"github.com/gomaja-labs/go-eupf/cmd/ebpf"
-
 	"github.com/gomaja-labs/go-pfcp/ie"
 )
 
@@ -14,10 +13,10 @@ type ruleKey struct {
 }
 
 type ruleChange struct {
-	key      ruleKey
-	create   bool
-	remove   bool
-	children []*ie.IE
+	key    ruleKey
+	create bool
+	remove bool
+	rule   *ie.IE
 }
 
 func readRuleChange(value *ie.IE) (ruleChange, error) {
@@ -43,7 +42,7 @@ func readRuleChange(value *ie.IE) (ruleChange, error) {
 	if err != nil {
 		return change, err
 	}
-	change.children = children
+	change.rule = value
 	for _, child := range children {
 		if child.Type != idType {
 			continue
@@ -96,63 +95,58 @@ func validateSessionRuleIDs(session *Session, views *ruleViews, lists ...[]*ie.I
 				return &ruleFailure{key.kind, key.id, fmt.Errorf("create=%t, rule exists=%t", change.create, known[key])}
 			}
 			known[key] = !change.remove
-			count := 0
-			for rule, present := range known {
-				if rule.kind == key.kind && present {
-					count++
-				}
-			}
-			if count > ebpf.MaxRulesPerSession {
-				return &ruleFailure{key.kind, key.id, ebpf.ErrRuleCapacity}
-			}
 			changes = append(changes, change)
 		}
+	}
+	// A replacement may create its new ID before removing the old one.
+	totals := make(map[uint8]int)
+	for key, present := range known {
+		if present {
+			totals[key.kind]++
+		}
+	}
+	for _, kind := range []uint8{ie.RuleIDTypePDR, ie.RuleIDTypeFAR, ie.RuleIDTypeQER, ie.RuleIDTypeURR} {
+		if totals[kind] <= ebpf.MaxRulesPerSession {
+			continue
+		}
+		for _, change := range changes {
+			if change.key.kind == kind && change.create {
+				return &ruleFailure{kind, change.key.id, ebpf.ErrRuleCapacity}
+			}
+		}
+		return &ruleFailure{kind, 0, ebpf.ErrRuleCapacity}
 	}
 	for _, change := range changes {
 		if change.key.kind != ie.RuleIDTypePDR || change.remove {
 			continue
 		}
-		cleared := make(map[ie.IEType]bool)
-		if !change.create {
-			for _, child := range change.children {
-				if (child.Type == ie.QERID || child.Type == ie.URRID) && isNullIE(child) {
-					cleared[child.Type] = true
-				}
-			}
+		refs, err := readPDRReferences(change.rule, views)
+		if err != nil {
+			return &ruleFailure{change.key.kind, change.key.id, err}
 		}
-		farSeen := false
-		for _, child := range change.children {
-			if cleared[child.Type] {
-				continue
-			}
-			var kind uint8
-			switch child.Type {
-			case ie.FARID:
-				// TS 29.244 V20.2.0 clause 7.6.10: singular fields
-				// use the first occurrence, including in the preflight.
-				if farSeen {
-					continue
+		check := func(kind uint8, ids []uint32) error {
+			for _, id := range ids {
+				if !known[ruleKey{kind, id}] {
+					return &ruleFailure{change.key.kind, change.key.id, fmt.Errorf("unknown referenced rule type %d ID %d", kind, id)}
 				}
-				farSeen = true
-				kind = ie.RuleIDTypeFAR
-			case ie.QERID:
-				kind = ie.RuleIDTypeQER
-			case ie.URRID:
-				kind = ie.RuleIDTypeURR
-			default:
-				continue
 			}
-			// A null list occurrence removes all bindings of the type (5.6.3).
-			if !change.create && isNullIE(child) {
-				continue
-			}
-			id, err := child.ValueAsUint32()
+			return nil
+		}
+		// TS 29.244 V20.2.0 §7.6.10 selects the first singular FAR ID.
+		if far := refs.far; far != nil && (change.create || !isNullIE(far)) {
+			id, err := far.FARID()
 			if err != nil {
 				return &ruleFailure{change.key.kind, change.key.id, err}
 			}
-			if !known[ruleKey{kind, id}] {
-				return &ruleFailure{change.key.kind, change.key.id, fmt.Errorf("unknown referenced rule type %d ID %d", kind, id)}
+			if err := check(ie.RuleIDTypeFAR, []uint32{id}); err != nil {
+				return err
 			}
+		}
+		if err := check(ie.RuleIDTypeQER, refs.qers); err != nil {
+			return err
+		}
+		if err := check(ie.RuleIDTypeURR, refs.urrs); err != nil {
+			return err
 		}
 	}
 	return nil

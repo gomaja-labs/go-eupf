@@ -2,6 +2,8 @@
 // Copyright 2023-2026 Edgecom LLC
 // Copyright 2026 the go-eupf authors
 
+//go:build 386 || amd64 || arm || arm64 || loong64 || mipsle || mips64le || ppc64le || riscv64
+
 package ebpf
 
 import (
@@ -25,12 +27,12 @@ import (
 //		- enables debug output to tracepipe (`bpftool prog tracelog`)
 //
 
-//go:generate go tool bpf2go -tags linux -cflags "$BPF_CFLAGS" -type pdr_entry -target bpf IpEntrypoint 	xdp/n3n6_entrypoint.c -- -I. -O2 -Wall -g
-//go:generate go tool bpf2go -tags linux -cflags "$BPF_CFLAGS" -target bpf BufferAdmission xdp/n3n6_entrypoint.c -- -DBUFFER_ADMISSION -I. -O2 -Wall -g
-//go:generate go tool bpf2go -tags linux -cflags "$BPF_CFLAGS" -target bpf BufferEntrypoint xdp/n3n6_entrypoint.c -- -DBUFFER_CONTINUATION -I. -O2 -Wall -g
-//go:generate go tool bpf2go -tags linux -target bpf ZeroEntrypoint 	xdp/zero_entrypoint.c -- -I. -O2 -Wall
-//go:generate go tool bpf2go -tags linux -target bpf N3Entrypoint 	xdp/n3_entrypoint.c -- -I. -O2 -Wall
-//go:generate go tool bpf2go -tags linux -target bpf N6Entrypoint 	xdp/n6_entrypoint.c -- -I. -O2 -Wall
+//go:generate go tool bpf2go -tags linux,!mips,!mips64,!ppc64,!s390x -cflags "$BPF_CFLAGS" -type pdr_entry -target bpf IpEntrypoint 	xdp/n3n6_entrypoint.c -- -I. -O2 -Wall -g
+//go:generate go tool bpf2go -tags linux,!mips,!mips64,!ppc64,!s390x -cflags "$BPF_CFLAGS" -target bpf BufferAdmission xdp/n3n6_entrypoint.c -- -DBUFFER_ADMISSION -I. -O2 -Wall -g
+//go:generate go tool bpf2go -tags linux,!mips,!mips64,!ppc64,!s390x -cflags "$BPF_CFLAGS" -target bpf BufferEntrypoint xdp/n3n6_entrypoint.c -- -DBUFFER_CONTINUATION -I. -O2 -Wall -g
+//go:generate go tool bpf2go -tags linux,!mips,!mips64,!ppc64,!s390x -target bpf ZeroEntrypoint 	xdp/zero_entrypoint.c -- -I. -O2 -Wall
+//go:generate go tool bpf2go -tags linux,!mips,!mips64,!ppc64,!s390x -target bpf N3Entrypoint 	xdp/n3_entrypoint.c -- -I. -O2 -Wall
+//go:generate go tool bpf2go -tags linux,!mips,!mips64,!ppc64,!s390x -target bpf N6Entrypoint 	xdp/n6_entrypoint.c -- -I. -O2 -Wall
 
 type BpfObjects struct {
 	activityMutex                    sync.RWMutex

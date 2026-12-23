@@ -91,7 +91,11 @@ func TestExplicitPortsDoNotMatchOpaqueProtocols(t *testing.T) {
 func TestKnownIPv6KeyDropsUnmatchedPDI(t *testing.T) {
 	b := loadDatapath(t)
 	ip := net.ParseIP("2001:db8::2")
-	if err := b.PutPdrDownlink(ip, PdrInfo{PdrID: 1, FarId: 3, SdfFilter: []SdfFilter{anyDatapathFilter(6)}}); err != nil {
+	key, err := UEKey(ip, 128)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.PutPDR(key, PdrInfo{PdrID: 1, FarId: 3, SdfFilter: []SdfFilter{anyDatapathFilter(6)}}); err != nil {
 		t.Fatal(err)
 	}
 	packet := ethernetDatapath(t, layers.EthernetTypeIPv6, udpDatapath(t, true))
@@ -99,7 +103,7 @@ func TestKnownIPv6KeyDropsUnmatchedPDI(t *testing.T) {
 	if action != 1 {
 		t.Fatalf("known IPv6 key bypassed a nonmatching PDI: %d", action)
 	}
-	if err := b.DeletePdrDownlink(ip, 0, 1); err != nil {
+	if err := b.DeletePDR(key, 0, 1); err != nil {
 		t.Fatal(err)
 	}
 	action, _ = runDatapath(t, b, packet)

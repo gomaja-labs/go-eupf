@@ -91,6 +91,7 @@ Rule map sizes are admission capacities, with extra physical slots described bel
 | `heartbeat_timeout` | `UPF_HEARTBEAT_TIMEOUT` | `--hbtimeout` | `5` | 0 disables originated heartbeats; 1–3600 seconds | REST section or restart | env | Heartbeat T1. |
 | `logging_level` | `UPF_LOGGING_LEVEL` | `--loglvl` | `info` | Case-insensitive trace, debug, info, warn, error, fatal, panic, disabled; or integer level -128–127 | REST logging_level or restart | env | Minimum severity written to stdout. |
 | `logging_caller` | `UPF_LOGGING_CALLER` | `--logcaller` | `false` | Boolean | REST logging_caller or restart | env | Add the caller info (file:line) to every log line |
+| `min_ue_ipv6_prefix_length` | `UPF_MIN_UE_IPV6_PREFIX_LENGTH` | `--min-ue-ipv6-prefix-length` | `48` | 1–128, zero selects the default | Restart | env | Reject UE IPv6 prefixes shorter than this length, including delegated prefixes. |
 | `ueip_pool` | `UPF_UEIP_POOL` | `--ueippool` | `10.60.0.0/24` | CIDR; when allocation enabled, IPv4 /12 or narrower; otherwise cleared | Restart | env | Single automatic IPv4 allocation pool. |
 | `teid_pool` | `UPF_TEID_POOL` | `--teidpool` | `65535` | 1–1048576 | Restart | env | Pool of TEIDs for mandatory UP function allocation |
 | `inactivity_release_timeout` | `UPF_INACTIVITY_RELEASE_TIMEOUT` | `--inactivity-release-timeout` | `0` | 0–86400 seconds | Restart | defaultEnv.UPF_INACTIVITY_RELEASE_TIMEOUT = 0 | Local session-release policy; zero disables. Independent of CP UPIR timer. |

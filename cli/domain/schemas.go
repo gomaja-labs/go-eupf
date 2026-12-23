@@ -71,6 +71,7 @@ type UpfConfig struct {
 	HeartbeatTimeout        uint32         `json:"heartbeat_timeout" yaml:"heartbeat_timeout"`
 	LoggingLevel            string         `json:"logging_level" yaml:"logging_level"`
 	LoggingCaller           bool           `json:"logging_caller" yaml:"logging_caller"`
+	MinUEIPv6PrefixLength   int            `json:"min_ue_ipv6_prefix_length" yaml:"min_ue_ipv6_prefix_length"`
 	UEIPPool                string         `json:"ueip_pool" yaml:"ueip_pool"`
 	FTEIDPool               uint32         `json:"teid_pool" yaml:"teid_pool"`
 	FeatureUEIP             bool           `json:"feature_ueip" yaml:"feature_ueip"`

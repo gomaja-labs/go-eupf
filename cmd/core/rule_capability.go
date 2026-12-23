@@ -90,9 +90,6 @@ func validateRuleCapability(rule *ie.IE, views *ruleViews) error {
 		if err := validateOuterRemoval(f.OuterHeaderRemoval); err != nil {
 			return err
 		}
-		if err := validateBindingBounds(f.QERID, f.URRID); err != nil {
-			return err
-		}
 		return validatePDICapability(f.PDI, views)
 	case ie.UpdatePDR:
 		f, err := cachedRuleView(views, rule, (*ie.IE).UpdatePDR)
@@ -103,9 +100,6 @@ func validateRuleCapability(rule *ie.IE, views *ruleViews) error {
 			return err
 		}
 		if err := validateOuterRemoval(f.OuterHeaderRemoval); err != nil {
-			return err
-		}
-		if err := validateBindingBounds(f.QERID, f.URRID); err != nil {
 			return err
 		}
 		return validatePDICapability(f.PDI, views)
@@ -203,20 +197,6 @@ func validateRuleCapability(rule *ie.IE, views *ruleViews) error {
 			return err
 		}
 		return validateURRSubset(f.MeasurementMethod, f.ReportingTriggers, f.VolumeThreshold, false)
-	}
-	return nil
-}
-func validateBindingBounds(qers, urrs []*ie.IE) error {
-	null := func(list []*ie.IE) bool {
-		for _, i := range list {
-			if isNullIE(i) {
-				return true
-			}
-		}
-		return false
-	}
-	if len(qers) > ebpf.MaxQERsPerPDR && !null(qers) || len(urrs) > ebpf.MaxURRsPerPDR && !null(urrs) {
-		return ebpf.ErrRuleCapacity
 	}
 	return nil
 }

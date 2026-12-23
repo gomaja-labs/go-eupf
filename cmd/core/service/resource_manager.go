@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math/bits"
 	"net"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -410,39 +411,42 @@ func (pool *FTEIDM) ReleaseUnused(owner uint64, active map[uint32]uint32) {
 // address reservations alone cannot prevent another session taking its subnet.
 // TS 29.244 V20.2.0 clauses 5.21 and 8.2.62.
 func (pool *IPAM) ReserveIPv6Prefix(owner uint64, ip net.IP, mask net.IPMask) error {
+	ones, bits := mask.Size()
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok || bits != 128 {
+		return fmt.Errorf("invalid IPv6 prefix")
+	}
+	return pool.ReserveUEPrefix(owner, netip.PrefixFrom(addr, ones).Masked())
+}
+
+// ReserveUEPrefix holds one claim per IPv6 network, independent of the IID.
+func (pool *IPAM) ReserveUEPrefix(owner uint64, network netip.Prefix) error {
+	if !network.IsValid() || !network.Addr().Is6() || network.Addr().Is4In6() || network != network.Masked() || network.Bits() == 0 {
+		return fmt.Errorf("invalid IPv6 prefix")
+	}
+	key := network.String()
+	ones := network.Bits()
+	prefix := net.IPNet{IP: network.Addr().AsSlice(), Mask: net.CIDRMask(ones, 128)}
 	if pool.parent != nil {
-		if err := pool.parent.ReserveIPv6Prefix(owner, ip, mask); err != nil {
+		if err := pool.parent.ReserveUEPrefix(owner, network); err != nil {
 			return err
 		}
-		ones, _ := mask.Size()
-		key := fmt.Sprintf("%s/%d", ip.String(), ones)
 		if pool.prefixLeases == nil {
 			pool.prefixLeases = make(map[string]ipPrefixLease)
 		}
-		pool.prefixLeases[key] = ipPrefixLease{owner, net.IPNet{IP: ip.Mask(mask), Mask: append(net.IPMask(nil), mask...)}}
-		pool.record(owner, ip)
+		pool.prefixLeases[key] = ipPrefixLease{owner, prefix}
 		return nil
 	}
-	ones, bits := mask.Size()
-	if ip.To4() != nil || ip.To16() == nil || bits != 128 {
-		return fmt.Errorf("invalid IPv6 prefix")
-	}
-	prefix := net.IPNet{IP: append(net.IP(nil), ip.To16().Mask(mask)...), Mask: append(net.IPMask(nil), mask...)}
 	pool.Lock()
 	defer pool.Unlock()
 	if pool.claims.conflicts(prefix.IP, ones, owner) {
 		return ErrResourceCollision
 	}
-	key := fmt.Sprintf("%s/%d", ip.String(), ones)
 	if existing, ok := pool.prefixLeases[key]; ok && existing.Owner == owner {
 		if _, active := pool.activePrefixes[owner][key]; !active {
 			return ErrResourceCollision
 		}
-	}
-	if current, ok := pool.reservedIPs[ip.String()]; ok && current == owner {
-		if _, active := pool.ownerIPs[owner][ip.String()]; !active {
-			return ErrResourceCollision
-		}
+		return nil
 	}
 	if pool.prefixLeases == nil {
 		pool.prefixLeases = make(map[string]ipPrefixLease)
@@ -459,16 +463,14 @@ func (pool *IPAM) ReserveIPv6Prefix(owner uint64, ip net.IP, mask net.IPMask) er
 	pool.ownerPrefixes[owner][key] = true
 	pool.nextEpoch++
 	pool.prefixEpoch[key] = pool.nextEpoch
-	pool.record(owner, ip)
 	return nil
 }
 
 // ReleaseUnusedPrefixes removes superseded prefix lengths as well as addresses.
-func (pool *IPAM) ReleaseUnusedPrefixes(owner uint64, active []net.IPNet) {
+func (pool *IPAM) ReleaseUnusedPrefixes(owner uint64, active []netip.Prefix) {
 	keep := make(map[string]bool, len(active))
 	for _, prefix := range active {
-		ones, _ := prefix.Mask.Size()
-		keep[fmt.Sprintf("%s/%d", prefix.IP.String(), ones)] = true
+		keep[prefix.String()] = true
 	}
 	pool.Lock()
 	defer pool.Unlock()

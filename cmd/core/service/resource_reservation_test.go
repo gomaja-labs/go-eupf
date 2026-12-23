@@ -174,3 +174,23 @@ func TestReservationViewOwnsReturnedAddressesAndPrefixMasks(t *testing.T) {
 		}
 	}
 }
+
+func TestIPv6PrefixDoesNotLeaseInterfaceIdentifiers(t *testing.T) {
+	manager, err := NewResourceManager("", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := manager.IPAM
+	journal := manager.BeginReservation(10)
+	for _, ip := range []string{"2001:db8::1", "2001:db8::2"} {
+		if err := journal.View().IPAM.ReserveIPv6Prefix(10, net.ParseIP(ip), net.CIDRMask(64, 128)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if reclaim := journal.Commit(); reclaim != nil {
+		t.Fatal("IID change retired a lease")
+	}
+	if len(pool.prefixLeases) != 1 || pool.prefixLeases["2001:db8::/64"].Owner != 10 || len(pool.reservedIPs) != 0 || len(pool.ownerIPs[10]) != 0 {
+		t.Fatalf("prefixes=%v host leases=%v", pool.prefixLeases, pool.reservedIPs)
+	}
+}

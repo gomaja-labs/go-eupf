@@ -60,6 +60,7 @@ func NewSession(localSEID, remoteSEID uint64, IMSI, MSISDN string, traced bool) 
 }
 
 type SPDRInfo struct {
+	keys            pdrKeys
 	FARID           *uint32  `json:"far_id,omitempty"`
 	QERIDs          []uint32 `json:"qer_ids,omitempty"`
 	URRIDs          []uint32 `json:"urr_ids,omitempty"`

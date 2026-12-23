@@ -27,6 +27,7 @@ func TestSessionActivityCountsAllReceivedPathsOutsidePublishedRules(t *testing.T
 		if err := b.PutPdrDownlink(net.IP{198, 51, 100, 2}, pdr); err != nil {
 			t.Fatal(err)
 		}
+		pdr.UEIPv6Mask = net.CIDRMask(128, 128)
 		if err := b.PutDownlinkPdrIp6(net.ParseIP("2001:db8::2"), pdr); err != nil {
 			t.Fatal(err)
 		}

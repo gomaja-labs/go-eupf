@@ -40,6 +40,7 @@ type ruleTransaction struct {
 	resourceReclaim        func() error
 	usagePending           bool
 	completion             chan error
+	expectedPDRs           []PDRKey
 	pdrs                   map[pdrMutationKey]*pdrMutation
 	pdrOrder               []*pdrMutation
 	reusablePDRImages      [][]IpEntrypointPdrEntry
@@ -267,14 +268,14 @@ func (b *BpfObjects) RuleFailures() <-chan error {
 }
 
 func (tx *ruleTransaction) PutPdrUplink(key uint32, info PdrInfo) error {
-	return tx.stagePDR(tx.objects.PdrMapTeidIp4, key, info)
+	return tx.PutPDR(TunnelKey(key), info)
 }
 func (tx *ruleTransaction) PutPdrDownlink(ip net.IP, info PdrInfo) error {
-	m, key, err := tx.objects.downlinkRuleMap(ip, info.UEIPv6Mask)
+	key, err := downlinkKey(ip, info.UEIPv6Mask)
 	if err != nil {
 		return err
 	}
-	return tx.stagePDR(m, key, info)
+	return tx.PutPDR(key, info)
 }
 func (tx *ruleTransaction) PutDownlinkPdrIp6(ip net.IP, info PdrInfo) error {
 	return tx.PutPdrDownlink(ip, info)
@@ -289,21 +290,24 @@ func (tx *ruleTransaction) UpdateDownlinkPdrIp6(ip net.IP, info PdrInfo) error {
 	return tx.PutPdrDownlink(ip, info)
 }
 func (tx *ruleTransaction) DeletePdrUplink(key uint32, sessionID uint64, id uint32) error {
-	return tx.stagePDRDelete(tx.objects.PdrMapTeidIp4, key, sessionID, id)
+	return tx.DeletePDR(TunnelKey(key), sessionID, id)
 }
 func (tx *ruleTransaction) DeletePdrDownlink(ip net.IP, sessionID uint64, id uint32) error {
-	m, key, err := tx.objects.downlinkMap(ip)
+	key, err := downlinkKey(ip, nil)
 	if err != nil {
 		return err
 	}
-	return tx.stagePDRDelete(m, key, sessionID, id)
+	return tx.DeletePDR(key, sessionID, id)
 }
 func (tx *ruleTransaction) DeleteDownlinkPdrIp6(ip net.IP, sessionID uint64, id uint32, prefixLength uint32) error {
-	m, key, err := tx.objects.downlinkRuleMap(ip, net.CIDRMask(int(prefixLength), 128))
+	if ip.To4() != nil {
+		return fmt.Errorf("expected IPv6 address")
+	}
+	key, err := UEKey(ip, int(prefixLength))
 	if err != nil {
 		return err
 	}
-	return tx.stagePDRDelete(m, key, sessionID, id)
+	return tx.DeletePDR(key, sessionID, id)
 }
 func (tx *ruleTransaction) NewFar(info FarInfo) (uint32, error) {
 	id, err := tx.GetNextFAR()
