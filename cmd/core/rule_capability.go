@@ -314,16 +314,10 @@ func validateGate(gate *ie.IE) error {
 	if gate == nil || isNullIE(gate) {
 		return nil
 	}
-	ul, err := gate.GateStatusUL()
-	if err != nil {
+	// TS 29.244 V20.2.0 Tables 8.2.7-1 and 8.2.7-2 map reserved received values
+	// 2 and 3 to CLOSED (1), handled by GateStatus(). Validate framing here.
+	if _, err := gate.GateStatus(); err != nil {
 		return err
-	}
-	dl, err := gate.GateStatusDL()
-	if err != nil {
-		return err
-	}
-	if ul > 1 || dl > 1 {
-		return invalidRequestIE(ie.GateStatus, fmt.Errorf("reserved gate status"))
 	}
 	return nil
 }

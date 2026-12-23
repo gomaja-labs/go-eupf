@@ -173,7 +173,7 @@ def test_unknown_predefined_rule_is_rejected(peer):
 
 @pytest.mark.parametrize("case,cause,offending,rule_kind,rule_id", [
     ("conditional",67,31,3,9),
-    ("gate",69,25,2,9),
+    ("method",69,62,3,9),
     ("policy",70,41,1,1),
     ("allocation",71,21,0,1),
     ("capacity",75,None,0,1),
@@ -184,8 +184,8 @@ def test_rule_rejection_details_and_atomicity(peer,case,cause,offending,rule_kin
     rules=[far(),pdr()]
     if case=="conditional":
         rules.append(pfcp.IE_CreateURR(IE_list=[pfcp.IE_URR_Id(id=9),pfcp.IE_MeasurementMethod(VOLUM=1),pfcp.IE_ReportingTriggers(volume_threshold=1)]))
-    elif case=="gate":
-        rules.append(pfcp.IE_CreateQER(IE_list=[pfcp.IE_QER_Id(id=9),pfcp.IE_GateStatus(ul=2,dl=0)]))
+    elif case=="method":
+        rules.append(pfcp.IE_CreateURR(IE_list=[pfcp.IE_URR_Id(id=9),pfcp.IE_MeasurementMethod(),pfcp.IE_ReportingTriggers(volume_threshold=1)]))
     elif case=="policy":
         rules[0][pfcp.IE_ForwardingParameters].IE_list.append(pfcp.IE_ForwardingPolicy(policy_identifier=b"undefined"))
     elif case=="allocation":
@@ -203,6 +203,28 @@ def test_rule_rejection_details_and_atomicity(peer,case,cause,offending,rule_kin
     if offending is not None:
         assert response[pfcp.IE_OffendingIE].type==offending
     assert (get_json("/api/v1/pfcp_sessions") or [])==before
+
+
+def test_reserved_gate_status_maps_to_closed(peer):
+    # TS 29.244 V20.2.0 Tables 8.2.7-1 and 8.2.7-2: received reserved values 2 and 3
+    # are interpreted as CLOSED (1). Verify both PFCP acceptance and XDP enforcement.
+    response=peer.establish([
+        uplink_far(),
+        pfcp.IE_CreateQER(IE_list=[pfcp.IE_QER_Id(id=1),pfcp.IE_GateStatus(ul=2,dl=0)]),
+        uplink_pdr(qers=(1,)),
+    ])
+    assert response[pfcp.IE_Cause].cause==1
+    seid=response[pfcp.IE_FSEID].seid
+    traffic=TunnelTraffic(response[pfcp.IE_FTEID].TEID)
+    try:
+        traffic.send("reserved-ul-gate-closed-drop",False)
+        reopen=peer.request(pfcp.PFCPSessionModificationRequest(IE_list=[
+            pfcp.IE_UpdateQER(IE_list=[pfcp.IE_QER_Id(id=1),pfcp.IE_GateStatus(ul=0,dl=0)]),
+        ]),seid)
+        assert reopen[pfcp.IE_Cause].cause==1
+        traffic.send("reopened-ul-gate-delivered")
+    finally:
+        traffic.close()
 
 
 def test_final_usage_in_modification_and_deletion(peer):

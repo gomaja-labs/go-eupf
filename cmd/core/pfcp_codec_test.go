@@ -123,3 +123,40 @@ func TestPFCPUnsupportedAndInvalidSessionIEs(t *testing.T) {
 		})
 	}
 }
+
+// TS 29.244 V20.2.0 Tables 8.2.7-1 and 8.2.7-2 map reserved received GateStatus
+// values 2 and 3 to CLOSED (1).
+func TestPFCPReservedGateStatusMapsToClosed(t *testing.T) {
+	conn := sessionLimitConnection(t, 1, nil, nil)
+	peer := identityPeer(t, "127.0.0.25", 0)
+	const node = "cp-gate.example"
+	identitySetup(t, conn, peer, node)
+
+	req := sessionLimitRequest(node, 2, 1)
+	req.CreateQER = append(req.CreateQER,
+		ie.NewCreateQER(ie.NewQERID(1), ie.New(ie.GateStatus, []byte{0x08})), // ul=2 (reserved), dl=0
+		ie.NewCreateQER(ie.NewQERID(2), ie.New(ie.GateStatus, []byte{0x03})), // ul=0, dl=3 (reserved)
+	)
+	reply := sessionLimitExchange(t, conn, peer, req).(*message.SessionEstablishmentResponse)
+	if got := pipelineCause(t, reply); got != ie.CauseRequestAccepted {
+		t.Fatalf("reserved gate status establishment cause = %d, want %d", got, ie.CauseRequestAccepted)
+	}
+	up, err := reply.UPFSEID.FSEID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	assoc := conn.associationByID(node)
+	if assoc == nil {
+		t.Fatal("missing association")
+	}
+	sess := assoc.Sessions[up.SEID]
+	if sess == nil {
+		t.Fatal("missing session")
+	}
+	if q1 := sess.GetQer(1); q1.QerInfo.GateStatusUL != ie.GateStatusClosed || q1.QerInfo.GateStatusDL != ie.GateStatusOpen {
+		t.Fatalf("QER 1 gate = (%d,%d), want (%d,%d)", q1.QerInfo.GateStatusUL, q1.QerInfo.GateStatusDL, ie.GateStatusClosed, ie.GateStatusOpen)
+	}
+	if q2 := sess.GetQer(2); q2.QerInfo.GateStatusUL != ie.GateStatusOpen || q2.QerInfo.GateStatusDL != ie.GateStatusClosed {
+		t.Fatalf("QER 2 gate = (%d,%d), want (%d,%d)", q2.QerInfo.GateStatusUL, q2.QerInfo.GateStatusDL, ie.GateStatusOpen, ie.GateStatusClosed)
+	}
+}
