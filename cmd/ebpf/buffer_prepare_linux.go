@@ -26,6 +26,11 @@ func (b *BpfObjects) StartBufferPrograms(ctx context.Context) <-chan struct{} {
 		close(b.prepareDone)
 		return b.prepareDone
 	}
+	if ctx.Err() != nil {
+		b.prepareError = errors.Join(ctx.Err(), errors.New("buffer initialization canceled"))
+		close(b.prepareDone)
+		return b.prepareDone
+	}
 	snapshot, err := b.cloneBufferLoaderLocked()
 	if err != nil {
 		b.prepareError = err

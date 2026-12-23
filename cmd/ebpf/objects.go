@@ -467,3 +467,26 @@ func (b *BpfObjects) EditDataPlaneLinks(links *[]link.Link, edit func(*ebpf.Prog
 	b.dataPlaneLinks = links
 	return edit(b.UpfIpEntrypointFunc)
 }
+
+// CloseDataPlaneLinks unregisters and closes dataplane XDP links under
+// renderMutex so shutdown cannot race with background buffer entrypoint updates.
+func (b *BpfObjects) CloseDataPlaneLinks(links *[]link.Link) error {
+	if links == nil {
+		return nil
+	}
+	b.renderMutex.Lock()
+	detached := append([]link.Link(nil), (*links)...)
+	*links = nil
+	if b.dataPlaneLinks == links {
+		b.dataPlaneLinks = nil
+	}
+	b.renderMutex.Unlock()
+	var err error
+	for _, l := range detached {
+		if l == nil {
+			continue
+		}
+		err = errors.Join(err, l.Close())
+	}
+	return err
+}

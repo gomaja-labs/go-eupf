@@ -127,10 +127,8 @@ func TestPacketBufferInitializationRestoresLinksBeforeRejectingBUFF(t *testing.T
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		for _, l := range links {
-			if err := l.Close(); err != nil {
-				t.Error(err)
-			}
+		if err := plane.CloseDataPlaneLinks(&links); err != nil {
+			t.Error(err)
 		}
 	})
 	before, err := links[0].Info()

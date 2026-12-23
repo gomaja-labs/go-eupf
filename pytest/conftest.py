@@ -100,6 +100,7 @@ def server(request, evidence):
         pytest.fail("server did not become ready")
 
     yield start
+    race_errors = []
     for process, output in processes:
         if process.poll() is None:
             process.send_signal(signal.SIGTERM)
@@ -109,6 +110,10 @@ def server(request, evidence):
                 process.kill()
                 process.wait(timeout=5)
         output.close()
+        log_path = Path(output.name)
+        if process.returncode == 66 or "WARNING: DATA RACE" in log_path.read_text(errors="replace"):
+            race_errors.append(log_path.name)
+    assert not race_errors, f"Go race detector triggered in: {', '.join(race_errors)}"
 
 
 class Peer:
