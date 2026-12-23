@@ -24,27 +24,30 @@ func (conn *PfcpConnection) addressReference(assoc *NodeAssociation, address str
 	}
 }
 func (conn *PfcpConnection) indexSession(assoc *NodeAssociation, session *Session, delta int) {
+	if delta > 0 {
+		conn.bindSessionLocked(assoc, session).publish(session)
+	}
 	conn.watchSessionActivity(assoc, session, delta)
+	conn.indexSessionAddresses(assoc, session, delta)
+}
+func (conn *PfcpConnection) indexSessionAddresses(assoc *NodeAssociation, session *Session, delta int) {
 	conn.addressReference(assoc, session.CPFSEIDIPv4.String(), delta)
 	conn.addressReference(assoc, session.CPFSEIDIPv6.String(), delta)
 }
 func (conn *PfcpConnection) indexAssociation(assoc *NodeAssociation, delta int) {
 	conn.addressReference(assoc, assoc.Addr, delta)
 	conn.addressReference(assoc, assoc.setupSource, delta)
-	for _, session := range assoc.Sessions {
-		conn.indexSession(assoc, session, delta)
-	}
 }
 func (conn *PfcpConnection) forgetSession(assoc *NodeAssociation, seid uint64) {
-	if assoc.retired && assoc.Sessions[seid] != nil {
+	session := assoc.Sessions[seid]
+	if session == nil {
+		return
+	}
+	if assoc.retired {
 		PfcpCleanupPending.Dec()
 	}
-	if session := assoc.Sessions[seid]; session != nil && !assoc.retired {
-		conn.indexSession(assoc, session, -1)
-	}
-	if session := assoc.Sessions[seid]; session != nil {
-		conn.watchSessionActivity(assoc, session, -1)
-	}
+	conn.moveSessionLocked(assoc, assoc, seid, true)
+	delete(conn.sessionBindings, seid)
 	delete(assoc.Sessions, seid)
 	delete(assoc.sessionEntities, seid)
 	delete(assoc.cleanupFailures, seid)

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync/atomic"
 	"time"
 
 	"github.com/gomaja-labs/go-eupf/cmd/config"
@@ -442,16 +443,22 @@ func (b *BpfObjects) putBufferBinding(slot uint32, info FarInfo) error {
 	if err := b.BufferBindings.Put(slot, bufferBinding{SessionID: info.BufferSessionID, Cookie: info.BufferCookie, Lane: info.BufferLane}); err != nil {
 		return err
 	}
-	b.bindingPresent[slot/64] |= uint64(1) << (slot % 64)
+	atomic.OrUint64(&b.bindingPresent[slot/64], uint64(1)<<(slot%64))
 	return nil
 }
 
 func (b *BpfObjects) clearBufferBinding(slot uint32) error {
+	b.bindingMutex.Lock()
+	defer b.bindingMutex.Unlock()
+	return b.clearRetiredBufferBinding(slot)
+}
+
+// The retiring journal owns the slot exclusively until ReleaseFAR. Only the
+// bitmap word is shared with other slots, so retirement needs no binding lock.
+func (b *BpfObjects) clearRetiredBufferBinding(slot uint32) error {
 	if b.BufferBindings == nil {
 		return errors.New("buffer binding map is not loaded")
 	}
-	b.bindingMutex.Lock()
-	defer b.bindingMutex.Unlock()
 	if uint64(slot/64) >= uint64(len(b.bindingPresent)) {
 		return errors.New("buffer binding slot is outside the FAR pool")
 	}
@@ -459,12 +466,12 @@ func (b *BpfObjects) clearBufferBinding(slot uint32) error {
 	// The unpinned map starts empty, only these helpers write it, and an ID is
 	// returned only after clearing its old binding. Ordinary FORW has no binding
 	// syscall at creation, retirement or rollback.
-	if b.bindingPresent[slot/64]&bit == 0 {
+	if atomic.LoadUint64(&b.bindingPresent[slot/64])&bit == 0 {
 		return nil
 	}
 	err := b.BufferBindings.Delete(slot)
 	if err == nil || isKeyAbsent(err) {
-		b.bindingPresent[slot/64] &^= bit
+		atomic.AndUint64(&b.bindingPresent[slot/64], ^bit)
 		return nil
 	}
 	return err
@@ -480,7 +487,7 @@ func (b *BpfObjects) lookupBufferBinding(slot uint32, value *bufferBinding) erro
 	if uint64(slot/64) >= uint64(len(b.bindingPresent)) {
 		return errors.New("buffer binding slot is outside the FAR pool")
 	}
-	if b.bindingPresent[slot/64]&(uint64(1)<<(slot%64)) == 0 {
+	if atomic.LoadUint64(&b.bindingPresent[slot/64])&(uint64(1)<<(slot%64)) == 0 {
 		return nil
 	}
 	return b.BufferBindings.Lookup(slot, value)

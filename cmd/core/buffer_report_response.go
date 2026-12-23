@@ -5,8 +5,10 @@ package core
 
 import (
 	"errors"
+	"maps"
 	"math"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/gomaja-labs/go-eupf/cmd/ebpf"
@@ -37,10 +39,10 @@ func (conn *PfcpConnection) validateBufferReportResponseLocked(request *pendingR
 	if response.UpdateBAR == nil && !drop {
 		return nil
 	}
-	if request.association == nil {
+	if request.binding == nil {
 		return errors.New("buffer response has no bound association")
 	}
-	session := request.association.Sessions[request.localSEID]
+	session := request.binding.current()
 	if reason := conn.reportBufferContextMismatch(request, session); reason != "" {
 		logDiscardedBufferControl(request, reason)
 		return nil
@@ -145,8 +147,8 @@ func bufferingModificationChanged(before, after *Session, drop bool, notify []ui
 	return false
 }
 
-// Buffer controls run after transport.mu is released. Re-check the same
-// association, session lifetime, BAR revision, buffering generation and CP F-SEID
+// Buffer controls run after transport.mu is released. Re-check the bound
+// session lifetime, BAR revision, buffering generation and CP F-SEID
 // so a response can never undo a later Session Modification.
 func (conn *PfcpConnection) flushBufferReportUpdates() {
 	conn.stateMu.Lock()
@@ -155,21 +157,16 @@ func (conn *PfcpConnection) flushBufferReportUpdates() {
 	conn.bufferUpdates = nil
 	for _, work := range pending {
 		request := work.request
-		assoc := conn.associationByID(request.associationID())
-		if assoc != request.association || activeAssociation(assoc) == nil {
-			logDiscardedBufferControl(request, "association replaced or removed")
-			continue
-		}
-		session := assoc.Sessions[request.localSEID]
+		session := request.binding.current()
 		if reason := conn.reportBufferContextMismatch(request, session); reason != "" {
 			logDiscardedBufferControl(request, reason)
 			continue
 		}
 		if session.buffers != nil {
-			candidate, err := conn.applyPacketBufferReportUpdate(assoc, session, work)
+			candidate, err := conn.applyPacketBufferReportUpdate(session, work)
 			if err != nil {
 				log.Warn().Err(err).Uint64("seid", session.LocalSEID).Msg("Cancel buffering after failed report response update")
-				conn.cancelReportBuffersLocked(session)
+				conn.cancelReportBuffersLocked(session, work.drop)
 				continue
 			}
 			session = candidate
@@ -191,7 +188,7 @@ func (conn *PfcpConnection) flushBufferReportUpdates() {
 	}
 }
 
-func (conn *PfcpConnection) applyPacketBufferReportUpdate(assoc *NodeAssociation, before *Session, work *bufferReportUpdate) (_ *Session, result error) {
+func (conn *PfcpConnection) applyPacketBufferReportUpdate(before *Session, work *bufferReportUpdate) (_ *Session, result error) {
 	candidate := cloneSession(before)
 	candidate.bar = work.after
 	if work.after != nil {
@@ -199,25 +196,31 @@ func (conn *PfcpConnection) applyPacketBufferReportUpdate(assoc *NodeAssociation
 	}
 	start, finish := conn.prepareSessionMutation(candidate, updateSessionMutation, true)
 	defer func() { result = errors.Join(result, finish(false)) }()
-	conn.stagePacketBuffering(assoc, before, candidate, updateSessionMutation, work.drop)
+	conn.stagePacketBuffering(work.request.binding.association, before, candidate, updateSessionMutation, work.drop)
 	if err := start(); err != nil {
 		return nil, err
 	}
 	if err := finish(true); err != nil {
 		return nil, err
 	}
-	assoc.Sessions[candidate.LocalSEID] = candidate
+	work.request.binding.publish(candidate)
 	return candidate, nil
 }
 
 // A rejected transaction leaves the original FARs published. Stop admission
 // for held packets, but keep their lanes until the next journal replaces the
 // cookies. Drains must still reach FORW through the normal completion barrier.
-func (conn *PfcpConnection) cancelReportBuffersLocked(session *Session) {
+func (conn *PfcpConnection) cancelReportBuffersLocked(session *Session, drop bool) {
 	buffering := conn.packetBuffers
 	owner := session.buffers.owner
-	for _, cycle := range session.buffers.cycles {
-		if cycle.canceled || cycle.discard {
+	// DROBU covers the session. A BAR change only controls its current
+	// BUFF lanes, never packets already draining under a prior instruction.
+	affected := func(id uint32) bool {
+		cycle := session.buffers.cycles[id]
+		return drop || cycle != nil && !cycle.draining && downlinkBARAssociated(session, session.FARs[id])
+	}
+	for id, cycle := range session.buffers.cycles {
+		if !affected(id) || cycle.canceled || cycle.discard {
 			continue
 		}
 		if !cycle.draining {
@@ -226,13 +229,11 @@ func (conn *PfcpConnection) cancelReportBuffersLocked(session *Session) {
 				return
 			}
 		}
-		cycle.discard = true
-		bufferCycleFailures.WithLabelValues("report_update").Inc()
+		cycle.discardPackets("report_update")
 	}
 	if state := session.downlink; state != nil {
-		clear(state.fars)
-		clear(state.pending)
-		state.pending = state.pending[:0]
+		maps.DeleteFunc(state.fars, func(id uint32, _ downlinkFARState) bool { return affected(id) })
+		state.pending = slices.DeleteFunc(state.pending, func(notice downlinkNotice) bool { return affected(notice.farID) })
 		conn.watchDownlinkSession(session)
 	}
 	buffering.schedule(owner)

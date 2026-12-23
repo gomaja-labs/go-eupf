@@ -21,6 +21,11 @@ import (
 	"github.com/gopacket/gopacket/layers"
 )
 
+// Direct reservations in tests bypass a session journal.
+func (conn *PfcpConnection) reservePacketBuffers(association *NodeAssociation, session *Session) (*bufferOwner, error) {
+	return conn.reserveBoundPacketBuffers(&sessionBinding{association: association, session: session}, session)
+}
+
 func packetBufferFixture(t *testing.T) (*ebpf.BpfObjects, *PacketBuffering, *PfcpConnection, *NodeAssociation, *Session, *net.UDPConn) {
 	return packetBufferFixtureOptions(t, BufferingOptions{Packets: 8, PerSession: 4, FrameBytes: ebpf.BufferFrameSize, Retention: time.Minute})
 }
@@ -228,6 +233,9 @@ func TestSessionJournalReservesAndRollsBackPacketBuffers(t *testing.T) {
 	if err := finish(false); err != nil {
 		conn.stateMu.Unlock()
 		t.Fatal(err)
+	}
+	if conn.sessionBindings[session.LocalSEID] != nil {
+		t.Error("rolled back creation published a session binding")
 	}
 	conn.stateMu.Unlock()
 	deadline := time.Now().Add(2 * time.Second)

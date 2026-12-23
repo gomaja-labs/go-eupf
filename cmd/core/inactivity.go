@@ -39,7 +39,7 @@ type sessionActivity struct {
 	last         time.Time
 	due          time.Time
 	index        int
-	association  *NodeAssociation
+	binding      *sessionBinding
 	seid         uint64
 	queued       bool
 	sampling     bool // stateMu prevents overlapping observations of one session.
@@ -161,13 +161,15 @@ func (conn *PfcpConnection) watchSessionActivity(assoc *NodeAssociation, session
 		return
 	}
 	if conn.activitySessions == nil {
-		conn.activitySessions = make(map[uint64]*NodeAssociation)
-		conn.activityDirty = make(map[uint64]*NodeAssociation)
+		conn.activitySessions = make(map[uint64]*sessionBinding)
+		conn.activityDirty = make(map[uint64]*sessionBinding)
 	}
-	conn.activitySessions[session.LocalSEID] = assoc
-	activity.association, activity.seid = assoc, session.LocalSEID
+	binding := conn.bindSessionLocked(assoc, session)
+	binding.session = session
+	conn.activitySessions[session.LocalSEID] = binding
+	activity.binding, activity.seid = binding, session.LocalSEID
 	if activity.due.IsZero() {
-		conn.activityDirty[session.LocalSEID] = assoc
+		conn.activityDirty[session.LocalSEID] = binding
 		activity.due = activity.last
 	}
 	if !activity.queued && !activity.sampling && conn.activityTimer(session) > 0 {
@@ -280,9 +282,9 @@ func (conn *PfcpConnection) sampleInactivity(now time.Time, periodic bool, prior
 	}
 	var batch [activityPollBatchSize]reference
 	n := 0
-	take := func(seid uint64, assoc *NodeAssociation) bool {
-		session := assoc.Sessions[seid]
-		if session == nil || session.activity == nil || assoc.cleaning || assoc.enhancedRelease != 0 {
+	take := func(seid uint64, binding *sessionBinding) bool {
+		session := binding.current()
+		if session == nil || session.activity == nil || binding.association.enhancedRelease != 0 {
 			delete(conn.activityDirty, seid)
 			return false
 		}
@@ -307,25 +309,25 @@ func (conn *PfcpConnection) sampleInactivity(now time.Time, periodic bool, prior
 	// An explicit timer update observes its own session immediately, even when
 	// the previous scheduled deadline is far away (clause 5.11.2).
 	if priority != 0 {
-		if assoc := conn.activitySessions[priority]; assoc != nil {
-			if !take(priority, assoc) {
-				conn.activityDirty[priority] = assoc
+		if binding := conn.activitySessions[priority]; binding != nil {
+			if !take(priority, binding) {
+				conn.activityDirty[priority] = binding
 			}
 		}
 	}
 	inspected := 0
-	for seid, assoc := range conn.activityDirty {
+	for seid, binding := range conn.activityDirty {
 		if inspected == dirtyLimit || n == dirtyLimit {
 			break
 		}
 		inspected++
-		take(seid, assoc)
+		take(seid, binding)
 	}
 	inspected = 0
 	for periodic && n < len(batch) && inspected < len(batch) && len(conn.activityQueue) > 0 && !conn.activityQueue[0].due.After(now) {
 		activity := heap.Pop(&conn.activityQueue).(*sessionActivity)
 		inspected++
-		take(activity.seid, activity.association)
+		take(activity.seid, activity.binding)
 	}
 	more := periodic && len(conn.activityQueue) > 0 && !conn.activityQueue[0].due.After(now) || len(conn.activityDirty) > 0 && n > 0
 	if n == 0 {
@@ -360,14 +362,12 @@ func (conn *PfcpConnection) sampleInactivity(now time.Time, periodic bool, prior
 		// Setup may retain the session under a new association while the map
 		// read is in flight. Resolve its current owner under stateMu, including
 		// removal by release or CP restart (TS 29.244 V20.2.0 clause 5.11.2).
-		assoc := conn.activitySessions[seid]
-		if assoc == nil {
+		binding := activity.binding
+		session := binding.current()
+		if conn.isClosed() || session == nil || session.activity != activity || binding.association.enhancedRelease != 0 {
 			continue
 		}
-		session := assoc.Sessions[seid]
-		if conn.isClosed() || session == nil || assoc.cleaning || assoc.enhancedRelease != 0 || session.activity != activity {
-			continue
-		}
+		assoc := binding.association
 		if item.err != nil {
 			conn.failInactivityLocked(fmt.Errorf("session %d activity: %w", seid, item.err))
 			continue
@@ -410,12 +410,9 @@ func (conn *PfcpConnection) sampleInactivity(now time.Time, periodic bool, prior
 		requests = append(requests, admittedRequest{wire, request.MessageType(), peer, socket, session.Traced})
 	}
 	for _, item := range batch[:n] {
-		assoc := conn.activitySessions[item.seid]
-		if assoc == nil {
-			continue
-		}
-		session := assoc.Sessions[item.seid]
-		if !conn.isClosed() && item.err == nil && session != nil && session.activity == item.activity && !assoc.cleaning && assoc.enhancedRelease == 0 {
+		binding := item.activity.binding
+		session := binding.current()
+		if !conn.isClosed() && item.err == nil && session != nil && session.activity == item.activity && binding.association.enhancedRelease == 0 {
 			conn.scheduleSessionActivity(session, item.observed)
 		}
 	}

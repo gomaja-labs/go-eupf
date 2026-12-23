@@ -7,12 +7,14 @@ import (
 	"errors"
 	"maps"
 	"math"
+	"syscall"
+	"time"
 
 	"github.com/gomaja-labs/go-eupf/cmd/ebpf"
 )
 
 func (owner *bufferOwner) currentDrain(cycle *bufferCycle) *Session {
-	session := owner.association.Sessions[owner.session.LocalSEID]
+	session := owner.binding.current()
 	if session == nil || session.buffers == nil || session.buffers.owner != owner || session.buffers.cycles[cycle.farID] != cycle {
 		return nil
 	}
@@ -25,13 +27,12 @@ func (owner *bufferOwner) currentDrain(cycle *bufferCycle) *Session {
 
 // An obsolete drain cannot publish a FAR into a replacement session. Stop
 // admission on the old cookies and wait for in-flight producers before reuse.
-func (buffering *PacketBuffering) cancelSupersededDrain(owner *bufferOwner, cycle *bufferCycle) {
+func (buffering *PacketBuffering) cancelSupersededDrain(owner *bufferOwner, cycle *bufferCycle) error {
 	if owner.canceled || cycle.canceled {
-		return
+		return nil
 	}
-	bufferCycleFailures.WithLabelValues("superseded").Inc()
-	id := owner.session.LocalSEID
-	current := owner.association.Sessions[id]
+	id := owner.binding.session.LocalSEID
+	current := owner.binding.current()
 	orphan := current == nil || current.buffers == nil || current.buffers.owner != owner
 	grace := make(chan struct{})
 	for _, old := range owner.cycles {
@@ -39,17 +40,15 @@ func (buffering *PacketBuffering) cancelSupersededDrain(owner *bufferOwner, cycl
 			continue
 		}
 		if _, err := buffering.plane.BufferControl(ebpf.BufferCommand{SessionID: id, Cookie: old.cookie, Lane: old.lane, Operation: 1, Mode: ebpf.BufferDiscard}); err != nil {
-			buffering.fail(err)
-			return
+			return err
 		}
+		old.discardPackets("superseded")
 		old.canceled, old.terminal, old.grace = true, true, grace
 	}
 	if orphan {
 		owner.canceled, owner.terminal, owner.grace = true, true, grace
 	}
-	if err := buffering.plane.AfterRuleGrace(func() error { close(grace); return nil }); err != nil {
-		buffering.fail(err)
-	}
+	return buffering.plane.AfterRuleGrace(func() error { close(grace); return nil })
 }
 
 // Remove the completed drain guard in a fresh FAR version. Its anchor and
@@ -57,8 +56,7 @@ func (buffering *PacketBuffering) cancelSupersededDrain(owner *bufferOwner, cycl
 func (conn *PfcpConnection) detachBufferGuard(owner *bufferOwner, cycle *bufferCycle) (result error) {
 	before := owner.currentDrain(cycle)
 	if before == nil {
-		conn.packetBuffers.cancelSupersededDrain(owner, cycle)
-		return nil
+		return conn.packetBuffers.cancelSupersededDrain(owner, cycle)
 	}
 	if before.buffers.revision == math.MaxUint64 {
 		return errors.New("buffering plan revision exhausted")
@@ -84,6 +82,13 @@ func (conn *PfcpConnection) detachBufferGuard(owner *bufferOwner, cycle *bufferC
 	grace := journal.BufferGrace()
 	slot, err := conn.mapOperations.GetNextFAR()
 	if err != nil {
+		// No replacement has been published. The existing guard already
+		// forwards packets and the draining cycle stays on the work list.
+		// A failed rollback still propagates through finish(false).
+		if errors.Is(err, ebpf.ErrRuleCapacity) || errors.Is(err, syscall.ENOMEM) || errors.Is(err, syscall.EAGAIN) {
+			cycle.detachRetryAt = time.Now().Add(100 * time.Millisecond)
+			return nil
+		}
 		return err
 	}
 	far.GlobalId = slot
@@ -103,8 +108,7 @@ func (conn *PfcpConnection) detachBufferGuard(owner *bufferOwner, cycle *bufferC
 	if err := finish(true); err != nil {
 		return err
 	}
-	owner.association.Sessions[after.LocalSEID] = after
-	owner.session = after
+	owner.binding.publish(after)
 	cycle.canceled, cycle.terminal, cycle.grace = true, true, grace
 	if after.bar == nil && len(state.cycles) == 0 {
 		owner.canceled, owner.terminal, owner.graced, owner.grace = true, true, false, grace
@@ -115,7 +119,7 @@ func (conn *PfcpConnection) detachBufferGuard(owner *bufferOwner, cycle *bufferC
 }
 
 func (buffering *PacketBuffering) retireDrainedCycle(owner *bufferOwner, cycle *bufferCycle) {
-	state, err := buffering.plane.BufferControl(ebpf.BufferCommand{SessionID: owner.session.LocalSEID, Cookie: cycle.cookie, Lane: cycle.lane, Operation: 3})
+	state, err := buffering.plane.BufferControl(ebpf.BufferCommand{SessionID: owner.binding.session.LocalSEID, Cookie: cycle.cookie, Lane: cycle.lane, Operation: 3})
 	if err != nil {
 		buffering.fail(err)
 		return

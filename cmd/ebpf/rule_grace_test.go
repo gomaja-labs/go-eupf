@@ -102,7 +102,7 @@ func TestRuleRecoveryRetriesWithBackoff(t *testing.T) {
 		}
 		return nil
 	}})
-	g.drain()
+	g.reclaimBatch(g.synchronize)
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestExhaustedRuleRecoveryNotifiesSupervisorWithoutReclaiming(t *testing.T) 
 	reclaimed := false
 	done := make(chan error, 1)
 	g.enqueue(graceWork{sessionID: 17, failedAt: time.Now().Add(-ruleRecoveryWindow), done: done, reclaim: func() error { reclaimed = true; return nil }})
-	g.drain()
+	g.reclaimBatch(g.synchronize)
 	if err := <-done; err == nil {
 		t.Fatal("waiting response did not receive terminal failure")
 	}

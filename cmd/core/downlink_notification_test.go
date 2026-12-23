@@ -26,7 +26,6 @@ func downlinkFixture(t *testing.T, is5G bool) (*PfcpConnection, *NodeAssociation
 	session.FARs[2] = SFarInfo{BARID: &barID, FarInfo: ebpf.FarInfo{Action: 12, BufferSessionID: 11, BufferCookie: 8, BufferLane: 1}}
 	assoc.Sessions[11] = session
 	conn.NodeAssociations[assoc.ID] = assoc
-	conn.downlinkSessions = map[uint64]*NodeAssociation{11: assoc}
 	return conn, assoc, session, peer
 }
 
@@ -191,6 +190,7 @@ func TestDownlinkNotificationCannotChangeReplacementLifetime(t *testing.T) {
 	replacement := *session
 	replacement.downlink = newDownlinkNotifications(8)
 	replacement.FARs = map[uint32]SFarInfo{1: {FarInfo: ebpf.FarInfo{Action: 12, BufferSessionID: 11, BufferCookie: 7}}}
+	conn.forgetSession(assoc, 11)
 	assoc.Sessions[11] = &replacement
 	queueDownlinkNotice(t, conn, &replacement, 2, now)
 	second := identityRead(t, peer).(*message.SessionReportRequest)

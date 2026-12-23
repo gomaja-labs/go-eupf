@@ -109,13 +109,12 @@ func (conn *PfcpConnection) serviceReportCleanupLocked(now time.Time) {
 	conn.reportCleanup = nil
 	for _, work := range pending {
 		req := work.request
-		assoc := req.association
-		session := assoc.Sessions[req.localSEID]
-		if conn.associationByID(assoc.ID) != assoc || session == nil {
+		session := req.binding.current()
+		if session == nil || conn.associationByID(req.associationID()) != req.binding.association {
 			// A preceding item in this detached queue may already have
 			// deleted the session. Preserve each rejected window exactly once
 			// (TS 29.244 V20.2.0 clauses 6.3.5.2 and 6.4).
-			if release := conn.localReleases[req.localSEID]; release != nil && release.association == assoc {
+			if release := conn.localReleases[req.localSEID]; release != nil && release.binding == req.binding {
 				release.retainFailedUsage(req, req.completedOutcome)
 			} else {
 				recordUndeliveredUsage(req, "context removed before report cleanup")
@@ -131,6 +130,7 @@ func (conn *PfcpConnection) serviceReportCleanupLocked(now time.Time) {
 			conn.reportCleanup = append(conn.reportCleanup, work)
 			continue
 		}
+		assoc := req.binding.association
 		if _, err := conn.beginLocalSessionReleaseLocked(assoc, session); err != nil {
 			if errors.Is(err, errTransactionCapacity) {
 				work.next = time.Now().Add(100 * time.Millisecond)
@@ -166,12 +166,12 @@ func (conn *PfcpConnection) flushReportRetries() {
 	conn.reportRetries = nil
 	var outgoing []admittedRequest
 	for _, old := range pending {
-		assoc := conn.associationByID(old.associationID())
-		if assoc != old.association || activeAssociation(assoc) == nil || assoc.Sessions[old.localSEID] == nil {
+		session := old.binding.current()
+		if session == nil {
 			recordUndeliveredUsage(old, "session removed before report re-origination")
 			continue
 		}
-		session := assoc.Sessions[old.localSEID]
+		assoc := old.binding.association
 		if old.downlink != nil && !conn.downlinkNotificationCurrent(old, session) {
 			continue
 		}

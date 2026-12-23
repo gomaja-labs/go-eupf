@@ -1,11 +1,11 @@
 package core
 
 import (
+	"bytes"
+	"errors"
 	"net"
 	"testing"
 	"time"
-
-	"errors"
 
 	"github.com/gomaja-labs/go-eupf/cmd/core/service"
 	"github.com/gomaja-labs/go-eupf/cmd/ebpf"
@@ -229,3 +229,101 @@ func TestFinalUsageMayCompleteDuringResponseConstruction(t *testing.T) {
 }
 
 func (*delayedUsageTransaction) CheckRuleCapacity(ebpf.RuleCounts) (uint8, error) { return 0, nil }
+
+func pendingModification(t *testing.T) (*PfcpConnection, *net.UDPConn, *delayedUsageTransaction, []byte, requestKey) {
+	t.Helper()
+	conn := newProtocolConnection(t)
+	plane := &delayedUsagePlane{}
+	conn.mapOperations = plane
+	cp := identityPeer(t, "127.0.0.32", 0)
+	identitySetup(t, conn, cp, "async.example")
+	assoc := conn.associationByID("async.example")
+	session := NewSession(11, 77, "", "", false)
+	session.NewUrr(9, 1, ebpf.UrrInfo{})
+	session.CPFSEIDIPv4 = net.ParseIP("127.0.0.32")
+	conn.indexSession(assoc, session, 1)
+	request := message.NewSessionModificationRequest(11, 2, ie.NewRemoveURR(ie.NewURRID(9)))
+	wire := protocolWire(t, request)
+	digest, err := requestDigest(request, wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Handle(wire, cp.LocalAddr().(*net.UDPAddr))
+	if plane.transaction == nil || len(plane.transaction.callbacks) != 1 {
+		t.Fatal("modification did not defer final usage")
+	}
+	return conn, cp, plane.transaction, wire, requestKey{peer: cp.LocalAddr().String(), sequence: 2, typ: request.MessageType(), digest: digest}
+}
+
+func TestPendingModificationRetainsReplayReservation(t *testing.T) {
+	conn, cp, tx, wire, key := pendingModification(t)
+	original := conn.transport.responses[key]
+	assoc := conn.associationByID("async.example")
+	fresh := retainSessions(t, conn, assoc)
+	// Expiring ordinary replies must not drop an in-flight reservation.
+	conn.serviceTransactions(time.Now().Add(2 * time.Minute))
+	addr := cp.LocalAddr().(*net.UDPAddr)
+	conn.Handle(wire, addr)
+	if extra := pipelineRead(t, cp, 20*time.Millisecond); extra != nil {
+		t.Fatalf("retransmission executed before final usage: %v", extra)
+	}
+	if original == nil || conn.transport.responses[key] != original || original.size != responseReservation || original.wire != nil {
+		t.Fatal("retention replaced the reserved outcome")
+	}
+	conn.maxReplayEntries = uint32(len(conn.transport.responses))
+	if _, _, err := conn.cachedReply(requestKey{peer: key.peer, sequence: 3, typ: key.typ}, key.digest, fresh.ID); !errors.Is(err, errTransactionCapacity) {
+		t.Fatal("pending usage lost its capacity charge")
+	}
+	tx.finish(t)
+	response := identityRead(t, cp).(*message.SessionModificationResponse)
+	if len(response.UsageReport) != 1 || pipelineCause(t, response) != ie.CauseRequestAccepted {
+		t.Fatal("retained modification lost final usage")
+	}
+	conn.Handle(wire, addr)
+	if !bytes.Equal(protocolWire(t, response), protocolWire(t, identityRead(t, cp))) {
+		t.Fatal("replay changed the final usage response")
+	}
+}
+
+func TestPendingModificationCannotReplaceAnotherOutcome(t *testing.T) {
+	for _, same := range []bool{false, true} {
+		t.Run(map[bool]string{false: "full", true: "same_key"}[same], func(t *testing.T) {
+			conn, cp, tx, _, key := pendingModification(t)
+			conn.maxReplayEntries = uint32(len(conn.transport.responses))
+			conn.discardReply(key, key.digest)
+			next := key
+			if !same {
+				next.sequence++
+			}
+			if _, found, err := conn.cachedReply(next, next.digest, "async.example"); found || err != nil {
+				t.Fatalf("could not reuse released budget: %v", err)
+			}
+			charge := conn.transport.bytes
+			tx.finish(t)
+			if reply := pipelineRead(t, cp, 100*time.Millisecond); reply != nil {
+				t.Fatal("stale completion sent an unreserved response")
+			}
+			conn.transport.mu.Lock()
+			defer conn.transport.mu.Unlock()
+			if len(conn.transport.responses) != int(conn.maxReplayEntries) || conn.transport.bytes != charge || conn.transport.responses[next].wire != nil {
+				t.Fatal("stale completion changed another reservation or exceeded the budget")
+			}
+		})
+	}
+}
+
+func TestDeferredFailureDuringEndpointUpdate(t *testing.T) {
+	conn, cp, tx, _, _ := pendingModification(t)
+	// Wake the responder while the writer holds stateMu, immediately
+	// before publishing the Node ID. Only the lock orders the two accesses.
+	err := conn.updateEndpoint(conn.GetLocalAddr(), "127.0.0.2", nil, func() error {
+		tx.ready <- errors.New("final counter read failed")
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply := identityRead(t, cp); reply.Sequence() != 2 || pipelineCause(t, reply) != ie.CauseSystemFailure {
+		t.Fatal("deferred failure lost its transaction")
+	}
+}

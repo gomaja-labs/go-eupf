@@ -233,12 +233,13 @@ func (conn *PfcpConnection) serviceDownlinkNotifications(now time.Time) {
 	conn.transport.mu.Lock()
 	available := min(128, max(0, conn.originatedRequestLimit()-len(conn.transport.pending)))
 	conn.transport.mu.Unlock()
-	for id, assoc := range conn.downlinkSessions {
-		session := assoc.Sessions[id]
-		if activeAssociation(conn.associationByID(assoc.ID)) != assoc || session == nil || session.downlink == nil || conn.isClosed() {
+	for id, binding := range conn.downlinkSessions {
+		session := binding.current()
+		if session == nil || session.downlink == nil || conn.isClosed() {
 			delete(conn.downlinkSessions, id)
 			continue
 		}
+		assoc := binding.association
 		conn.applyDownlinkDurationLocked(session, now)
 		state := session.downlink
 		if available == 0 {
@@ -362,22 +363,6 @@ func (conn *PfcpConnection) resetKernelNotice(session *Session, farID uint32, co
 	}
 }
 
-// Setup retains pending pages and the anchor, including an anchor still
-// retiring between two BUFF instructions. Lock order is stateMu then buffering.mu.
-func (conn *PfcpConnection) rebindSessionBuffersLocked(old, fresh *NodeAssociation, session *Session) {
-	id := session.LocalSEID
-	if conn.downlinkSessions[id] == old {
-		conn.downlinkSessions[id] = fresh
-	}
-	if buffering := conn.packetBuffers; buffering != nil {
-		buffering.mu.Lock()
-		if owner := buffering.owners[id]; owner != nil && owner.conn == conn && owner.association == old {
-			owner.association = fresh
-		}
-		buffering.mu.Unlock()
-	}
-}
-
 // Stop output immediately, but leave the anchor and credits to the deletion
 // journal. Its producer grace can be several cleanup batches away.
 func (conn *PfcpConnection) retireSessionBuffersLocked(session *Session) {
@@ -391,6 +376,7 @@ func (conn *PfcpConnection) retireSessionBuffersLocked(session *Session) {
 		owner := session.buffers.owner
 		owner.canceled = true
 		for _, cycle := range session.buffers.cycles {
+			cycle.discardPackets("retired")
 			cycle.canceled = true
 		}
 	}
@@ -404,25 +390,20 @@ func (conn *PfcpConnection) watchDownlinkSession(session *Session) {
 		delete(conn.downlinkSessions, session.LocalSEID)
 		return
 	}
-	var assoc *NodeAssociation
-	if session.buffers != nil {
-		assoc = session.buffers.owner.association
-	}
-	if assoc == nil {
-		assoc = conn.downlinkSessions[session.LocalSEID]
-	}
-	if assoc == nil {
-		for _, candidate := range conn.NodeAssociations {
-			if candidate.Sessions[session.LocalSEID] == session {
-				assoc = candidate
-				break
-			}
+	binding := conn.sessionBindings[session.LocalSEID]
+	if binding == nil {
+		// Directly populated associations have no establishment journal.
+		assoc := conn.sessionAssociation(session.LocalSEID)
+		if assoc == nil || assoc.Sessions[session.LocalSEID] != session {
+			return
 		}
+		binding = conn.bindSessionLocked(assoc, session)
 	}
-	if assoc != nil {
-		if conn.downlinkSessions == nil {
-			conn.downlinkSessions = make(map[uint64]*NodeAssociation)
-		}
-		conn.downlinkSessions[session.LocalSEID] = assoc
+	if binding.retired {
+		return
 	}
+	if conn.downlinkSessions == nil {
+		conn.downlinkSessions = make(map[uint64]*sessionBinding)
+	}
+	conn.downlinkSessions[session.LocalSEID] = binding
 }

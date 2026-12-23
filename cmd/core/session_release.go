@@ -21,8 +21,7 @@ type SessionReleaseResult struct {
 }
 
 type localSessionRelease struct {
-	association *NodeAssociation
-	session     *Session
+	binding     *sessionBinding
 	entity      string
 	canceled    bool
 	usage       *deletedSessionUsage
@@ -62,7 +61,8 @@ func (conn *PfcpConnection) beginLocalSessionReleaseLocked(assoc *NodeAssociatio
 	if entity == "" {
 		entity = entityAddresses(session.CPFSEIDIPv4, session.CPFSEIDIPv6, assoc.Addr)
 	}
-	release := &localSessionRelease{association: assoc, session: metadata, entity: entity, usage: usage, ready: usage.ready == nil, charge: charge, generations: make(map[uint32]uint64, len(session.URRs))}
+	binding := conn.bindSessionLocked(assoc, session)
+	release := &localSessionRelease{binding: binding, entity: entity, usage: usage, ready: usage.ready == nil, charge: charge, generations: make(map[uint32]uint64, len(session.URRs))}
 	for id, urr := range session.URRs {
 		release.generations[id] = urr.generation
 	}
@@ -75,7 +75,7 @@ func (conn *PfcpConnection) beginLocalSessionReleaseLocked(assoc *NodeAssociatio
 	// Wait for those outcomes before the last PSDBU; merge only failed windows.
 	conn.transport.mu.Lock()
 	for _, request := range conn.transport.pending {
-		if request.typ == message.MsgTypeSessionReportRequest && request.association == assoc && request.localSEID == session.LocalSEID {
+		if request.typ == message.MsgTypeSessionReportRequest && request.binding == binding {
 			request.localRelease = release
 			release.waiting++
 		}
@@ -83,7 +83,7 @@ func (conn *PfcpConnection) beginLocalSessionReleaseLocked(assoc *NodeAssociatio
 	conn.transport.mu.Unlock()
 	retained := conn.reportRetries[:0]
 	for _, request := range conn.reportRetries {
-		if request.association == assoc && request.localSEID == session.LocalSEID {
+		if request.binding == binding {
 			release.retainFailedUsage(request, request.completedOutcome)
 		} else {
 			retained = append(retained, request)
@@ -93,7 +93,7 @@ func (conn *PfcpConnection) beginLocalSessionReleaseLocked(assoc *NodeAssociatio
 	conn.reportRetries = retained
 	cleanup := conn.reportCleanup[:0]
 	for _, work := range conn.reportCleanup {
-		if work.request.association == assoc && work.request.localSEID == session.LocalSEID {
+		if work.request.binding == binding {
 			release.retainFailedUsage(work.request, work.request.completedOutcome)
 		} else {
 			cleanup = append(cleanup, work)
@@ -102,8 +102,9 @@ func (conn *PfcpConnection) beginLocalSessionReleaseLocked(assoc *NodeAssociatio
 	clear(conn.reportCleanup[len(cleanup):])
 	conn.reportCleanup = cleanup
 	conn.forgetSession(assoc, session.LocalSEID)
+	// Keep only the addressing metadata while final usage is outstanding.
+	binding.session = metadata
 	conn.indexLocalRelease(release, 1)
-	delete(conn.downlinkSessions, session.LocalSEID)
 	return SessionReleaseResult{SEID: session.LocalSEID, EPFAR: associationEPFAR(assoc)}, nil
 }
 
@@ -144,7 +145,7 @@ func (release *localSessionRelease) retainFailedUsage(request *pendingRequest, o
 }
 
 func (conn *PfcpConnection) finishLocalReleaseLocked(release *localSessionRelease) {
-	id := release.session.LocalSEID
+	id := release.binding.session.LocalSEID
 	if conn.localReleases[id] != release {
 		return
 	}
@@ -163,8 +164,8 @@ func (conn *PfcpConnection) closeLocalSessionReleases() {
 		remaining := len(conn.localReleases)
 		if remaining != 0 && !time.Now().Before(deadline) {
 			for _, release := range conn.localReleases {
-				log.Error().Uint64("session", release.session.LocalSEID).Msg("Final usage collection did not finish before shutdown; unsnapshotted octets are unknown")
-				recordUndeliveredUsage(&pendingRequest{localSEID: release.session.LocalSEID, usage: release.debt}, "shutdown before final usage collection")
+				log.Error().Uint64("session", release.binding.session.LocalSEID).Msg("Final usage collection did not finish before shutdown; unsnapshotted octets are unknown")
+				recordUndeliveredUsage(&pendingRequest{localSEID: release.binding.session.LocalSEID, usage: release.debt}, "shutdown before final usage collection")
 				PfcpReportFailures.WithLabelValues(string(requestCanceled)).Inc()
 				conn.finishLocalReleaseLocked(release)
 			}
@@ -252,6 +253,7 @@ func (conn *PfcpConnection) serviceLocalSessionReleases() {
 	conn.stateMu.Lock()
 	var outgoing []admittedRequest
 	for _, release := range conn.localReleases {
+		session, assoc := release.binding.session, release.binding.association
 		if release.inFlight {
 			continue
 		}
@@ -272,7 +274,7 @@ func (conn *PfcpConnection) serviceLocalSessionReleases() {
 					case conn.failures <- conn.terminalError:
 					default:
 					}
-					log.Error().Err(err).Uint64("session", release.session.LocalSEID).Msg("Final local-release usage unavailable")
+					log.Error().Err(err).Uint64("session", session.LocalSEID).Msg("Final local-release usage unavailable")
 					continue
 				}
 			default:
@@ -296,12 +298,12 @@ func (conn *PfcpConnection) serviceLocalSessionReleases() {
 				continue
 			}
 		}
-		if release.canceled || conn.associationByID(release.association.ID) != release.association || release.association.cleaning || conn.isClosed() {
+		if release.canceled || conn.associationByID(assoc.ID) != assoc || assoc.cleaning || conn.isClosed() {
 			for _, report := range release.reports[release.next:] {
 				fields, _ := report.UsageReportWithinSessionReportRequest()
 				volume, _ := fields.VolumeMeasurement.VolumeMeasurement()
 				id, _ := fields.URRID.URRID()
-				recordUndeliveredUsage(&pendingRequest{localSEID: release.session.LocalSEID, usage: []reportedUsage{{id: id, uplink: volume.UplinkVolume, downlink: volume.DownlinkVolume}}}, "association removed during local release")
+				recordUndeliveredUsage(&pendingRequest{localSEID: session.LocalSEID, usage: []reportedUsage{{id: id, uplink: volume.UplinkVolume, downlink: volume.DownlinkVolume}}}, "association removed during local release")
 			}
 			conn.finishLocalReleaseLocked(release)
 			continue
@@ -326,13 +328,13 @@ func (conn *PfcpConnection) serviceLocalSessionReleases() {
 		ies = append(ies, release.reports[release.next:end]...)
 		// TS 29.244 V20.2.0 table 7.5.8.1-1 and clause 6.3.5.2:
 		// locally initiated PSDBU requires EPFAR at both functions.
-		if last && associationEPFAR(release.association) {
+		if last && associationEPFAR(assoc) {
 			ies = append(ies, ie.NewPFCPSRReqFlags(1))
 		}
-		report := message.NewSessionReportRequest(release.session.RemoteSEID, 0, ies...)
-		peer := &net.UDPAddr{IP: cloneIP(release.session.controlIP(conn)), Port: 8805}
+		report := message.NewSessionReportRequest(session.RemoteSEID, 0, ies...)
+		peer := &net.UDPAddr{IP: cloneIP(session.controlIP(conn)), Port: 8805}
 		socket := conn.socket()
-		wire, err := conn.prepareRequestContext(report, peer, release.session.Traced, socket, release.entity, release.association, release.session.LocalSEID)
+		wire, err := conn.prepareRequestContext(report, peer, session.Traced, socket, release.entity, assoc, session.LocalSEID)
 		if err != nil {
 			if !errors.Is(err, errTransactionCapacity) {
 				conn.failLocalReleaseLocked(release, err)
@@ -351,7 +353,7 @@ func (conn *PfcpConnection) serviceLocalSessionReleases() {
 		conn.transport.mu.Unlock()
 		release.next = end
 		release.inFlight = true
-		outgoing = append(outgoing, admittedRequest{wire, report.MessageType(), peer, socket, release.session.Traced})
+		outgoing = append(outgoing, admittedRequest{wire, report.MessageType(), peer, socket, session.Traced})
 	}
 	conn.stateMu.Unlock()
 	_ = conn.sendAdmitted(outgoing)
@@ -359,8 +361,8 @@ func (conn *PfcpConnection) serviceLocalSessionReleases() {
 
 func (conn *PfcpConnection) failLocalReleaseLocked(release *localSessionRelease, err error) {
 	release.failure = err
-	conn.terminalError = errors.Join(conn.terminalError, fmt.Errorf("local release of session %d: %w", release.session.LocalSEID, err))
-	log.Error().Err(err).Uint64("session", release.session.LocalSEID).Msg("Local release cannot complete")
+	conn.terminalError = errors.Join(conn.terminalError, fmt.Errorf("local release of session %d: %w", release.binding.session.LocalSEID, err))
+	log.Error().Err(err).Uint64("session", release.binding.session.LocalSEID).Msg("Local release cannot complete")
 	if conn.failures == nil {
 		conn.failures = make(chan error, 1)
 	}
@@ -375,6 +377,5 @@ func (conn *PfcpConnection) failLocalReleaseLocked(release *localSessionRelease,
 // restart observations invalidate even reports waiting for final counter grace.
 // TS 29.244 V20.2.0 clause 5.8.1; TS 23.007 V19.2.0 clause 19A.
 func (conn *PfcpConnection) indexLocalRelease(release *localSessionRelease, delta int) {
-	conn.addressReference(release.association, release.session.CPFSEIDIPv4.String(), delta)
-	conn.addressReference(release.association, release.session.CPFSEIDIPv6.String(), delta)
+	conn.indexSessionAddresses(release.binding.association, release.binding.session, delta)
 }

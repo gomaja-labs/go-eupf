@@ -90,7 +90,7 @@ func TestContextNotFoundCleanupCountsDetachedUsageOnce(t *testing.T) {
 				delete(assoc.Sessions, 11)
 			}
 			before := counterValue(t, PfcpUndeliveredUsage)
-			conn.reportCleanup = []reportCleanup{{request: &pendingRequest{association: assoc, localSEID: 11, usage: []reportedUsage{{id: 9, uplink: 12, downlink: 8}}}}}
+			conn.reportCleanup = []reportCleanup{{request: &pendingRequest{binding: conn.bindSessionLocked(assoc, session), localSEID: 11, usage: []reportedUsage{{id: 9, uplink: 12, downlink: 8}}}}}
 			conn.serviceReportCleanupLocked(time.Now())
 			conn.serviceReportCleanupLocked(time.Now())
 			if got := counterValue(t, PfcpUndeliveredUsage) - before; got != 20 {

@@ -101,7 +101,7 @@ func (conn *PfcpConnection) serviceEnhancedAssociationLocked(assoc *NodeAssociat
 		return nil
 	}
 	for _, release := range conn.localReleases {
-		if release.association == assoc {
+		if release.binding.association == assoc {
 			return nil
 		}
 	}

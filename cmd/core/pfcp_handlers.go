@@ -130,25 +130,9 @@ func (handlerMap PfcpHandlerMap) Handle(conn *PfcpConnection, buf []byte, addr *
 }
 
 func (handlerMap PfcpHandlerMap) handleMessage(conn *PfcpConnection, incomingMsg message.Message, buf []byte, addr *net.UDPAddr, local netip.AddrPort, contexts ...*NodeAssociation) error {
-	// TS 29.244 V20.2.0 clauses 6.4 and 7.6.5: discard unmatched responses.
-	var completed *pendingRequest
-	if !incomingMsg.IsRequest() {
-		completed = conn.takeResponse(incomingMsg.MessageType(), incomingMsg.Sequence(), addr)
-		if completed == nil {
-			return nil
-		}
-	}
-
 	handler, ok := handlerMap[incomingMsg.MessageType()]
-	if !ok {
-		conn.stateMu.Lock()
-		conn.completeRequestLocked(completed, requestResult{outcome: requestInvalid, err: errors.New("PFCP response has no procedure handler")})
-		conn.stateMu.Unlock()
-		return nil
-	} // Clause 7.6.4: discard unknown types before creating labels.
-	PfcpMessageRx.WithLabelValues(incomingMsg.MessageTypeName()).Inc()
 	var digest [32]byte
-	if incomingMsg.IsRequest() {
+	if ok && incomingMsg.IsRequest() {
 		var err error
 		digest, err = requestDigest(incomingMsg, buf)
 		if err != nil {
@@ -158,6 +142,22 @@ func (handlerMap PfcpHandlerMap) handleMessage(conn *PfcpConnection, incomingMsg
 	key := requestKey{peer: addr.String(), sequence: incomingMsg.Sequence(), typ: incomingMsg.MessageType()}
 	startTime := time.Now()
 	conn.stateMu.Lock()
+	// Match and complete under one state lock so a concurrent local release
+	// cannot miss the report. TS 29.244 V20.2.0 clauses 6.4 and 7.6.5.
+	var completed *pendingRequest
+	if !incomingMsg.IsRequest() {
+		completed = conn.takeResponse(incomingMsg.MessageType(), incomingMsg.Sequence(), addr)
+		if completed == nil {
+			conn.stateMu.Unlock()
+			return nil
+		}
+	}
+	if !ok {
+		conn.completeRequestLocked(completed, requestResult{outcome: requestInvalid, err: errors.New("PFCP response has no procedure handler")})
+		conn.stateMu.Unlock()
+		return nil
+	} // Clause 7.6.4: discard unknown types before creating labels.
+	PfcpMessageRx.WithLabelValues(incomingMsg.MessageTypeName()).Inc()
 	if conn.isClosed() {
 		conn.completeRequestLocked(completed, requestResult{outcome: requestCanceled, err: net.ErrClosed})
 		conn.stateMu.Unlock()
@@ -165,7 +165,7 @@ func (handlerMap PfcpHandlerMap) handleMessage(conn *PfcpConnection, incomingMsg
 	}
 	if completed != nil {
 		current := conn.GetAssociation(completed.associationID())
-		if (completed.association != nil || completed.typ == message.MsgTypeHeartbeatRequest) && current != completed.association {
+		if expected := completed.boundAssociation(); (expected != nil || completed.typ == message.MsgTypeHeartbeatRequest) && current != expected {
 			conn.completeRequestLocked(completed, requestResult{outcome: requestCanceled, err: errors.New("PFCP association replaced")})
 			conn.stateMu.Unlock()
 			return nil
@@ -245,8 +245,8 @@ func (handlerMap PfcpHandlerMap) handleMessage(conn *PfcpConnection, incomingMsg
 		if assoc != nil && incomingMsg.MessageType() != message.MsgTypeHeartbeatRequest {
 			handlerIdentity = assoc.ID
 		}
-		if completed != nil && completed.typ == message.MsgTypeHeartbeatRequest && completed.association != nil {
-			handlerIdentity = completed.association.ID
+		if completed != nil && completed.typ == message.MsgTypeHeartbeatRequest && completed.nodeAssociation != nil {
+			handlerIdentity = completed.nodeAssociation.ID
 		}
 		outgoing, trace, handlerErr = handler(conn, incomingMsg, handlerIdentity)
 		if handlerErr == nil {
@@ -277,7 +277,12 @@ func (handlerMap PfcpHandlerMap) handleMessage(conn *PfcpConnection, incomingMsg
 			current = assoc
 		}
 		if current != nil && activeAssociation(conn.associationByID(current.ID)) == current {
-			conn.cacheReply(key, digest, wire, entity, current.ID)
+			if deferred {
+				key.digest = digest
+				conn.deferReply(key, entity, waiting)
+			} else {
+				conn.cacheReply(key, digest, wire, entity, current.ID)
+			}
 		} else {
 			conn.discardReply(key, digest)
 		}
@@ -308,7 +313,7 @@ func (handlerMap PfcpHandlerMap) handleMessage(conn *PfcpConnection, incomingMsg
 	if deferred {
 		copied := *addr
 		copied.IP = append(net.IP(nil), addr.IP...)
-		go conn.completeUsageResponse(waiting, key, digest, &copied, entity, assoc, trace, startTime)
+		go conn.completeUsageResponse(waiting, key, &copied, trace, startTime)
 		return handlerErr
 	}
 	if wire != nil {
