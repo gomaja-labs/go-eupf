@@ -6,6 +6,48 @@ header spans before charging a PDU. GTP extension chains are bounded to sixteen
 headers. Decapsulation removes the measured span, including IPv4 options.
 TS 29.281 V19.2.0 clauses 5.1 and 5.2.1 define these envelopes.
 
+## Ingress policy
+
+The [startup settings](Configuration.md#ingress-policy) bind role masks to
+kernel interface indices. With no role map every interface retains all three
+roles. With explicit roles, UDP/2152 to the local N3 or N9 address requires
+the matching tunnel role. This includes Echo and unknown TEIDs. A mismatch
+drops before tunnel processing or N6 lookup. Only interfaces with `n6` run
+native downlink classification. Other native traffic follows the host path.
+A missing index in an explicit map grants no roles.
+
+When a FAR creates a tunnel to a local address, XDP preserves the original
+ingress index. A per-CPU flag grants N3 and N9 roles for that re-entry only.
+The entry program consumes the flag, and a failed tail call clears it.
+External packets cannot obtain these roles by copying the outer addresses.
+
+After PDR selection, terminating Access tunnels check the UE source on both
+the fast and filtered paths (RFC 2827 §3, RFC 3704 §2.1). Core tunnels,
+CP injection and GTP-U relays skip that check. The selected PDI's own UE
+address or prefix takes precedence. This lets one F-TEID branch by source
+prefix to different anchors (TS 23.501 V20.4.0 §5.6.4.3). A PDI without a
+UE address uses the session's exact IPv4 address and IPv6 prefix. Multiple
+addresses in one family are ambiguous for a terminating tunnel without its
+own address or for an explicit `assigned` filter. PFCP rejects those rules.
+
+A single-stack assignment excludes the other family. With no assignment,
+ordinary sources are unrestricted. IPv6 sources `::` and `fe80::/10` pass
+the source check only for destinations in `fe80::/10` or `ff02::/16`.
+This permits on-link Router Solicitation and Neighbor Discovery before
+allocation (RFC 4291 §§2.5.2, 2.5.6, 2.7, RFC 7346 §2, RFC 4861 §§4.1,
+4.3 and RFC 4862 §5.4.2). Other destinations, including global N6 addresses,
+cause a source-mismatch drop even before allocation. Explicit PDI predicates
+and routing checks still apply.
+
+After decapsulation the destination is checked against separate IPv4 and IPv6
+longest-prefix maps before routing. This includes inner GTP-U sent toward a
+protected tunnel network. The local IPv4 echo responder remains available.
+A buffered packet retains its source verdict from admission. The release FAR
+determines whether to relay it or enforce that verdict and the same protected
+prefixes as live forwarding. See [drop counters](metrics.md#ingress-policy-drops).
+
+## Packet processing
+
 An unknown extension requiring comprehension by the recipient generates a
 Supported Extension Headers Notification, with no subscriber-volume charge.
 Endpoint-only comprehension requirements do not prevent an intermediate N9
@@ -260,8 +302,8 @@ explicit resources return restoration failure Cause 86 only when no session coul
 charging flags are rejected. Native N6 PDIs support Core ingress and destination UE-IP lookup. Native
 source-address lookup, Access ingress without F-TEID, and forwarding without a
 return tunnel are rejected. GTP forwarding requires an Outer Header Removal IE.
-Core-side GTP ingress requires distinct N3 and N9 addresses; shared addresses
-cannot distinguish this match field. Only IPv4/UDP/GTP-U outer creation is
+Core-side GTP ingress requires distinct N3 and N9 addresses or a dedicated
+N9 role without N3. A shared address on a combined link selects Access. Only IPv4/UDP/GTP-U outer creation is
 supported. Spare bits are ignored; named unsupported controls are rejected.
 
 EPC and 5GC always advertise FTUP and allocate F-TEIDs in the UP function

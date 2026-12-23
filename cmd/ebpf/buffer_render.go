@@ -73,6 +73,9 @@ func bufferRenderInput(record BufferRecord, far uint32) []byte {
 	binary.LittleEndian.PutUint32(data[40:], uint32(len(record.Packet)))
 	binary.LittleEndian.PutUint16(data[48:], record.Marking)
 	data[50], data[51], data[52], data[53], data[54], data[55] = record.Kind, record.NR, record.SourceInterface, record.OuterRemoval, record.OuterRemovalPresent, record.ExtensionDeletion
+	if record.SourceMismatch {
+		data[61] = 1
+	}
 	copy(data[64:], record.Packet)
 	return data
 }

@@ -34,6 +34,18 @@ func (d configDecoder) Decode(data []byte, fields map[string]any) error {
 		return err
 	}
 	for key, value := range fields {
+		// A typed map keeps Viper from lowercasing interface names or
+		// splitting VLAN names at dots during reads and REST persistence.
+		if strings.EqualFold(key, "interface_roles") {
+			roles, err := decodeInterfaceRoles(reflect.TypeOf(value), reflect.TypeFor[map[string][]string](), value)
+			if err != nil {
+				return err
+			}
+			fields[key] = roles
+		}
+		if strings.EqualFold(key, "protected_prefixes") && value == nil {
+			return fmt.Errorf("protected_prefixes must not be null")
+		}
 		if strings.EqualFold(key, "pfcp_peers") && value == nil {
 			return fmt.Errorf("pfcp_peers must be an array, got null")
 		}
@@ -46,7 +58,7 @@ func (d configDecoder) Decode(data []byte, fields map[string]any) error {
 // checked afterwards by the common configuration validation, before startup.
 func unmarshalConfiguration(source *viper.Viper, target any) error {
 	return source.UnmarshalExact(target, func(options *mapstructure.DecoderConfig) {
-		hooks := []mapstructure.DecodeHookFunc{decodePFCPPeers, losslessUnsigned}
+		hooks := []mapstructure.DecodeHookFunc{decodePFCPPeers, decodeInterfaceRoles, losslessUnsigned}
 		if options.DecodeHook != nil {
 			hooks = append(hooks, options.DecodeHook)
 		}

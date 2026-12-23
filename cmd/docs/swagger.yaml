@@ -63,6 +63,12 @@ definitions:
         items:
           type: string
         type: array
+      interface_roles:
+        additionalProperties:
+          items:
+            type: string
+          type: array
+        type: object
       ip6_ra_prefix:
         type: string
       ip6_ra_support:
@@ -131,6 +137,10 @@ definitions:
         type: integer
       pfcp_response_retention:
         type: integer
+      protected_prefixes:
+        items:
+          type: string
+        type: array
       qci_dscp_mapping:
         additionalProperties:
           type: integer
@@ -748,6 +758,12 @@ definitions:
       fib_lookup_ip6_error_pass:
         type: integer
       fib_lookup_ip6_ok:
+        type: integer
+      interface_role_drops:
+        type: integer
+      protected_prefix_drops:
+        type: integer
+      spoofed_source_drops:
         type: integer
     type: object
   rest.XdpStats:

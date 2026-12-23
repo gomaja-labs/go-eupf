@@ -98,7 +98,11 @@ defaultEnv:
 
 # Additional environment variables (merged on top of defaultEnv).
 env: {}
+  # Omit roles to allow all three on every interface. Otherwise list each one.
   # UPF_INTERFACE_NAME: eth0,n6
+  # UPF_INTERFACE_ROLES: '{"eth0":["n3","n9"],"n6":["n6"]}'
+  # Protect N3, N4, N9 and management networks after decapsulation.
+  # UPF_PROTECTED_PREFIXES: "192.0.2.0/24,2001:db8:3::/64"
   # UPF_LOGGING_LEVEL: debug
   # UPF_PFCP_ADDRESS: ":8805"
   # UPF_PFCP_PEER_ALLOW_LIST: "192.0.2.10,192.0.2.11"
@@ -116,7 +120,9 @@ config:
   mountPath: /app/conf
   data: {}
     # config.yml: |
-    #   interface_name: eth0
+    #   interface_name: [eth0, n6]
+    #   interface_roles: {eth0: [n3, n9], n6: [n6]}
+    #   protected_prefixes: [192.0.2.0/24, '2001:db8:3::/64']
     #   max_sessions: 1024
     #   pfcp_replay_memory_mib: 96
     #   buffer_packets: 4096

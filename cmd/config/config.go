@@ -99,6 +99,9 @@ type UpfConfig struct {
 	PfcpMaxAssociations       uint32   `mapstructure:"pfcp_max_associations" json:"pfcp_max_associations"`
 	HeartbeatFailureGrace     uint32   `mapstructure:"heartbeat_failure_grace" json:"heartbeat_failure_grace"`
 
+	InterfaceRoles    map[string][]string `mapstructure:"interface_roles" json:"interface_roles"`
+	ProtectedPrefixes []string            `mapstructure:"protected_prefixes" json:"protected_prefixes"`
+
 	InterfaceName            []string       `mapstructure:"interface_name" json:"interface_name"`
 	XDPAttachMode            string         `mapstructure:"xdp_attach_mode" validate:"oneof=generic native offload" json:"xdp_attach_mode"`
 	ApiTLSCertFile           string         `mapstructure:"api_tls_cert_file" json:"api_tls_cert_file"`
@@ -173,6 +176,11 @@ func (c *UpfConfig) Clone() UpfConfig {
 	defer configMu.Unlock()
 	next := *c
 	next.InterfaceName = slices.Clone(c.InterfaceName)
+	next.InterfaceRoles = maps.Clone(c.InterfaceRoles)
+	for name, roles := range c.InterfaceRoles {
+		next.InterfaceRoles[name] = slices.Clone(roles)
+	}
+	next.ProtectedPrefixes = slices.Clone(c.ProtectedPrefixes)
 	next.PfcpPeerAllowList = slices.Clone(c.PfcpPeerAllowList)
 	next.PfcpPeers = slices.Clone(c.PfcpPeers)
 	for i := range next.PfcpPeers {
@@ -206,6 +214,8 @@ func defineFlags() {
 	pflag.String("config", commonConfigPathName, "Path to config file")
 	// pflags defaults are ignored in this setup
 	pflag.StringArray("iface", []string{}, "Interface list to bind XDP program to")
+	pflag.String("interface-roles", "{}", "JSON object mapping each attached interface to a list of n3, n6 and/or n9 roles")
+	pflag.StringSlice("protected-prefixes", nil, "IPv4 and IPv6 destination networks blocked after GTP-U decapsulation")
 	pflag.String("attach", "generic", "XDP attach mode")
 	pflag.String("api-tls-cert-file", "", "Management HTTPS certificate chain PEM file")
 	pflag.String("api-tls-key-file", "", "Management HTTPS private key PEM file")
@@ -316,6 +326,8 @@ func initCommonConfig() error {
 	configPath := pflag.Lookup("config").Value.String()
 	// Bind flag errors only when flag is nil, and we ignore empty cli args
 	_ = commonConfigV.BindPFlag("interface_name", pflag.Lookup("iface"))
+	_ = commonConfigV.BindPFlag("interface_roles", pflag.Lookup("interface-roles"))
+	_ = commonConfigV.BindPFlag("protected_prefixes", pflag.Lookup("protected-prefixes"))
 	_ = commonConfigV.BindPFlag("xdp_attach_mode", pflag.Lookup("attach"))
 	_ = commonConfigV.BindPFlag("api_tls_cert_file", pflag.Lookup("api-tls-cert-file"))
 	_ = commonConfigV.BindPFlag("api_tls_key_file", pflag.Lookup("api-tls-key-file"))
@@ -454,6 +466,12 @@ func (c *UpfConfig) ECNCapable(peer net.IP) bool {
 }
 
 func (c *UpfConfig) Validate() error {
+	if _, err := c.InterfaceRoleMasks(); err != nil {
+		return err
+	}
+	if _, err := c.ProtectedNetworks(); err != nil {
+		return err
+	}
 	if (c.N3IPv6Address == "") != (c.N9IPv6Address == "") {
 		return errors.New("configure both n3_ipv6_address and n9_ipv6_address for IPv6 tunnels")
 	}
@@ -612,7 +630,7 @@ func (c *UpfConfig) UpdateFile(params map[string]interface{}) error {
 	if path == "" {
 		path = commonConfigPathName
 	}
-	saved := viper.New()
+	saved := newCommonConfig()
 	saved.SetConfigFile(path)
 	if err := saved.ReadInConfig(); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("read selected config: %w", err)

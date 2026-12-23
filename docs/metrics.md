@@ -39,6 +39,18 @@ upf_xdp_pass     | The total number of passed packets
 upf_xdp_tx       | The total number of transmitted packets
 upf_xdp_redirect | The total number of redirected packets
 
+## Ingress policy drops
+
+These counters have no labels. The REST `route_stats` response exposes the
+same per-reason counts. A buffered packet is counted when the release action
+terminates the tunnel. A GTP-U relay skips the two inner IP checks.
+
+| Prometheus counter | REST field | Reason |
+| --- | --- | --- |
+| `upf_spoofed_source_drops_total` | `spoofed_source_drops` | Access source outside the selected PDR's assignment, a family mismatch, or an unspecified or link-local IPv6 source sent outside the allowed link scope |
+| `upf_protected_prefix_drops_total` | `protected_prefix_drops` | Decapsulated destination in a protected IPv4 or IPv6 network |
+| `upf_interface_role_drops_total` | `interface_role_drops` | Local GTP-U on an interface without the corresponding tunnel role |
+
 ## Packet metrics
 
 Various packet counters with `packet_type` label.

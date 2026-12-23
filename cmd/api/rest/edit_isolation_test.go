@@ -144,3 +144,25 @@ func TestEmptyListRemovesPeers(t *testing.T) {
 		t.Errorf("API view still lists %q after the peers were removed", got)
 	}
 }
+
+func TestInterfaceEditRespectsIngressPolicy(t *testing.T) {
+	t.Chdir(t.TempDir())
+	cfg := validEditConfig()
+	cfg.InterfaceName = []string{"access"}
+	cfg.InterfaceRoles = map[string][]string{"access": {"n3"}}
+	cfg.ProtectedPrefixes = []string{"192.0.2.0/24"}
+	h := NewApiHandler(nil, nil, nil, &cfg, nil, nil, nil)
+	router := h.InitRoutes()
+	out := postConfig(t, router, "/api/v1/config/dataplane_ebpf", `{"interface_name":["data"],"xdp_attach_mode":"generic"}`)
+	if out.Code != http.StatusBadRequest || !strings.Contains(out.Body.String(), "interface_roles") {
+		t.Fatalf("incompatible role edit: %d %s", out.Code, out.Body.String())
+	}
+	var shown config.UpfConfig
+	view := getConfig(t, router, "/api/v1/config")
+	if err := json.Unmarshal(view.Body.Bytes(), &shown); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(shown.InterfaceName, cfg.InterfaceName) || !slices.Equal(shown.InterfaceRoles["access"], []string{"n3"}) || !slices.Equal(shown.ProtectedPrefixes, cfg.ProtectedPrefixes) {
+		t.Fatal("GET lost ingress policy")
+	}
+}

@@ -254,6 +254,9 @@ func run(ctx context.Context, deadline func() time.Time) (runErr error) {
 		entrypointConfig.Ip6RaPrefixLength = uint16(ip6PrefixLength)
 	}
 
+	if err := bpfObjects.ConfigureIngress(&config.Conf, &entrypointConfig); err != nil {
+		return fmt.Errorf("configure ingress policy: %w", err)
+	}
 	if err := bpfObjects.GlobalConfig.Set(entrypointConfig); err != nil {
 		return fmt.Errorf("set dataplane global config: %w", err)
 	}

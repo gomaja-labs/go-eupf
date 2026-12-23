@@ -36,9 +36,13 @@ type UpfConfig struct {
 	PfcpReplayMemoryMiB       uint32   `json:"pfcp_replay_memory_mib" yaml:"pfcp_replay_memory_mib"`
 	// RestorationPeriod holds automatic UE IPv4 allocation and suppresses
 	// unknown-tunnel Error Indications for this many seconds after startup.
-	RestorationPeriod       uint32         `json:"restoration_period" yaml:"restoration_period"`
-	PfcpMaxAssociations     uint32         `json:"pfcp_max_associations" yaml:"pfcp_max_associations"`
-	HeartbeatFailureGrace   uint32         `json:"heartbeat_failure_grace" yaml:"heartbeat_failure_grace"`
+	RestorationPeriod     uint32 `json:"restoration_period" yaml:"restoration_period"`
+	PfcpMaxAssociations   uint32 `json:"pfcp_max_associations" yaml:"pfcp_max_associations"`
+	HeartbeatFailureGrace uint32 `json:"heartbeat_failure_grace" yaml:"heartbeat_failure_grace"`
+
+	InterfaceRoles    map[string][]string `json:"interface_roles" yaml:"interface_roles"`
+	ProtectedPrefixes []string            `json:"protected_prefixes" yaml:"protected_prefixes"`
+
 	InterfaceName           []string       `json:"interface_name" yaml:"interface_name"`
 	XDPAttachMode           string         `json:"xdp_attach_mode" yaml:"xdp_attach_mode"`
 	ApiAllowedOrigins       []string       `json:"api_allowed_origins" yaml:"api_allowed_origins"`

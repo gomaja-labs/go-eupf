@@ -208,7 +208,8 @@ func TestDatapathEveryDownlinkQERApplies(t *testing.T) {
 
 func TestDatapathCoreGTPIngressUsesN9Address(t *testing.T) {
 	b := loadDatapath(t)
-	if err := b.PutPdrUplink(10, PdrInfo{PdrID: 1, Precedence: ^uint32(0), FarId: 1, OuterHeaderRemovalPresent: true, SourceInterfacePresent: true, SourceInterface: 1}); err != nil {
+	// On Core ingress the assigned UE address is the destination.
+	if err := b.PutPdrUplink(10, PdrInfo{PdrID: 1, Precedence: ^uint32(0), FarId: 1, OuterHeaderRemovalPresent: true, SourceInterfacePresent: true, SourceInterface: 1, AssignedIPv4: net.IP{198, 51, 100, 2}}); err != nil {
 		t.Fatal(err)
 	}
 	n3 := gtpDatapath(t, udpDatapath(t, false), nil, 0x30, false)
@@ -233,8 +234,10 @@ func TestDatapathAssignedSDFMatchesTerminalAddressSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	filter := anyDatapathFilter(SDFProtocolAny)
-	filter.DstAddress.Type = 3
-	p := PdrInfo{PdrID: 1, FarId: 1, OuterHeaderRemovalPresent: true, AssignedIPv4: net.ParseIP("198.51.100.2"), AssignedIPv6: net.ParseIP("2001:db8::"), AssignedIPv6Mask: net.CIDRMask(64, 128), SdfFilter: []SdfFilter{filter}}
+	// TS 29.244 §5.2.1A. On uplink the UE is the source. Keep a
+	// separate destination predicate on CP-injected traffic below.
+	filter.SrcAddress.Type = 3
+	p := PdrInfo{PdrID: 1, FarId: 1, OuterHeaderRemovalPresent: true, AssignedIPv4: net.ParseIP("198.51.100.1"), AssignedIPv6: net.ParseIP("2001:db8::"), AssignedIPv6Mask: net.CIDRMask(64, 128), SdfFilter: []SdfFilter{filter}}
 	check := func(v6 bool, drop bool) {
 		t.Helper()
 		action, _ := runDatapath(t, b, gtpDatapath(t, udpDatapath(t, v6), nil, 0x30, false))
@@ -242,6 +245,14 @@ func TestDatapathAssignedSDFMatchesTerminalAddressSet(t *testing.T) {
 			t.Fatalf("v6=%v action=%d wantDrop=%v", v6, action, drop)
 		}
 	}
+	if err := b.PutPdrUplink(10, p); err != nil {
+		t.Fatal(err)
+	}
+	check(false, false)
+	check(true, false)
+	p.SourceInterfacePresent, p.SourceInterface = true, 3
+	p.SdfFilter[0].SrcAddress.Type, p.SdfFilter[0].DstAddress.Type = 0, 3
+	p.AssignedIPv4 = net.ParseIP("198.51.100.2")
 	if err := b.PutPdrUplink(10, p); err != nil {
 		t.Fatal(err)
 	}

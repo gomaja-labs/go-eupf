@@ -8,7 +8,15 @@ import (
 	"github.com/cilium/ebpf"
 )
 
+type IpEntrypointIpv4PrefixKey struct {
+	PrefixLength uint32
+	Address      uint32
+}
+
 type IpEntrypointObjects struct {
+	InterfaceRoles            *ebpf.Map
+	ProtectedIp4              *ebpf.Map
+	ProtectedIp6              *ebpf.Map
 	SessionActivity           *ebpf.Map
 	BufferToken               *ebpf.Map
 	BufferGenericIngress      *ebpf.Map
@@ -45,7 +53,8 @@ type IpEntrypointDataplaneConfig struct {
 	TraceOut          uint8
 	TraceBlocked      uint8
 	Ip6RaSupport      uint8
-	_                 [4]byte
+	RolesConfigured   uint8
+	_                 [3]byte
 	Ip6RaPrefix       [16]byte /* uint128 */
 	Ip6RaPrefixLength uint16
 	N3Ipv6Address     [16]byte
@@ -193,6 +202,9 @@ type IpEntrypointRouteStat struct {
 	FibLookupIp6Ok        uint64
 	FibLookupIp6ErrorDrop uint64
 	FibLookupIp6ErrorPass uint64
+	SpoofedSourceDrops    uint64
+	ProtectedPrefixDrops  uint64
+	InterfaceRoleDrops    uint64
 }
 
 func LoadIpEntrypoint() (*ebpf.CollectionSpec, error) {
