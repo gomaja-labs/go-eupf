@@ -19,7 +19,9 @@ func TestMandatoryValidationUsesFirstOccurrence(t *testing.T) {
 		{"update FAR", ie.NewUpdateFAR(ie.New(ie.FARID, nil), ie.NewFARID(1)), ie.FARID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			failure := validateRule(tc.rule)
+			v := validatedRequest{point: N4PFCPKeyName, profile: DefaultProfile{}}
+			v.rule(tc.rule, mandatory)
+			failure := v.failure
 			if failure == nil || failure.offending != tc.offending || failure.cause != ie.CauseMandatoryIEIncorrect {
 				t.Fatalf("first incorrect IE ignored: %v", failure)
 			}

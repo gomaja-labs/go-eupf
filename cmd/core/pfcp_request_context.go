@@ -21,6 +21,7 @@ import (
 // belong to one frame and are resolved under stateMu before replay admission.
 // A session binding can move on retention. This association snapshot cannot.
 type RequestContext struct {
+	validated        *validatedRequest
 	peer             netip.AddrPort
 	socket           *net.UDPConn
 	raw              syscall.RawConn
@@ -75,18 +76,63 @@ func messageNodeID(msg message.Message) *ie.IE {
 	return nil
 }
 
+// Direct procedure callers may not have passed through datagram dispatch.
+func (ctx *RequestContext) validateRequest(conn *PfcpConnection, msg message.Message) *requestIEError {
+	if ctx.validated == nil {
+		ctx.validated, _ = normalizeRequest(msg, conn.referencePoint, conn.profile)
+	}
+	return ctx.validated.failure
+}
+
+func (ctx RequestContext) responseSEID(msg message.Message) uint64 {
+	if msg.MessageType() == message.MsgTypeSessionEstablishmentRequest {
+		return ctx.validated.cpSEID()
+	}
+	if ctx.association != nil {
+		if session := ctx.association.Sessions[msg.SEID()]; session != nil {
+			return session.RemoteSEID
+		}
+	}
+	return 0
+}
+
 func (ctx *RequestContext) bind(conn *PfcpConnection, msg message.Message, bound *NodeAssociation) {
+	if msg.IsRequest() && ctx.validated == nil {
+		ctx.validated, _ = normalizeRequest(msg, conn.referencePoint, conn.profile)
+	}
 	source := ctx.peer.Addr().String()
-	ctx.association = conn.associationForMessage(msg, source)
+	if ctx.validated != nil && messageNodeID(msg) != nil {
+		ctx.nodeID = ctx.validated.nodeID
+	} else if node, err := messageNodeID(msg).NodeID(); err == nil {
+		ctx.nodeID = nodeIDText(node)
+	}
+	switch msg.(type) {
+	case *message.SessionEstablishmentRequest, *message.AssociationSetupRequest, *message.AssociationUpdateRequest, *message.AssociationReleaseRequest:
+		ctx.association = activeAssociation(conn.associationByID(ctx.nodeID))
+	default:
+		ctx.association = conn.associationForMessage(msg, source)
+	}
 	if ctx.association == nil && bound != nil && activeAssociation(conn.associationByID(bound.ID)) == bound {
 		ctx.association = bound
 	}
-	if node, err := messageNodeID(msg).NodeID(); err == nil {
-		ctx.nodeID = nodeIDText(node)
-	} else if ctx.association != nil {
+	if messageNodeID(msg) == nil && ctx.association != nil {
 		ctx.nodeID = ctx.association.ID
 	}
-	ctx.entity = conn.incomingEntity(msg, source)
+	ctx.entity = source
+	if _, ok := msg.(*message.SessionEstablishmentRequest); ok {
+		if ctx.validated != nil && ctx.validated.cp != nil {
+			cp := ctx.validated.cp
+			ctx.entity = entityAddresses(cp.IPv4Address, cp.IPv6Address, source)
+		}
+	} else if _, ok := msg.(*message.HeartbeatRequest); ok {
+		if ctx.validated.heartbeatSource != "" {
+			ctx.entity = ctx.validated.heartbeatSource
+		}
+	} else if ctx.association != nil {
+		if entity := ctx.association.sessionEntities[msg.SEID()]; entity != "" {
+			ctx.entity = entity
+		}
+	}
 }
 
 // TS 29.244 V20.2.0 §§5.8.1 and 8.2.38. The source policy is local.
@@ -114,7 +160,7 @@ func (ctx RequestContext) validatePeer(conn *PfcpConnection, msg message.Message
 	switch m := msg.(type) {
 	case *message.SessionModificationRequest:
 		if m.NodeID != nil {
-			if _, err := m.NodeID.NodeID(); err != nil || ctx.association != nil && ctx.association.ID != ctx.nodeID {
+			if ctx.association != nil && ctx.association.ID != ctx.nodeID {
 				return errors.New("PFCP modification Node ID differs from session owner")
 			}
 		}
@@ -160,7 +206,7 @@ func (conn *PfcpConnection) permitsResponse(req *pendingRequest, msg message.Mes
 // The one-hour skew limit is local admission policy. Setup timestamps never
 // participate in restart detection (TS 23.007 V19.2.0 §19A). Release has no
 // timestamp field, but an unexpected IE must not bypass the guard.
-func futureRecovery(msg message.Message, now time.Time) bool {
+func (ctx RequestContext) futureRecovery(msg message.Message, now time.Time) bool {
 	var stamp *ie.IE
 	var extra []*ie.IE
 	switch m := msg.(type) {
@@ -182,7 +228,11 @@ func futureRecovery(msg message.Message, now time.Time) bool {
 		return false
 	}
 	limit := now.Add(time.Hour)
-	if value, err := stamp.RecoveryTimeStamp(); err == nil && value.After(limit) {
+	if ctx.validated != nil {
+		if ctx.validated.recovery.After(limit) {
+			return true
+		}
+	} else if value, err := stamp.RecoveryTimeStamp(); err == nil && value.After(limit) {
 		return true
 	}
 	for _, field := range extra {

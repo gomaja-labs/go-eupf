@@ -24,27 +24,8 @@ import (
 // replaceAssociation is called under stateMu. An association is identified by
 // Node ID, even when Setup arrives from a different PFCP entity/IP address.
 // TS 29.244 V20.2.0 clause 6.2.6.2.2 and Table 7.4.4.1-2.
-func (conn *PfcpConnection) replaceAssociation(id string, source netip.Addr, retention, features *ie.IE) (bool, error) {
+func (conn *PfcpConnection) replaceAssociation(id string, source netip.Addr, retainedEntities []string, features []byte) (bool, error) {
 	addr := source.String()
-	var retainedEntities []string
-	if retention != nil {
-		fields, err := retention.PFCPSessionRetentionInformation()
-		if err != nil {
-			return false, fmt.Errorf("session retention: %w", err)
-		}
-		for _, entity := range fields.CPPFCPEntityIPAddress {
-			fields, err := entity.CPPFCPEntityIPAddress()
-			if err != nil {
-				continue // Clause 7.6.8: ignore a semantically invalid optional child.
-			}
-			if fields.IPv4Address != nil {
-				retainedEntities = append(retainedEntities, fields.IPv4Address.String())
-			}
-			if fields.IPv6Address != nil {
-				retainedEntities = append(retainedEntities, fields.IPv6Address.String())
-			}
-		}
-	}
 	destination := addr
 	// An IP Node ID carries no zone (TS 29.244 V20.2.0 §8.2.38).
 	// Keep the incoming interface when the destination is the source.
@@ -54,9 +35,7 @@ func (conn *PfcpConnection) replaceAssociation(id string, source netip.Addr, ret
 	fresh := NewNodeAssociation(id, destination)
 	fresh.setupSource = addr
 	fresh.UPFeatures = append([]byte(nil), conn.featuresOctets...)
-	if value, err := features.CPFunctionFeatures(); err == nil {
-		fresh.CPFeatures = append([]byte(nil), value...)
-	}
+	fresh.CPFeatures = slices.Clone(features)
 	fresh.nextHeartbeat = time.Now().Add(conn.heartbeatInterval())
 	replaces := false
 	for _, old := range conn.NodeAssociations {
@@ -82,7 +61,7 @@ func (conn *PfcpConnection) replaceAssociation(id string, source netip.Addr, ret
 			if entity == "" {
 				entity = old.Addr
 			}
-			keep := retention != nil && old.ID == id && len(retainedEntities) == 0
+			keep := retainedEntities != nil && old.ID == id && len(retainedEntities) == 0
 			for _, candidate := range retainedEntities {
 				if entityContains(entity, candidate) && old.ID == id {
 					keep = true
@@ -114,7 +93,7 @@ func (conn *PfcpConnection) replaceAssociation(id string, source netip.Addr, ret
 	}
 	// PSREI confirms that the requested retention operation succeeded, including
 	// a request for an empty set of existing sessions.
-	return retained || (replaces && retention != nil), nil
+	return retained || (replaces && retainedEntities != nil), nil
 }
 
 const maxIdleRecoveries = 1024
@@ -434,16 +413,6 @@ func cloneSdfFilter(filter ebpf.SdfFilter) ebpf.SdfFilter {
 	return filter
 }
 
-// A session belongs to the CP PFCP entity in its CP F-SEID, not necessarily the
-// source IP of a NATed datagram. TS 29.244 Table 7.4.4.1-2; TS 23.007 clause 19A.
-func sessionEntity(request *message.SessionEstablishmentRequest, fallback string) string {
-	fields, err := request.CPFSEID.FSEID()
-	if err != nil {
-		return fallback
-	}
-	return entityAddresses(fields.IPv4Address, fields.IPv6Address, fallback)
-}
-
 // Internal entity keys contain one or two canonical IP addresses, separated by
 // a space (which cannot occur in an IP literal). The same key travels with a
 // session's replay outcomes and pending requests. Never compare a heartbeat's
@@ -468,59 +437,8 @@ func entityContains(entity, address string) bool {
 	}
 	return false
 }
-func (conn *PfcpConnection) rememberSessionEntity(request, response message.Message, peer string) {
-	assoc := conn.associationForMessage(request, peer)
-	if assoc == nil {
-		return
-	}
-	if deleted, ok := request.(*message.SessionDeletionRequest); ok {
-		if assoc.Sessions[deleted.SEID()] == nil {
-			delete(assoc.sessionEntities, deleted.SEID())
-		}
-		return
-	}
-	req, ok := request.(*message.SessionEstablishmentRequest)
-	if !ok {
-		return
-	}
-	reply, ok := response.(*message.SessionEstablishmentResponse)
-	if !ok {
-		return
-	}
-	cause, err := reply.Cause.Cause()
-	if err != nil || cause != ie.CauseRequestAccepted {
-		return
-	}
-	fields, err := reply.UPFSEID.FSEID()
-	if err == nil && assoc.Sessions[fields.SEID] != nil {
-		assoc.sessionEntities[fields.SEID] = sessionEntity(req, peer)
-	}
-}
-
 func (conn *PfcpConnection) forgetEntityTransactions(associationID, entity string) {
 	conn.forgetPeerTransactions(associationID, false, entity, nil)
-}
-func (conn *PfcpConnection) incomingEntity(msg message.Message, peer string) string {
-	switch request := msg.(type) {
-	case *message.SessionEstablishmentRequest:
-		return sessionEntity(request, peer)
-	case *message.HeartbeatRequest:
-		fields, err := request.SourceIPAddress.SourceIPAddress()
-		if err == nil {
-			if fields.IPv4Address != nil {
-				return fields.IPv4Address.String()
-			}
-			if fields.IPv6Address != nil {
-				return fields.IPv6Address.String()
-			}
-		}
-	}
-	if assoc := conn.associationForMessage(msg, peer); assoc != nil {
-		if entity := assoc.sessionEntities[msg.SEID()]; entity != "" {
-			return entity
-		}
-	}
-	return peer
 }
 
 // associationForMessage resolves protocol identity before looking at the source.
@@ -591,15 +509,6 @@ func (conn *PfcpConnection) sessionAssociation(seid uint64) *NodeAssociation {
 		}
 	}
 	return nil
-}
-
-// responseSEID also resolves requests from a different admitted CP address.
-// TS 29.244 V20.2.0 clause 7.2.2.4.2: unknown session context uses zero.
-func (conn *PfcpConnection) responseSEID(request message.Message, peer string) uint64 {
-	if assoc := conn.associationForMessage(request, peer); assoc != nil {
-		return conn.peerSEID(request, assoc.ID)
-	}
-	return conn.peerSEID(request, "")
 }
 
 func activeAssociation(assoc *NodeAssociation) *NodeAssociation {

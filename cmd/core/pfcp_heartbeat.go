@@ -13,13 +13,11 @@ import (
 
 func HandlePfcpHeartbeatRequest(conn *PfcpConnection, msg message.Message, ctx RequestContext) (message.Message, bool, error) {
 	hbreq := msg.(*message.HeartbeatRequest)
-	ts, err := hbreq.RecoveryTimeStamp.RecoveryTimeStamp()
-	if err != nil {
-		log.Warn().Msgf("Got Heartbeat Request with invalid TS: %s, from: %s", err, ctx.peer)
-		return nil, true, err
-	} else {
-		log.Debug().Msgf("Got Heartbeat Request with TS: %s, from: %s", ts, ctx.peer)
+	if failure := ctx.validateRequest(conn, msg); failure != nil {
+		return nil, true, failure
 	}
+	ts := ctx.validated.recovery
+	log.Debug().Msgf("Got Heartbeat Request with TS: %s, from: %s", ts, ctx.peer)
 
 	// TS 29.244 V20.2.0 clause 6.2.2.2: answer even unknown peers.
 	// Untrusted stamps cannot mutate

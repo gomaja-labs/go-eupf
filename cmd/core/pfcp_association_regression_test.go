@@ -163,16 +163,14 @@ func TestAssociationReleaseUsesNodeID(t *testing.T) {
 	}
 }
 func TestPartialRetentionUsesSessionControlEntity(t *testing.T) {
-	conn := newProtocolConnection(t)
+	conn := sessionLimitConnection(t, 1, nil, nil)
 	associationSetup(t, conn, "127.0.0.1", 1)
 	peer := transactionPeer(t)
-	conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeSessionEstablishmentRequest: func(conn *PfcpConnection, msg message.Message, addr RequestContext) (message.Message, bool, error) {
-		addr.association.Sessions[3] = NewSession(3, 4, "", "", false)
-		return message.NewSessionEstablishmentResponse(4, msg.Sequence(), ie.NewNodeIDFQDN("upf.example"), ie.NewCause(ie.CauseRequestAccepted), ie.NewFSEID(3, net.ParseIP("127.0.0.1"), nil)), false, nil
-	}}
-	request := message.NewSessionEstablishmentRequest(0, 2, ie.NewNodeIDFQDN("synthetic.example"), ie.NewFSEID(4, net.ParseIP("192.0.2.10"), nil), ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(1), ie.NewPDI(ie.NewSourceInterface(0))), ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(1)))
-	conn.Handle(protocolWire(t, request), peer.LocalAddr().(*net.UDPAddr))
-	_ = readTransaction(t, peer)
+	request := sessionLimitRequest("synthetic.example", 2, 1)
+	request.CPFSEID = ie.NewFSEID(4, net.ParseIP("192.0.2.10"), nil)
+	if cause := pipelineCause(t, sessionLimitExchange(t, conn, peer, request)); cause != ie.CauseRequestAccepted {
+		t.Fatalf("establish session: cause %d", cause)
+	}
 	response := associationSetup(t, conn, "127.0.0.1", 3, ie.NewPFCPSessionRetentionInformation(ie.NewCPPFCPEntityIPAddress(net.ParseIP("192.0.2.10"), nil)))
 	if conn.GetSessionCount() != 1 || !response.PFCPASRspFlags.HasPSREI() {
 		t.Fatal("retention ignored the CP F-SEID's PFCP entity address")

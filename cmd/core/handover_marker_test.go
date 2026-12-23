@@ -160,19 +160,19 @@ func TestUnknownOuterRemovalUsesMandatoryIEIncorrect(t *testing.T) {
 	// TS 29.244 V20.2.0 Table 8.2.64-1. GTP-U removal supports
 	// IPv4 (0), IPv6 (1) and either family (6).
 	for _, description := range []uint8{0, 1, 6} {
-		if err := validateOuterRemoval(ie.NewOuterHeaderRemoval(description)); err != nil {
+		if err := new(ruleViews).validateOuterRemoval(ie.NewOuterHeaderRemoval(description)); err != nil {
 			t.Fatalf("GTP-U description %d: %v", description, err)
 		}
 	}
 	for _, description := range []uint8{9, 255} {
-		fields := ruleFailureIEs(validateOuterRemoval(ie.New(ie.OuterHeaderRemoval, []byte{description})))
+		fields := ruleFailureIEs(new(ruleViews).validateOuterRemoval(ie.New(ie.OuterHeaderRemoval, []byte{description})))
 		cause, err := fields[0].Cause()
 		if err != nil || cause != ie.CauseMandatoryIEIncorrect {
 			t.Fatalf("description %d: cause=%d err=%v", description, cause, err)
 		}
 	}
 	for _, description := range []uint8{2, 3, 4, 5, 7, 8} {
-		fields := ruleFailureIEs(validateOuterRemoval(ie.NewOuterHeaderRemoval(description)))
+		fields := ruleFailureIEs(new(ruleViews).validateOuterRemoval(ie.NewOuterHeaderRemoval(description)))
 		cause, err := fields[0].Cause()
 		if err != nil || cause != ie.CauseServiceNotSupported {
 			t.Fatalf("assigned unsupported description %d: cause=%d err=%v", description, cause, err)

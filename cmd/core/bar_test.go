@@ -272,3 +272,15 @@ func FuzzBARPlanning(f *testing.F) {
 		}
 	})
 }
+
+func createBAR(session *Session, value *ie.IE) error {
+	return new(ruleViews).createBARWithExtendedParameters(session, value, true)
+}
+
+func updateBAR(session *Session, value *ie.IE) error {
+	return new(ruleViews).updateBAR(session, value)
+}
+
+func removeBAR(session *Session, value *ie.IE) error {
+	return new(ruleViews).removeBAR(session, value)
+}

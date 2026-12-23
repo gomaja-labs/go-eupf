@@ -28,11 +28,11 @@ type bufferingActionRule struct {
 	dlPacketCountPresent bool
 }
 
-func bufferingRuleID(value *ie.IE) (uint8, error) {
-	if err := requireIEs(requiredIE{ie.BARID, value}); err != nil {
-		return 0, err
+func (views *ruleViews) bufferingRuleID(value *ie.IE) (uint8, error) {
+	if value == nil {
+		return 0, missingIE(mandatory, ie.BARID)
 	}
-	id, err := value.BARID()
+	id, err := cachedRuleView(views, value, (*ie.IE).BARID)
 	if err != nil {
 		return 0, invalidRequestIE(ie.BARID, err)
 	}
@@ -41,11 +41,11 @@ func bufferingRuleID(value *ie.IE) (uint8, error) {
 
 // BAR state is immutable after publication. Null optional IEs remove a
 // provisioned parameter; absence preserves it (TS 29.244 V20.2.0 clause 5.6.3).
-func applyBARParameters(bar *bufferingActionRule, delay, count, duration, dlCount *ie.IE) error {
+func (views *ruleViews) applyBARParameters(bar *bufferingActionRule, delay, count, duration, dlCount *ie.IE) error {
 	if delay != nil {
 		bar.notificationDelay = 0
 		if !isNullIE(delay) {
-			value, err := delay.DownlinkDataNotificationDelay()
+			value, err := cachedRuleView(views, delay, (*ie.IE).DownlinkDataNotificationDelay)
 			if err != nil {
 				return invalidRequestIE(ie.DownlinkDataNotificationDelay, err)
 			}
@@ -55,7 +55,7 @@ func applyBARParameters(bar *bufferingActionRule, delay, count, duration, dlCoun
 	if count != nil {
 		bar.packetCount, bar.packetCountPresent = 0, !isNullIE(count)
 		if bar.packetCountPresent {
-			value, err := count.SuggestedBufferingPacketsCount()
+			value, err := cachedRuleView(views, count, (*ie.IE).SuggestedBufferingPacketsCount)
 			if err != nil {
 				return invalidRequestIE(ie.SuggestedBufferingPacketsCount, err)
 			}
@@ -65,7 +65,7 @@ func applyBARParameters(bar *bufferingActionRule, delay, count, duration, dlCoun
 	if duration != nil {
 		bar.duration, bar.durationPresent = 0, !isNullIE(duration)
 		if bar.durationPresent {
-			value, err := duration.DLBufferingDuration()
+			value, err := cachedRuleView(views, duration, (*ie.IE).DLBufferingDuration)
 			if err != nil {
 				return invalidRequestIE(ie.DLBufferingDuration, err)
 			}
@@ -76,7 +76,7 @@ func applyBARParameters(bar *bufferingActionRule, delay, count, duration, dlCoun
 		if isNullIE(dlCount) {
 			bar.dlPacketCount, bar.dlPacketCountPresent = 0, false
 		} else {
-			value, err := dlCount.DLBufferingSuggestedPacketCount()
+			value, err := cachedRuleView(views, dlCount, (*ie.IE).DLBufferingSuggestedPacketCount)
 			if err != nil {
 				// TS 29.244 V20.2.0 clause 7.6.8 and tables 7.5.2.6-1,
 				// 7.5.4.11-1, 7.5.9.2-1: this child is optional. Treat an
@@ -115,13 +115,17 @@ func storeBAR(session *Session, bar *bufferingActionRule, durationUpdated bool) 
 // stageSessionBAR applies BAR instructions to a private candidate only.
 // TS 29.244 V20.2.0 tables 7.5.2.6-1, 7.5.4.11-1, 7.5.4.12-1, 7.5.9.2-1.
 func stageSessionBAR(session *Session, request any) error {
+	return stageValidatedBAR(session, request, nil)
+}
+
+func stageValidatedBAR(session *Session, request any, views *ruleViews) error {
 	candidate := *session
 	var err error
 	switch req := request.(type) {
 	case *message.SessionEstablishmentRequest:
-		err = createBARWithExtendedParameters(&candidate, req.CreateBAR, false)
+		err = views.createBARWithExtendedParameters(&candidate, req.CreateBAR, false)
 	case *message.SessionModificationRequest:
-		if err = removeBAR(&candidate, req.RemoveBAR); err == nil {
+		if err = views.removeBAR(&candidate, req.RemoveBAR); err == nil {
 			if req.RemoveBAR != nil {
 				// Clause 6.3.3.3 removes associations to the deleted BAR.
 				candidate.FARs = maps.Clone(session.FARs)
@@ -130,13 +134,13 @@ func stageSessionBAR(session *Session, request any) error {
 					candidate.FARs[id] = far
 				}
 			}
-			err = createBAR(&candidate, req.CreateBAR)
+			err = views.createBARWithExtendedParameters(&candidate, req.CreateBAR, true)
 		}
 		if err == nil {
-			err = updateBAR(&candidate, req.UpdateBAR)
+			err = views.updateBAR(&candidate, req.UpdateBAR)
 		}
 	case *message.SessionReportResponse:
-		err = updateBAR(&candidate, req.UpdateBAR)
+		err = views.updateBAR(&candidate, req.UpdateBAR)
 	}
 	if err != nil {
 		return err
@@ -146,7 +150,7 @@ func stageSessionBAR(session *Session, request any) error {
 	return nil
 }
 
-func retainBARReference(value *ie.IE, far *SFarInfo) error {
+func (views *ruleViews) retainBARReference(value *ie.IE, far *SFarInfo) error {
 	if value == nil {
 		return nil
 	}
@@ -154,7 +158,7 @@ func retainBARReference(value *ie.IE, far *SFarInfo) error {
 		far.BARID = nil
 		return nil
 	}
-	id, err := bufferingRuleID(value)
+	id, err := views.bufferingRuleID(value)
 	if err != nil {
 		return err
 	}
@@ -171,19 +175,15 @@ func validateBARReferences(session *Session) error {
 	return nil
 }
 
-func createBAR(session *Session, value *ie.IE) error {
-	return createBARWithExtendedParameters(session, value, true)
-}
-
-func createBARWithExtendedParameters(session *Session, value *ie.IE, extended bool) error {
+func (views *ruleViews) createBARWithExtendedParameters(session *Session, value *ie.IE, extended bool) error {
 	if value == nil {
 		return nil
 	}
-	fields, err := value.CreateBAR()
+	fields, err := cachedRuleView(views, value, (*ie.IE).CreateBAR)
 	if err != nil {
 		return err
 	}
-	id, err := bufferingRuleID(fields.BARID)
+	id, err := views.bufferingRuleID(fields.BARID)
 	if err != nil {
 		return err
 	}
@@ -201,20 +201,20 @@ func createBARWithExtendedParameters(session *Session, value *ie.IE, extended bo
 	if !extended {
 		duration, dlCount = nil, nil
 	}
-	if err := applyBARParameters(bar, fields.DownlinkDataNotificationDelay, fields.SuggestedBufferingPacketsCount, duration, dlCount); err != nil {
+	if err := views.applyBARParameters(bar, fields.DownlinkDataNotificationDelay, fields.SuggestedBufferingPacketsCount, duration, dlCount); err != nil {
 		return &ruleFailure{ie.RuleIDTypeBAR, uint32(id), err}
 	}
 	return storeBAR(session, bar, duration != nil)
 }
 
-func updateBAR(session *Session, value *ie.IE) error {
+func (views *ruleViews) updateBAR(session *Session, value *ie.IE) error {
 	if value == nil {
 		return nil
 	}
 	var idIE, delay, count, duration, dlCount *ie.IE
 	switch value.Type {
 	case ie.UpdateBARWithinSessionModificationRequest:
-		fields, err := value.UpdateBARWithinSessionModificationRequest()
+		fields, err := cachedRuleView(views, value, (*ie.IE).UpdateBARWithinSessionModificationRequest)
 		if err != nil {
 			return err
 		}
@@ -235,7 +235,7 @@ func updateBAR(session *Session, value *ie.IE) error {
 		return &ie.InvalidTypeError{Type: value.Type}
 	}
 
-	id, err := bufferingRuleID(idIE)
+	id, err := views.bufferingRuleID(idIE)
 	if err != nil {
 		return err
 	}
@@ -243,21 +243,21 @@ func updateBAR(session *Session, value *ie.IE) error {
 		return &ruleFailure{ie.RuleIDTypeBAR, uint32(id), fmt.Errorf("BAR %d does not exist: %w", id, ErrSessionNotFound)}
 	}
 	bar := *session.bar
-	if err := applyBARParameters(&bar, delay, count, duration, dlCount); err != nil {
+	if err := views.applyBARParameters(&bar, delay, count, duration, dlCount); err != nil {
 		return &ruleFailure{ie.RuleIDTypeBAR, uint32(id), err}
 	}
 	return storeBAR(session, &bar, duration != nil)
 }
 
-func removeBAR(session *Session, value *ie.IE) error {
+func (views *ruleViews) removeBAR(session *Session, value *ie.IE) error {
 	if value == nil {
 		return nil
 	}
-	fields, err := value.RemoveBAR()
+	fields, err := cachedRuleView(views, value, (*ie.IE).RemoveBAR)
 	if err != nil {
 		return err
 	}
-	id, err := bufferingRuleID(fields.BARID)
+	id, err := views.bufferingRuleID(fields.BARID)
 	if err != nil {
 		return err
 	}

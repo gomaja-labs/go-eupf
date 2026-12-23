@@ -18,9 +18,6 @@ func TestSessionEstablishmentRecoveryUsesCPAddressAndRejectsStale(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if reply != nil {
-			conn.rememberSessionEntity(req, reply, peer)
-		}
 		return reply
 	}
 	if send(1, 20) == nil {

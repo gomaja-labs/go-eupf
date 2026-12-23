@@ -76,14 +76,14 @@ func (pdrContext *PDRCreationContext) extractPDR(pdr *ie.IE, spdrInfo *SPDRInfo)
 		spdrInfo.PdrInfo.SessionID = pdrContext.Session.LocalSEID
 	}
 	if precedence != nil {
-		value, err := precedence.Precedence()
+		value, err := cachedRuleView(&pdrContext.views, precedence, (*ie.IE).Precedence)
 		if err != nil {
 			return err
 		}
 		spdrInfo.PdrInfo.Precedence = value
 	}
 	for _, rule := range activate {
-		if ruleName, err := rule.ActivatePredefinedRules(); err == nil {
+		if ruleName, err := cachedRuleView(&pdrContext.views, rule, (*ie.IE).ActivatePredefinedRules); err == nil {
 			log.Debug().Msgf("find activate pcc rule with name: %s", ruleName)
 
 			if spdrInfo.PCCInfo == nil {
@@ -97,7 +97,7 @@ func (pdrContext *PDRCreationContext) extractPDR(pdr *ie.IE, spdrInfo *SPDRInfo)
 
 	}
 	for _, rule := range deactivate {
-		if ruleName, err := rule.DeactivatePredefinedRules(); err == nil {
+		if ruleName, err := cachedRuleView(&pdrContext.views, rule, (*ie.IE).DeactivatePredefinedRules); err == nil {
 			log.Debug().Msgf("find deactivate pcc rule with name: %s", ruleName)
 
 			if spdrInfo.PCCInfo != nil && spdrInfo.PCCInfo.PCCName == ruleName {
@@ -110,21 +110,16 @@ func (pdrContext *PDRCreationContext) extractPDR(pdr *ie.IE, spdrInfo *SPDRInfo)
 		spdrInfo.PdrInfo.OuterHeaderRemovalPresent = false
 		spdrInfo.PdrInfo.GtpExtensionHeaderDeletion = 0
 	}
-	if outerHeaderRemoval, err := removal.OuterHeaderRemovalDescription(); err == nil {
+	if outerHeaderRemoval, err := cachedRuleView(&pdrContext.views, removal, decodeRemoval); err == nil {
 		spdrInfo.PdrInfo.OuterHeaderRemovalPresent = true
-		spdrInfo.PdrInfo.OuterHeaderRemoval = outerHeaderRemoval
-		// TS 29.244 V20.2.0 clause 8.2.64: absent deletion octet
-		// preserves the container; spare bits are ignored.
-		spdrInfo.PdrInfo.GtpExtensionHeaderDeletion = 0
-		if deletion, err := removal.GTPExtensionHeaderDeletion(); err == nil {
-			spdrInfo.PdrInfo.GtpExtensionHeaderDeletion = deletion & 1
-		}
+		spdrInfo.PdrInfo.OuterHeaderRemoval = outerHeaderRemoval.description
+		spdrInfo.PdrInfo.GtpExtensionHeaderDeletion = outerHeaderRemoval.deletion
 	}
 	refs, err := readPDRReferences(pdr, &pdrContext.views)
 	if err != nil {
 		return err
 	}
-	if farid, err := refs.far.FARID(); err == nil {
+	if farid, err := cachedRuleView(&pdrContext.views, refs.far, (*ie.IE).FARID); err == nil {
 		spdrInfo.FARID = &farid
 		spdrInfo.PdrInfo.FarId = pdrContext.getFARID(farid)
 	}
@@ -157,11 +152,11 @@ func (pdrContext *PDRCreationContext) extractPDR(pdr *ie.IE, spdrInfo *SPDRInfo)
 	spdrInfo.NetworkInstance, spdrInfo.SourceInterface = "", 0
 	spdrInfo.PdrInfo.UEIPv4, spdrInfo.PdrInfo.UEIPv6, spdrInfo.PdrInfo.UEIPv6Mask = nil, nil, nil
 	spdrInfo.PdrInfo.SourceInterfacePresent, spdrInfo.PdrInfo.UEDestination = false, false
-	if ne, err := pdi.NetworkInstance.NetworkInstanceHeuristic(); err == nil {
+	if ne, err := cachedRuleView(&pdrContext.views, pdi.NetworkInstance, (*ie.IE).NetworkInstanceHeuristic); err == nil {
 		spdrInfo.NetworkInstance = ne
 	}
 
-	if sourceInterface, err := pdi.SourceInterface.SourceInterface(); err == nil {
+	if sourceInterface, err := cachedRuleView(&pdrContext.views, pdi.SourceInterface, (*ie.IE).SourceInterface); err == nil {
 		spdrInfo.SourceInterface = sourceInterface
 		spdrInfo.PdrInfo.SourceInterface = sourceInterface
 		spdrInfo.PdrInfo.SourceInterfacePresent = true
@@ -174,44 +169,36 @@ func (pdrContext *PDRCreationContext) extractPDR(pdr *ie.IE, spdrInfo *SPDRInfo)
 		return ebpf.ErrRuleCapacity
 	}
 	for _, field := range pdi.QFI {
-		qfi, err := field.QFI()
+		qfi, err := cachedRuleView(&pdrContext.views, field, (*ie.IE).QFI)
 		if err != nil {
 			return err
 		}
 		spdrInfo.PdrInfo.QFIs = append(spdrInfo.PdrInfo.QFIs, qfi)
 	}
-	for _, x := range pdi.SDFFilter {
-		{
-			if sdfFilter, err := x.SDFFilter(); err == nil {
-				if sdfFilter.FlowDescription == "" {
-					ignoreSDFFilter(spdrInfo, fmt.Errorf("empty Flow Description"))
-				} else if sdfFilterParsed, err := ParseSdfFilter(sdfFilter.FlowDescription); err == nil {
-					if spdrInfo.PdrInfo.SdfFilter == nil {
-						spdrInfo.PdrInfo.SdfFilter = make([]ebpf.SdfFilter, 0, 2)
-					}
-					// TS 29.244 V20.2.0 clause 5.2.1A.2A: CP descriptions
-					// assume downlink; Access PDRs reverse addresses and ports.
-					if spdrInfo.SDFUplink {
-						sdfFilterParsed.SrcAddress, sdfFilterParsed.DstAddress = sdfFilterParsed.DstAddress, sdfFilterParsed.SrcAddress
-						sdfFilterParsed.SrcPortRange, sdfFilterParsed.DstPortRange = sdfFilterParsed.DstPortRange, sdfFilterParsed.SrcPortRange
-					}
-					spdrInfo.PdrInfo.SdfFilter = append(spdrInfo.PdrInfo.SdfFilter, sdfFilterParsed)
-					if len(spdrInfo.PdrInfo.SdfFilter) > ebpf.MaxSDFFiltersPerPDR {
-						return ebpf.ErrRuleCapacity
-					}
-				} else {
-					// TS 29.244 V20.2.0 clause 7.6.8 and Table 7.5.2.2-2:
-					// a semantically incorrect optional SDF Filter is absent.
-					ignoreSDFFilter(spdrInfo, err)
-				}
-			} else {
-				ignoreSDFFilter(spdrInfo, err)
-			}
+	for _, field := range pdi.SDFFilter {
+		value, err := cachedRuleView(&pdrContext.views, field, decodeSDF)
+		if err != nil {
+			ignoreSDFFilter(spdrInfo, err)
+			continue
+		}
+		// Unsupported filter attributes are rejected by validatePDICapability
+		// before rule installation. They have no tuple to extract.
+		if value.unsupported {
+			continue
+		}
+		filter := value.filter
+		// TS 29.244 V20.2.0 §5.2.1A.2A. Reverse the copy for uplink matching.
+		if spdrInfo.SDFUplink {
+			filter.SrcAddress, filter.DstAddress = filter.DstAddress, filter.SrcAddress
+			filter.SrcPortRange, filter.DstPortRange = filter.DstPortRange, filter.SrcPortRange
+		}
+		spdrInfo.PdrInfo.SdfFilter = append(spdrInfo.PdrInfo.SdfFilter, filter)
+		if len(spdrInfo.PdrInfo.SdfFilter) > ebpf.MaxSDFFiltersPerPDR {
+			return ebpf.ErrRuleCapacity
 		}
 	}
-
 	if pdi.LocalFTEID != nil {
-		fteid, err := pdi.LocalFTEID.FTEID()
+		fteid, err := cachedRuleView(&pdrContext.views, pdi.LocalFTEID, (*ie.IE).FTEID)
 		if err != nil {
 			return fmt.Errorf("F-TEID IE is missing")
 		}
@@ -295,10 +282,11 @@ func (pdrContext *PDRCreationContext) extractPDR(pdr *ie.IE, spdrInfo *SPDRInfo)
 	}
 
 	if len(pdi.UEIPAddress) > 0 {
-		ueIP, err := pdi.UEIPAddress[0].UEIPAddress()
+		decodedIP, err := cachedRuleView(&pdrContext.views, pdi.UEIPAddress[0], (*ie.IE).UEIPAddress)
 		if err != nil {
 			return fmt.Errorf("UE IP Address IE is missing")
 		}
+		ueIP := *decodedIP
 		if hasCHV4(ueIP.Flags) && !config.Conf.FeatureUEIP {
 			return unsupportedRuleIE(ie.UEIPAddress)
 		}

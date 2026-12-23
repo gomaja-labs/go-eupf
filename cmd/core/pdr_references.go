@@ -14,7 +14,7 @@ func parseReferenceList(operation ie.IEType, fields []*ie.IE, limit int) (ids []
 	for _, field := range fields {
 		if isNullIE(field) {
 			if operation != ie.UpdatePDR {
-				return nil, false, fmt.Errorf("empty rule reference IE %d in Create PDR", field.Type)
+				return nil, false, invalidRequestIE(field.Type, fmt.Errorf("empty rule reference IE %d in Create PDR", field.Type))
 			}
 			return nil, true, nil
 		}
@@ -23,7 +23,7 @@ func parseReferenceList(operation ie.IEType, fields []*ie.IE, limit int) (ids []
 	for _, field := range fields {
 		id, err := field.ValueAsUint32()
 		if err != nil {
-			return nil, false, err
+			return nil, false, invalidRequestIE(field.Type, err)
 		}
 		if slices.Contains(ids, id) {
 			continue
@@ -43,6 +43,11 @@ type pdrReferences struct {
 }
 
 func readPDRReferences(pdr *ie.IE, views *ruleViews) (refs pdrReferences, err error) {
+	if views != nil {
+		if cached, ok := views.references[pdr]; ok {
+			return cached, nil
+		}
+	}
 	var qers, urrs []*ie.IE
 	switch pdr.Type {
 	case ie.CreatePDR:
@@ -65,5 +70,11 @@ func readPDRReferences(pdr *ie.IE, views *ruleViews) (refs pdrReferences, err er
 		return refs, err
 	}
 	refs.urrs, refs.clearURRs, err = parseReferenceList(pdr.Type, urrs, ebpf.MaxURRsPerPDR)
+	if err == nil && views != nil {
+		if views.references == nil {
+			views.references = make(map[*ie.IE]pdrReferences)
+		}
+		views.references[pdr] = refs
+	}
 	return refs, err
 }

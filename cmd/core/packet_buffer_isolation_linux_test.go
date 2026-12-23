@@ -82,7 +82,7 @@ func TestBufferRetentionPagesAndDrains(t *testing.T) {
 	})
 	queueBufferPage(t, plane, conn, session)
 	conn.stateMu.Lock()
-	retained, err := conn.replaceAssociation(old.ID, old.endpoint.Addr(), ie.NewPFCPSessionRetentionInformation(), nil)
+	retained, err := conn.replaceAssociation(old.ID, old.endpoint.Addr(), []string{}, nil)
 	fresh := conn.associationByID(old.ID)
 	conn.stateMu.Unlock()
 	if err != nil || !retained || fresh == old {

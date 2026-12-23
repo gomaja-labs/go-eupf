@@ -25,7 +25,7 @@ func TestRuleCapabilityIgnoresPublishedSpareBits(t *testing.T) {
 			}
 		})
 	}
-	if err := validateSessionCapability(message.NewSessionEstablishmentRequest(0, 1, ie.NewPFCPSEReqFlags(0xf0))); err != nil {
+	if err := new(ruleViews).validateSessionCapability(message.NewSessionEstablishmentRequest(0, 1, ie.NewPFCPSEReqFlags(0xf0))); err != nil {
 		t.Fatal(err)
 	}
 }

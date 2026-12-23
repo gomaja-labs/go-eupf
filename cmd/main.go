@@ -319,7 +319,7 @@ func run(ctx context.Context, deadline func() time.Time) (runErr error) {
 	}
 
 	startConn := func(s connSpec) (*core.PfcpConnection, error) {
-		conn, err := core.NewPfcpConnection(s.address, s.nodeId, s.n3Ip, s.n9Ip, bpfObjects, resourceManager, dumper, s.sdfNotifyC, profile)
+		conn, err := core.NewPfcpConnectionFor(s.label, s.address, s.nodeId, s.n3Ip, s.n9Ip, bpfObjects, resourceManager, dumper, s.sdfNotifyC, profile)
 		if err != nil {
 			return nil, fmt.Errorf("create %s connection: %w", s.label, err)
 		}
@@ -342,7 +342,7 @@ func run(ctx context.Context, deadline func() time.Time) (runErr error) {
 
 	// Create PFCP (N4) connection
 	pfcpConn, err := startConn(connSpec{
-		label:       "PFCP",
+		label:       core.N4PFCPKeyName,
 		address:     config.Conf.PfcpAddress,
 		nodeId:      config.Conf.PfcpNodeId,
 		n3Ip:        config.Conf.N3AdvertisedAddress,
@@ -366,7 +366,7 @@ func run(ctx context.Context, deadline func() time.Time) (runErr error) {
 	var sxaConn *core.PfcpConnection
 	if config.Conf.SxaLocalAddress != "" {
 		sxaConn, err = startConn(connSpec{
-			label:       "Sxa",
+			label:       core.SxaPFCPKeyName,
 			address:     config.Conf.SxaLocalAddress,
 			nodeId:      config.Conf.SxaLocalNodeId,
 			n3Ip:        config.Conf.S1UAddress,
@@ -391,7 +391,7 @@ func run(ctx context.Context, deadline func() time.Time) (runErr error) {
 	var sxbConn *core.PfcpConnection
 	if config.Conf.SxbLocalAddress != "" {
 		sxbConn, err = startConn(connSpec{
-			label:       "Sxb",
+			label:       core.SxbPFCPKeyName,
 			address:     config.Conf.SxbLocalAddress,
 			nodeId:      config.Conf.SxbLocalNodeId,
 			n3Ip:        config.Conf.PAAddress,

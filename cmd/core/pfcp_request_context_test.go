@@ -299,7 +299,7 @@ func TestRecoverySkewBoundary(t *testing.T) {
 			message.NewSessionEstablishmentRequest(0, 3, stamp),
 			message.NewHeartbeatResponse(4, stamp),
 		} {
-			if futureRecovery(m, now) != (seconds > 3600) {
+			if (RequestContext{}).futureRecovery(m, now) != (seconds > 3600) {
 				t.Fatalf("%T skew %d", m, seconds)
 			}
 		}

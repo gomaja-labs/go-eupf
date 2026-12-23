@@ -44,16 +44,15 @@ def test_sdf_length_does_not_crash(peer):
     malformed = pfcp.IE_NotImplemented(ietype=23, data=b"\x01\x00\xff\xfeA")
     response = peer.establish([far(), pdr(sdf=malformed)])
     assert peer.process.poll() is None
-    assert response.haslayer(pfcp.PFCPSessionEstablishmentResponse)
+    assert response[pfcp.IE_Cause].cause == 1
 
 
 def test_truncated_outer_header_is_rejected(peer):
     # TS 29.244 V20.2.0 clauses 7.6.8 and 8.2.56.
     truncated = pfcp.IE_NotImplemented(ietype=84, data=b"\x01\x00\x00\x00\x00\x01")
     response = peer.establish([far(outer=truncated), pdr()])
-    assert response[pfcp.IE_Cause].cause == 73
-    assert response[pfcp.IE_FailedRuleId].type == 1
-    assert response[pfcp.IE_FailedRuleId].far_id == 1
+    assert response[pfcp.IE_Cause].cause == 69
+    assert response[pfcp.IE_OffendingIE].type == 84
 
 
 def test_valid_create_far_modification_does_not_crash(peer):
@@ -125,7 +124,7 @@ def test_unidentifiable_pdr_is_not_silently_accepted(peer):
     assert response[pfcp.IE_Cause].cause != 1
 
 
-@pytest.mark.parametrize("endpoint", ["/api/v1/pfcp_associations/full", "metrics"])
+@pytest.mark.parametrize("endpoint", ["/api/v1/pfcp_associations/full", "metrics"], ids=["associations", "metrics"])
 def test_session_creation_is_safe_during_http_reads(peer, endpoint):
     # Both #632 and #634 require readers to share the session lock discipline.
     def read_repeatedly():
