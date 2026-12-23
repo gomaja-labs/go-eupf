@@ -668,6 +668,15 @@ func (connection *PfcpConnection) sendMessageWithTrace(msg message.Message, addr
 	return connection.sendEncodedAtSocket(responseBytes, msg.MessageType(), addr, trace, socket)
 }
 
+// Session reports use the CP F-SEID literal. Never invoke the resolver under stateMu.
+func (s *Session) reportPeer(conn *PfcpConnection) *net.UDPAddr {
+	ip, ok := netip.AddrFromSlice(s.controlIP(conn))
+	if !ok {
+		return nil
+	}
+	return net.UDPAddrFromAddrPort(netip.AddrPortFrom(ip.Unmap(), 8805))
+}
+
 func (connection *PfcpConnection) sendEncoded(wire []byte, typ uint8, addr *net.UDPAddr, trace bool) error {
 	return connection.sendEncodedAtSocket(wire, typ, addr, trace, connection.socket())
 }
@@ -852,8 +861,8 @@ func (connection *PfcpConnection) SendReports() {
 				if urr.UrrInfo.VolumeTrigger && urr.UrrInfo.VolumeThreshold > 0 && uplink+downlink >= urr.UrrInfo.VolumeThreshold {
 					end := time.Now()
 					report := message.NewSessionReportRequest(session.RemoteSEID, 0, buildSessionReportUsageIEs(connection.profile, urrid, urr.ReportSeqNumber, uplink, downlink, urr.measurementStart(), end)...)
-					peer, err := net.ResolveUDPAddr("udp", net.JoinHostPort(session.controlIP(connection).String(), "8805"))
-					if err != nil {
+					peer := session.reportPeer(connection)
+					if peer == nil {
 						continue
 					}
 					socket := connection.socket()

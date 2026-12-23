@@ -362,6 +362,40 @@ func (conn *PfcpConnection) resetKernelNotice(session *Session, farID uint32, co
 	}
 }
 
+// Setup retains pending pages and the anchor, including an anchor still
+// retiring between two BUFF instructions. Lock order is stateMu then buffering.mu.
+func (conn *PfcpConnection) rebindSessionBuffersLocked(old, fresh *NodeAssociation, session *Session) {
+	id := session.LocalSEID
+	if conn.downlinkSessions[id] == old {
+		conn.downlinkSessions[id] = fresh
+	}
+	if buffering := conn.packetBuffers; buffering != nil {
+		buffering.mu.Lock()
+		if owner := buffering.owners[id]; owner != nil && owner.conn == conn && owner.association == old {
+			owner.association = fresh
+		}
+		buffering.mu.Unlock()
+	}
+}
+
+// Stop output immediately, but leave the anchor and credits to the deletion
+// journal. Its producer grace can be several cleanup batches away.
+func (conn *PfcpConnection) retireSessionBuffersLocked(session *Session) {
+	delete(conn.downlinkSessions, session.LocalSEID)
+	if state := session.downlink; state != nil {
+		state.stopped = true
+		clear(state.pending)
+		state.pending = state.pending[:0]
+	}
+	if session.buffers != nil {
+		owner := session.buffers.owner
+		owner.canceled = true
+		for _, cycle := range session.buffers.cycles {
+			cycle.canceled = true
+		}
+	}
+}
+
 // Only sessions with pending reports or a finite duration need maintenance.
 // Ordinary idle BUFF sessions do not add a scan to every PFCP datagram.
 func (conn *PfcpConnection) watchDownlinkSession(session *Session) {

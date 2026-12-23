@@ -86,6 +86,7 @@ func (conn *PfcpConnection) replaceAssociation(id, addr string, retention, featu
 			}
 			if keep {
 				fresh.Sessions[seid] = session
+				conn.rebindSessionBuffersLocked(old, fresh, session)
 				for address := range strings.SplitSeq(entity, " ") {
 					if stamp := old.recoveries[address]; !stamp.IsZero() {
 						fresh.recoveries[address] = stamp

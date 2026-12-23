@@ -4,7 +4,6 @@ import (
 	"container/heap"
 	"errors"
 	"fmt"
-	"net"
 	"runtime"
 	"sync"
 	"time"
@@ -393,9 +392,11 @@ func (conn *PfcpConnection) sampleInactivity(now time.Time, periodic bool, prior
 			continue
 		}
 		request := message.NewSessionReportRequest(session.RemoteSEID, 0, ie.NewReportType(1, 0, 0, 0))
-		peer, err := net.ResolveUDPAddr("udp", net.JoinHostPort(session.controlIP(conn).String(), "8805"))
-		if err != nil {
-			conn.failInactivityLocked(err)
+		peer := session.reportPeer(conn)
+		if peer == nil {
+			PfcpReportFailures.WithLabelValues("missing_address").Inc()
+			log.Warn().Uint64("seid", seid).Msg("Cannot send inactivity report without a CP address")
+			session.inactivityArmed = false
 			continue
 		}
 		socket := conn.socket()
@@ -422,8 +423,11 @@ func (conn *PfcpConnection) sampleInactivity(now time.Time, periodic bool, prior
 	for _, item := range batch[:n] {
 		item.activity.endRead()
 	}
-	if err := conn.sendAdmitted(requests); err != nil {
-		log.Warn().Err(err).Msg("Send inactivity report")
+	for _, request := range requests {
+		if err := conn.sendEncodedAtSocket(request.wire, request.typ, request.peer, request.trace, request.socket); err != nil {
+			inactivitySendErrors.Inc()
+			log.Warn().Err(err).Str("peer", request.peer.String()).Msg("Send inactivity report; reliable delivery retains it")
+		}
 	}
 	return more
 }

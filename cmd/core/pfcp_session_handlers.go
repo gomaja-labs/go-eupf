@@ -26,7 +26,6 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-var errMandatoryIeMissing = fmt.Errorf("mandatory IE missing")
 var errNoEstablishedAssociation = fmt.Errorf("no established association")
 var errNotAllowedNetworkInstance = fmt.Errorf("not allowed network instance")
 
@@ -37,11 +36,13 @@ func HandlePfcpSessionEstablishmentRequest(conn *PfcpConnection, msg message.Mes
 	imsi, msisdn := conn.profile.ParseSubscriberData(req.OtherIEs)
 	isTraced := conn.NeedSessionTrace(imsi, msisdn)
 
-	remoteSEID, err := validateRequest(req.NodeID, req.CPFSEID)
-	if err != nil {
-		log.Warn().Msgf("Rejecting Session Establishment Request from: %s (missing NodeID or F-SEID)", addr)
-		PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(ie.CauseMandatoryIEMissing)).Inc()
-		return message.NewSessionEstablishmentResponse(0, req.Sequence(), conn.profile.NodeID(conn.nodeId), convertErrorToIeCause(err)), isTraced, nil
+	remoteSEID, failure := parseCPFSEID(req.CPFSEID)
+	if nodeFailure := requireIEs(requiredIE{ie.NodeID, req.NodeID}); nodeFailure != nil {
+		failure = nodeFailure
+	}
+	if failure != nil {
+		PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(failure.cause)).Inc()
+		return conn.errorResponse(message.MsgTypeSessionEstablishmentResponse, conn.peerSEID(req, addr), req.Sequence(), failure.cause, ie.NewOffendingIE(failure.offending)), isTraced, nil
 	}
 
 	association := conn.associationForMessage(req, addr)
@@ -126,7 +127,7 @@ func HandlePfcpSessionEstablishmentRequest(conn *PfcpConnection, msg message.Mes
 		return conn.bindSessionReplies(session)
 	}
 
-	err = processEstablishmentRequestRules(conn, logger, req, operationPool, pdrContext, session, &createdPDRs)
+	err := processEstablishmentRequestRules(conn, logger, req, operationPool, pdrContext, session, &createdPDRs)
 	if err != nil {
 		logger.Warn().Msgf("Rejecting Session Establishment Request: (error in applying IEs): %s", err)
 		PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(ie.CauseRuleCreationModificationFailure)).Inc()
@@ -280,11 +281,12 @@ func HandlePfcpSessionModificationRequest(conn *PfcpConnection, msg message.Mess
 
 	// This IE shall be present if the CP function decides to change its F-SEID for the PFCP session. The UP function
 	// shall use the new CP F-SEID for subsequent PFCP Session related messages for this PFCP Session
-	newRemoteSEID := session.RemoteSEID
+	var newFSEID *ie.FSEIDFields
 	if req.CPFSEID != nil {
-		remoteSEID, err := req.CPFSEID.FSEID()
-		if err == nil {
-			newRemoteSEID = remoteSEID.SEID
+		var failure *requestIEError
+		newFSEID, failure = parseCPFSEID(req.CPFSEID)
+		if failure != nil {
+			return sessionFailureResponse(req, session.RemoteSEID, failure), session.IsSessionTraced(), nil
 		}
 	}
 
@@ -391,12 +393,9 @@ func HandlePfcpSessionModificationRequest(conn *PfcpConnection, msg message.Mess
 
 	// TS 29.244 V20.1.0 clause 6.3.3.3: rejected requests discard every
 	// context update, including the CP F-SEID used for subsequent messages.
-	session.RemoteSEID = newRemoteSEID
-	if req.CPFSEID != nil {
-		if fields, err := req.CPFSEID.FSEID(); err == nil {
-			session.CPFSEIDIPv4, session.CPFSEIDIPv6 = slices.Clone(fields.IPv4Address), slices.Clone(fields.IPv6Address)
-			association.sessionEntities[req.SEID()] = entityAddresses(session.CPFSEIDIPv4, session.CPFSEIDIPv6, association.Addr)
-		}
+	if newFSEID != nil {
+		session.RemoteSEID = newFSEID.SEID
+		session.CPFSEIDIPv4, session.CPFSEIDIPv6 = slices.Clone(newFSEID.IPv4Address), slices.Clone(newFSEID.IPv6Address)
 	}
 	conn.indexSession(association, association.Sessions[req.SEID()], -1)
 	association.Sessions[req.SEID()] = session
@@ -462,36 +461,6 @@ func ruleFailureIEs(err error) []*ie.IE {
 		result = append(result, ie.NewFailedRuleID(failure.kind, failure.id))
 	}
 	return result
-}
-
-func convertErrorToIeCause(err error) *ie.IE {
-	switch {
-	case errors.Is(err, errMandatoryIeMissing):
-		return ie.NewCause(ie.CauseMandatoryIEMissing)
-	case errors.Is(err, errNoEstablishedAssociation):
-		return ie.NewCause(ie.CauseNoEstablishedPFCPAssociation)
-	default:
-		log.Info().Msgf("Unknown error: %s", err.Error())
-		return ie.NewCause(ie.CauseRequestRejected)
-	}
-}
-
-func validateRequest(nodeId *ie.IE, cpfseid *ie.IE) (fseid *ie.FSEIDFields, err error) {
-	if nodeId == nil || cpfseid == nil {
-		return nil, errMandatoryIeMissing
-	}
-
-	_, err = nodeId.NodeID()
-	if err != nil {
-		return nil, errMandatoryIeMissing
-	}
-
-	fseid, err = cpfseid.FSEID()
-	if err != nil {
-		return nil, errMandatoryIeMissing
-	}
-
-	return fseid, nil
 }
 
 func findEnterpriseSpecificIEindex(ieArr []*ie.IE, ieType ie.IEType, ieEnterpriseID uint16) int {

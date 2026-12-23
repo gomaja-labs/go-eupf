@@ -11,12 +11,54 @@ import (
 	"github.com/gomaja-labs/go-eupf/cmd/ebpf"
 )
 
+func (owner *bufferOwner) currentDrain(cycle *bufferCycle) *Session {
+	session := owner.association.Sessions[owner.session.LocalSEID]
+	if session == nil || session.buffers == nil || session.buffers.owner != owner || session.buffers.cycles[cycle.farID] != cycle {
+		return nil
+	}
+	far := session.FARs[cycle.farID]
+	if far.FarInfo.Action&2 == 0 || far.FarInfo.BufferCookie != cycle.cookie {
+		return nil
+	}
+	return session
+}
+
+// An obsolete drain cannot publish a FAR into a replacement session. Stop
+// admission on the old cookies and wait for in-flight producers before reuse.
+func (buffering *PacketBuffering) cancelSupersededDrain(owner *bufferOwner, cycle *bufferCycle) {
+	if owner.canceled || cycle.canceled {
+		return
+	}
+	bufferCycleFailures.WithLabelValues("superseded").Inc()
+	id := owner.session.LocalSEID
+	current := owner.association.Sessions[id]
+	orphan := current == nil || current.buffers == nil || current.buffers.owner != owner
+	grace := make(chan struct{})
+	for _, old := range owner.cycles {
+		if old == nil || old.canceled || !orphan && old != cycle {
+			continue
+		}
+		if _, err := buffering.plane.BufferControl(ebpf.BufferCommand{SessionID: id, Cookie: old.cookie, Lane: old.lane, Operation: 1, Mode: ebpf.BufferDiscard}); err != nil {
+			buffering.fail(err)
+			return
+		}
+		old.canceled, old.terminal, old.grace = true, true, grace
+	}
+	if orphan {
+		owner.canceled, owner.terminal, owner.grace = true, true, grace
+	}
+	if err := buffering.plane.AfterRuleGrace(func() error { close(grace); return nil }); err != nil {
+		buffering.fail(err)
+	}
+}
+
 // Remove the completed drain guard in a fresh FAR version. Its anchor and
 // reservation remain live until this final publication's producer grace.
 func (conn *PfcpConnection) detachBufferGuard(owner *bufferOwner, cycle *bufferCycle) (result error) {
-	before := owner.association.Sessions[owner.session.LocalSEID]
-	if before == nil || before.buffers == nil || before.buffers.owner != owner || before.buffers.cycles[cycle.farID] != cycle {
-		return errors.New("drain guard has no current session")
+	before := owner.currentDrain(cycle)
+	if before == nil {
+		conn.packetBuffers.cancelSupersededDrain(owner, cycle)
+		return nil
 	}
 	if before.buffers.revision == math.MaxUint64 {
 		return errors.New("buffering plan revision exhausted")
@@ -28,9 +70,6 @@ func (conn *PfcpConnection) detachBufferGuard(owner *bufferOwner, cycle *bufferC
 	delete(state.cycles, cycle.farID)
 	after.buffers = &state
 	far := after.FARs[cycle.farID]
-	if far.FarInfo.Action&2 == 0 || far.FarInfo.BufferCookie != cycle.cookie {
-		return errors.New("drain guard has changed")
-	}
 	oldSlot := far.GlobalId
 	far.FarInfo.BufferSessionID, far.FarInfo.BufferCookie, far.FarInfo.BufferLane = 0, 0, 0
 	start, finish := conn.prepareSessionMutation(after, updateSessionMutation, true)

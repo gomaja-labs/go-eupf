@@ -250,6 +250,9 @@ func (conn *PfcpConnection) retireAssociationLocked(assoc *NodeAssociation) {
 		return
 	}
 	assoc.retired, assoc.cleaning = true, true
+	for _, session := range assoc.Sessions {
+		conn.retireSessionBuffersLocked(session)
+	}
 	assoc.cleanupNext = time.Time{}
 	conn.retiredAssociations = append(conn.retiredAssociations, assoc)
 	PfcpCleanupPending.Add(float64(len(assoc.Sessions)))

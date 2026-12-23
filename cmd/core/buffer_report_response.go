@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/gomaja-labs/go-eupf/cmd/ebpf"
 	"github.com/rs/zerolog/log"
 
 	"github.com/gomaja-labs/go-pfcp/message"
@@ -167,8 +168,8 @@ func (conn *PfcpConnection) flushBufferReportUpdates() {
 		if session.buffers != nil {
 			candidate, err := conn.applyPacketBufferReportUpdate(assoc, session, work)
 			if err != nil {
-				conn.terminalError = err
-				conn.packetBuffers.fail(err)
+				log.Warn().Err(err).Uint64("seid", session.LocalSEID).Msg("Cancel buffering after failed report response update")
+				conn.cancelReportBuffersLocked(session)
 				continue
 			}
 			session = candidate
@@ -207,4 +208,32 @@ func (conn *PfcpConnection) applyPacketBufferReportUpdate(assoc *NodeAssociation
 	}
 	assoc.Sessions[candidate.LocalSEID] = candidate
 	return candidate, nil
+}
+
+// A rejected transaction leaves the original FARs published. Stop admission
+// for held packets, but keep their lanes until the next journal replaces the
+// cookies. Drains must still reach FORW through the normal completion barrier.
+func (conn *PfcpConnection) cancelReportBuffersLocked(session *Session) {
+	buffering := conn.packetBuffers
+	owner := session.buffers.owner
+	for _, cycle := range session.buffers.cycles {
+		if cycle.canceled || cycle.discard {
+			continue
+		}
+		if !cycle.draining {
+			if _, err := buffering.plane.BufferControl(ebpf.BufferCommand{SessionID: session.LocalSEID, Cookie: cycle.cookie, Lane: cycle.lane, Operation: 1, Mode: ebpf.BufferDiscard}); err != nil {
+				buffering.fail(err)
+				return
+			}
+		}
+		cycle.discard = true
+		bufferCycleFailures.WithLabelValues("report_update").Inc()
+	}
+	if state := session.downlink; state != nil {
+		clear(state.fars)
+		clear(state.pending)
+		state.pending = state.pending[:0]
+		conn.watchDownlinkSession(session)
+	}
+	buffering.schedule(owner)
 }
