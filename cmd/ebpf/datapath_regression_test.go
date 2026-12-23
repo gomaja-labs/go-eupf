@@ -268,7 +268,7 @@ func TestDatapathDecapsulateHeaderLengths(t *testing.T) {
 		{"base", 0x30, nil, false},
 		{"sequence", 0x32, []byte{0, 1, 0, 0}, false},
 		{"psc_four_octets", 0x34, []byte{0, 0, 0, 0x85, 1, 0x10, 5, 0}, false},
-		// UL Delay Result is present (TS 38.415 V19.1.0 figure 5.5.2.2-1).
+		// UL Delay Result is present (TS 38.415 V19.2.0 figure 5.5.2.2-1).
 		{"extension_eight_octets", 0x34, []byte{0, 0, 0, 0x85, 2, 0x12, 5, 0, 0, 0, 1, 0}, false},
 		// Unknown type 0x21 has comprehension-not-required bits 00.
 		{"extension_chain", 0x34, []byte{0, 0, 0, 0x85, 1, 0x10, 5, 0x21, 1, 0, 0, 0}, false},
@@ -567,7 +567,7 @@ func TestDatapathN9IPv4OptionsChecksum(t *testing.T) {
 func TestDatapathIPv6TrafficClassPreservesFlowLabel(t *testing.T) {
 	// RFC 8200 section 3: Traffic Class and Flow Label occupy distinct fields.
 	b := loadDatapath(t)
-	putDatapath(t, b.QerMap.Put, uint32(1), &IpEntrypointQerInfo{Dscp: 0xab})
+	putDatapath(t, b.FarMap.Put, uint32(1), &IpEntrypointFarInfo{Action: 2, Dscp: 0xa8, DscpPresent: 1})
 	inner := udpDatapath(t, true)
 	binary.BigEndian.PutUint32(inner[:4], 6<<28|0x35<<20|0x80001)
 	_, out := runDatapath(t, b, gtpDatapath(t, inner, nil, 0x30, false))
@@ -576,8 +576,8 @@ func TestDatapathIPv6TrafficClassPreservesFlowLabel(t *testing.T) {
 	if !ok {
 		t.Fatal("no IPv6 output")
 	}
-	if ip.TrafficClass != 0xab || ip.FlowLabel != 0x80001 {
-		t.Errorf("Traffic Class=%02x Flow Label=%05x, want ab and 80001", ip.TrafficClass, ip.FlowLabel)
+	if ip.TrafficClass != 0xa9 || ip.FlowLabel != 0x80001 {
+		t.Errorf("Traffic Class=%02x Flow Label=%05x, want a9 and 80001", ip.TrafficClass, ip.FlowLabel)
 	}
 }
 

@@ -41,6 +41,10 @@ definitions:
         type: boolean
       gtp_echo_interval:
         type: integer
+      gtp_ecn_peers:
+        items:
+          type: string
+        type: array
       gtp_peer:
         items:
           type: string
@@ -81,9 +85,13 @@ definitions:
         type: string
       n3_adv_address_5g:
         type: string
+      n3_ipv6_address:
+        type: string
       n9_address:
         type: string
       n9_adv_address:
+        type: string
+      n9_ipv6_address:
         type: string
       pa_address:
         type: string
@@ -228,6 +236,9 @@ definitions:
       LocalFTEIDIPv4:
         type: string
         x-nullable: true
+      LocalFTEIDIPv6:
+        type: string
+        x-nullable: true
       NetworkInstance:
         type: string
       PCCInfo:
@@ -366,6 +377,8 @@ definitions:
       teid:
         type: integer
       transport_level_marking:
+        description: MarshalJSON encodes the DSCP and its presence as a PFCP value/mask
+          pair.
         type: integer
     type: object
   ebpf.IpWMask:
@@ -467,6 +480,8 @@ definitions:
       Dscp:
         format: int32
         type: integer
+      DscpPresent:
+        type: boolean
       GateStatusDL:
         format: int32
         type: integer
@@ -568,6 +583,8 @@ definitions:
         type: integer
       remote_ip:
         type: integer
+      remote_ipv6:
+        type: string
       teid:
         type: integer
       transport_level_marking:

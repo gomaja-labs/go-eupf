@@ -3,12 +3,15 @@ package core
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
 	"sync"
+	"syscall"
 	"time"
 
+	"github.com/gomaja-labs/go-eupf/cmd/config"
 	"github.com/gomaja-labs/go-eupf/cmd/ebpf"
 	"github.com/gomaja-labs/go-pfcp/ie"
 	"github.com/prometheus/client_golang/prometheus"
@@ -27,6 +30,7 @@ type endMarker struct {
 	teid                uint32
 	qfi                 uint8
 	withQFI             bool
+	dscp                uint8
 }
 type endMarkerSender struct {
 	mu         sync.Mutex
@@ -132,8 +136,21 @@ func (s *endMarkerSender) close() {
 // use the old tunnel's addresses/ports and TEID, with no T-PDU or Private IE.
 // A 5GS handover forwarding tunnel includes its selected mapped QFI.
 func sendEndMarker(packet endMarker) error {
-	listen := net.ListenConfig{Control: reuseGTPSourcePort}
-	socket, err := listen.ListenPacket(context.Background(), "udp4", net.JoinHostPort(packet.source.String(), fmt.Sprint(gtpTunnelSourcePort(packet.teid))))
+	network, level, option := "udp4", syscall.IPPROTO_IP, syscall.IP_TOS
+	if packet.destination.To4() == nil {
+		network, level, option = "udp6", syscall.IPPROTO_IPV6, syscall.IPV6_TCLASS
+	}
+	// TS 29.244 V20.2.0 §5.4.13. An originated marker uses the
+	// old FAR's DSCP. There is no arriving ECN field to propagate.
+	listen := net.ListenConfig{Control: func(network, address string, raw syscall.RawConn) error {
+		if err := reuseGTPSourcePort(network, address, raw); err != nil || packet.dscp == 0 {
+			return err
+		}
+		var optErr error
+		err := raw.Control(func(fd uintptr) { optErr = syscall.SetsockoptInt(int(fd), level, option, int(packet.dscp&0xfc)) })
+		return errors.Join(err, optErr)
+	}}
+	socket, err := listen.ListenPacket(context.Background(), network, net.JoinHostPort(packet.source.String(), fmt.Sprint(gtpTunnelSourcePort(packet.teid))))
 	if err != nil {
 		return fmt.Errorf("open End Marker source: %w", err)
 	}
@@ -165,7 +182,7 @@ func (conn *PfcpConnection) prepareEndMarkers(updates []farUpdate, old, next *Se
 		id := update.id
 		before, exists := old.FARs[id]
 		after, remains := next.FARs[id]
-		if !exists || !remains || before.FarInfo.OuterHeaderCreation&1 == 0 || after.FarInfo.OuterHeaderCreation&1 == 0 {
+		if !exists || !remains || before.FarInfo.OuterHeaderCreation&3 == 0 || after.FarInfo.OuterHeaderCreation&3 == 0 {
 			continue
 		}
 		if before.InterfaceTypePresent {
@@ -176,15 +193,18 @@ func (conn *PfcpConnection) prepareEndMarkers(updates []farUpdate, old, next *Se
 		}
 
 		a, b := before.FarInfo, after.FarInfo
-		if a.Teid == b.Teid && a.RemoteIP == b.RemoteIP {
+		if a.Teid == b.Teid && a.PeerIP().Equal(b.PeerIP()) {
 			continue
 		}
 		mappings, err := handoverMarkerQFIs(old, next, id, before)
 		if err != nil {
 			return nil, err
 		}
-		destination := make(net.IP, 4)
-		binary.LittleEndian.PutUint32(destination, a.RemoteIP)
+		destination := a.PeerIP()
+		var dscp uint8
+		if a.DscpPresent {
+			dscp = a.Dscp
+		}
 		for _, mapping := range mappings {
 			readers := old
 			if mapping.pdrPresent {
@@ -203,7 +223,7 @@ func (conn *PfcpConnection) prepareEndMarkers(updates []farUpdate, old, next *Se
 					continue
 				}
 				seen[key] = true
-				packets = append(packets, endMarker{source: source, destination: destination, teid: a.Teid, qfi: mapping.qfi, withQFI: mapping.withQFI})
+				packets = append(packets, endMarker{source: source, destination: destination, teid: a.Teid, dscp: dscp, qfi: mapping.qfi, withQFI: mapping.withQFI})
 			}
 		}
 	}
@@ -301,6 +321,9 @@ func (conn *PfcpConnection) oldTunnelSources(session *Session, id uint32, far SF
 		// TS 29.244 V20.2.0 table 8.2.1-1: a local data-plane
 		// read failure is System failure, not an invalid requested rule.
 		return nil, &requestIEError{ie.CauseSystemFailure, 0, err}
+	}
+	if far.FarInfo.OuterHeaderCreation == 2 {
+		n3, n9 = net.ParseIP(config.Conf.N3IPv6Address), net.ParseIP(config.Conf.N9IPv6Address)
 	}
 	if native {
 		sources = append(sources, n3)

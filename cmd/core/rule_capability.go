@@ -2,12 +2,14 @@ package core
 
 import (
 	"fmt"
+	"net"
 	"reflect"
 	"slices"
 	"sync"
 
 	"github.com/rs/zerolog/log"
 
+	"github.com/gomaja-labs/go-eupf/cmd/config"
 	"github.com/gomaja-labs/go-eupf/cmd/ebpf"
 	"github.com/gomaja-labs/go-pfcp/ie"
 	"github.com/gomaja-labs/go-pfcp/message"
@@ -398,7 +400,7 @@ func validateOuterRemoval(field *ie.IE) error {
 		// descriptions as incorrect. The decoder rejects them here.
 		return invalidRequestIE(ie.OuterHeaderRemoval, err)
 	}
-	if value != 0 && value != 6 {
+	if value != 0 && value != 1 && value != 6 {
 		return unsupportedRuleIE(ie.OuterHeaderRemoval)
 	}
 	return nil
@@ -433,8 +435,17 @@ func validateSessionRuleShapes(conn *PfcpConnection, session *Session) error {
 
 	for id, pdr := range session.PDRs {
 		var err error
-		if pdr.Teid != 0 && pdr.PdrInfo.SourceInterfacePresent && pdr.SourceInterface == ie.SrcInterfaceCore && conn.n3Address.Equal(conn.n9Address) {
-			err = unsupportedRuleIE(ie.SourceInterface)
+		ipv6 := pdr.LocalFTEIDIPv6 != nil
+		if pdr.Teid != 0 && pdr.PdrInfo.SourceInterfacePresent && pdr.SourceInterface == ie.SrcInterfaceCore {
+			// Match tunnel_source in XDP. The ingress destination must
+			// distinguish N9 from N3 in the selected F-TEID family.
+			n3, n9 := conn.n3Address, conn.n9Address
+			if ipv6 {
+				n3, n9 = net.ParseIP(config.Conf.N3IPv6Address), net.ParseIP(config.Conf.N9IPv6Address)
+			}
+			if n3.Equal(n9) {
+				err = unsupportedRuleIE(ie.SourceInterface)
+			}
 		}
 		if pdr.Teid == 0 && pdr.PdrInfo.SourceInterfacePresent {
 			if pdr.SourceInterface != ie.SrcInterfaceCore {
@@ -453,13 +464,15 @@ func validateSessionRuleShapes(conn *PfcpConnection, session *Session) error {
 				if pdr.SourceInterface == ie.SrcInterfaceCPFunction && (!far.DestinationInterfacePresent || far.DestinationInterface == ie.DstInterfaceCPFunction) {
 					err = unsupportedRuleIE(ie.DestinationInterface)
 				}
-				if far.DestinationInterfacePresent && far.DestinationInterface == ie.DstInterfaceCPFunction && far.OuterHeaderCreation != 1 {
+				if far.DestinationInterfacePresent && far.DestinationInterface == ie.DstInterfaceCPFunction && far.OuterHeaderCreation != 1 && far.OuterHeaderCreation != 2 {
 					err = unsupportedRuleIE(ie.OuterHeaderCreation)
 				}
-				if pdr.Teid == 0 && far.OuterHeaderCreation != 1 {
+				if pdr.Teid == 0 && far.OuterHeaderCreation != 1 && far.OuterHeaderCreation != 2 {
 					err = fmt.Errorf("native N6 forwarding requires a GTP-U return tunnel: %w", ebpf.ErrUnsupportedRuleContent)
 				}
-				if pdr.Teid != 0 && !pdr.PdrInfo.OuterHeaderRemovalPresent {
+				// TS 29.244 V20.2.0 §8.2.64. Description 6 accepts either family.
+				removal := pdr.PdrInfo.OuterHeaderRemoval
+				if pdr.Teid != 0 && (!pdr.PdrInfo.OuterHeaderRemovalPresent || removal != 6 && (removal == 1) != ipv6) {
 					err = unsupportedRuleIE(ie.OuterHeaderRemoval)
 				}
 			}

@@ -98,7 +98,10 @@ Rule map sizes are admission capacities, with extra physical slots described bel
 | `inactivity_release_timeout` | `UPF_INACTIVITY_RELEASE_TIMEOUT` | `--inactivity-release-timeout` | `0` | 0–86400 seconds | Restart | defaultEnv.UPF_INACTIVITY_RELEASE_TIMEOUT = 0 | Local session-release policy; zero disables. Independent of CP UPIR timer. |
 | `restoration_period` | `UPF_RESTORATION_PERIOD` | `--restoration-period` | `60` | 0–86400 seconds | Restart | defaultEnv.UPF_RESTORATION_PERIOD = 60 | Startup automatic UE IPv4 allocation hold and unknown-tunnel Error Indication suppression; zero disables both. |
 | `feature_ueip` | `UPF_FEATURE_UEIP` | `--ueip` | `false` | Boolean | Restart | env | Enable automatic IPv4 UE allocation and advertise UEIP. |
-| `qci_dscp_mapping` | `UPF_QCI_DSCP_MAPPING` | `--qdmap` | `{}` | String-to-integer map; no additional config range check | Restart | env | QCI-to-DSCP mapping. |
+| `qci_dscp_mapping` | `UPF_QCI_DSCP_MAPPING` | `--qdmap` | `{}` | Decimal QFI/QCI keys 0–255 without leading zeros and DS octet values 0–255 | Restart | env | First mapped value, including zero, on encapsulation without FAR marking. Low two bits ignored. |
+| `gtp_ecn_peers` | `UPF_GTP_ECN_PEERS` | `--gtp-ecn-peers` | `[]` | List of IPv4 or IPv6 addresses | Restart | env | Copy inner ECN only for these confirmed ECN-capable tunnel egresses. Other peers get Not-ECT. |
+| `n3_ipv6_address` | `UPF_N3_IPV6_ADDRESS` | `--n3addr6` | unset | Local IPv6 unicast address | Restart | env | N3 tunnel endpoint. Configure both IPv6 addresses to enable IPv6 G-PDUs and End Markers. |
+| `n9_ipv6_address` | `UPF_N9_IPV6_ADDRESS` | `--n9addr6` | unset | Local IPv6 unicast address | Restart | env | N9 tunnel endpoint. May equal the N3 endpoint. |
 | `allowed_apns` | `UPF_ALLOWED_APNS` | `--aapns` | `.*` | Regular expression; empty denied mask permits all otherwise allowed APNs | Restart | env | Allowed Network Instance/APN regex. |
 | `denied_apns` | `UPF_DENIED_APNS` | `--dapns` | `""` | Regular expression; empty denied mask permits all otherwise allowed APNs | Restart | env | Denied Network Instance/APN regex. |
 | `pfcp_profile` | `UPF_PFCP_PROFILE` | `--pfcp_profile` | `default` | default or huawei (checked when creating PFCP connection) | Restart | env | PFCP dialect: "default" (standard 3GPP) or "huawei" (Huawei SPGW-C) |

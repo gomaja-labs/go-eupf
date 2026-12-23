@@ -19,6 +19,7 @@ struct upf_counters {
     __u64 rx_gtp_other;
     __u64 rx_gtp_unexp;
     __u64 gtp_error_suppressed;
+    __u64 ecn_ce_not_ect_drops;
 };
 
 struct n3_n6_counters {

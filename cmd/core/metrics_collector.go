@@ -19,14 +19,14 @@ type statisticsMap interface {
 // scrapes. Each map is read once; every CPU's packet and XDP counters come from
 // the same lookup. The two separate kernel maps are not an atomic snapshot.
 type dataplaneCollector struct {
-	mu                    sync.Mutex
-	packets, routes       statisticsMap
-	actions               [5]*prometheus.Desc
-	rx, route, suppressed *prometheus.Desc
-	previousPackets       [13]uint64
-	previousRoutes        [6]uint64
-	packetTotals          [13]float64
-	routeTotals           [6]float64
+	mu                              sync.Mutex
+	packets, routes                 statisticsMap
+	actions                         [5]*prometheus.Desc
+	rx, route, suppressed, ecnDrops *prometheus.Desc
+	previousPackets                 [14]uint64
+	previousRoutes                  [6]uint64
+	packetTotals                    [14]float64
+	routeTotals                     [6]float64
 }
 
 func newDataplaneCollector(packets, routes statisticsMap) *dataplaneCollector {
@@ -41,6 +41,8 @@ func newDataplaneCollector(packets, routes statisticsMap) *dataplaneCollector {
 		},
 		rx:    prometheus.NewDesc("upf_rx", "The total number of received packets", []string{"packet_type"}, nil),
 		route: prometheus.NewDesc("upf_route", "The total number of packets routed", []string{"packet_type"}, nil),
+		// RFC 6040 §4.2, Figure 4. Count invalid CE separately from other drops.
+		ecnDrops: prometheus.NewDesc("upf_ecn_invalid_ce_drops_total", "Packets dropped for outer CE over a non-ECN-capable inner packet", nil, nil),
 		// TS 23.527 V20.0.0 clause 4.3.2: count the startup restoration
 		// guard separately from diagnostic rate limiting.
 		suppressed: prometheus.NewDesc("upf_gtp_error_indications_suppressed_total", "Unknown-tunnel G-PDUs discarded without Error Indication during startup restoration", nil, nil),
@@ -53,6 +55,7 @@ func (c *dataplaneCollector) Describe(ch chan<- *prometheus.Desc) {
 	}
 	ch <- c.rx
 	ch <- c.route
+	ch <- c.ecnDrops
 	ch <- c.suppressed
 }
 
@@ -70,6 +73,7 @@ func (c *dataplaneCollector) Collect(ch chan<- prometheus.Metric) {
 		ch <- prometheus.MustNewConstMetric(c.route, prometheus.CounterValue, c.routeTotals[i], label)
 	}
 	ch <- prometheus.MustNewConstMetric(c.suppressed, prometheus.CounterValue, c.packetTotals[12])
+	ch <- prometheus.MustNewConstMetric(c.ecnDrops, prometheus.CounterValue, c.packetTotals[13])
 }
 
 // snapshot requires mu. Preserve the delta/reset handling: an unchanged absolute
@@ -81,7 +85,7 @@ func (c *dataplaneCollector) snapshot() [5]uint64 {
 		packets = nil
 	}
 	var actions [5]uint64
-	var currentPackets [13]uint64
+	var currentPackets [14]uint64
 	for _, p := range packets {
 		for i := range actions {
 			actions[i] += p.XdpActions[i]
@@ -89,7 +93,7 @@ func (c *dataplaneCollector) snapshot() [5]uint64 {
 		values := [...]uint64{p.UpfCounters.RxArp, p.UpfCounters.RxIcmp, p.UpfCounters.RxIcmp6,
 			p.UpfCounters.RxIp4, p.UpfCounters.RxIp6, p.UpfCounters.RxTcp, p.UpfCounters.RxUdp,
 			p.UpfCounters.RxOther, p.UpfCounters.RxGtpEcho, p.UpfCounters.RxGtpPdu,
-			p.UpfCounters.RxGtpOther, p.UpfCounters.RxGtpUnexp, p.UpfCounters.GtpErrorSuppressed}
+			p.UpfCounters.RxGtpOther, p.UpfCounters.RxGtpUnexp, p.UpfCounters.GtpErrorSuppressed, p.UpfCounters.EcnCeNotEctDrops}
 		for i, value := range values {
 			currentPackets[i] += value
 		}

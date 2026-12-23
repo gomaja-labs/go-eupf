@@ -366,6 +366,7 @@ func cloneSession(session *Session) *Session {
 		pdr.PdrInfo.AssignedIPv6 = slices.Clone(pdr.PdrInfo.AssignedIPv6)
 		pdr.PdrInfo.AssignedIPv6Mask = slices.Clone(pdr.PdrInfo.AssignedIPv6Mask)
 		pdr.LocalFTEIDIPv4 = cloneIP(pdr.LocalFTEIDIPv4)
+		pdr.LocalFTEIDIPv6 = cloneIP(pdr.LocalFTEIDIPv6)
 		pdr.Ipv4 = append(net.IP(nil), pdr.Ipv4...)
 		pdr.Ipv6 = append(net.IP(nil), pdr.Ipv6...)
 		if pdr.FARID != nil {

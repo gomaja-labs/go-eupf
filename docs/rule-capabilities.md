@@ -26,7 +26,7 @@ with every SMF feature.
 | PDR ID | Implemented | Session-local identity. | 7.5.2.2-1, 7.5.4.2-1 |
 | Precedence | Implemented | Lower numeric value wins. | 7.5.2.2-1, 7.5.4.2-1 |
 | PDI | Implemented | Complete replacement when supplied in Update PDR. | 7.5.2.2-1, 7.5.4.2-1 |
-| Outer Header Removal | Implemented | IPv4/UDP/GTP-U or GTP-U/UDP/IP removal, including PDU Session Container deletion for handover relay. | 7.5.2.2-1, 7.5.4.2-1 |
+| Outer Header Removal | Implemented | GTP-U/UDP removal for IPv4, IPv6 or either IP family, including PDU Session Container deletion for handover relay. | 7.5.2.2-1, 7.5.4.2-1 |
 | FAR ID | Implemented | Session-local forwarding binding. | 7.5.2.2-1, 7.5.4.2-1 |
 | URR ID | Implemented | Up to three session-local usage bindings. | 7.5.2.2-1, 7.5.4.2-1 |
 | QER ID | Implemented | Up to four session-local QoS bindings. | 7.5.2.2-1, 7.5.4.2-1 |
@@ -95,8 +95,8 @@ with every SMF feature.
 | Destination Interface | Implemented | Access, Core, SGi/N6 or CP-function; actual output follows the supplied GTP-U tunnel and kernel FIB. | 7.5.2.3-2, 7.5.4.3-2 |
 | Network Instance | Implemented | Admission-policy alias of the sole routing domain. | 7.5.2.3-2, 7.5.4.3-2 |
 | Redirect Information | Rejected | Application redirection is not implemented. | 7.5.2.3-2, 7.5.4.3-2 |
-| Outer Header Creation | Implemented | IPv4/UDP/GTP-U only. | 7.5.2.3-2, 7.5.4.3-2 |
-| Transport Level Marking | Implemented | DSCP marking with the supported mask. | 7.5.2.3-2, 7.5.4.3-2 |
+| Outer Header Creation | Implemented | GTP-U/UDP over one IP family, with configured local endpoints. | 7.5.2.3-2, 7.5.4.3-2 |
+| Transport Level Marking | Implemented | FAR DSCP, including zero, takes precedence over local mappings. Fixed mask `0xfc` (§§5.4.13 and 8.2.12). | 7.5.2.3-2, 7.5.4.3-2 |
 | Extended Transport Level Marking | Rejected | PDU-set importance-based DSCP marking is not advertised. | 7.5.2.3-2, 7.5.4.3-2 |
 | Transport Level Marking Indications | Rejected | Incoming-packet-dependent marking is not implemented. | 7.5.2.3-2, 7.5.4.3-2 |
 | Forwarding Policy | Rejected | No named forwarding policies are configured; Cause 70 is returned. | 7.5.2.3-2, 7.5.4.3-2 |
@@ -294,9 +294,11 @@ Marker semantics and CIoT procedures are not claimed. Buffering support does
 not add those procedures; there is no separate scenario discriminator that makes
 every overlapping ordinary FORW rule reject. UP-constructed ordinary N3/N9/EPC End Markers are supported and advertised as EMPU. The per-FAR SNDEM flag in Update Forwarding Parameters sends to the old F-TEID after rule publication and a data-plane grace period. Unchanged F-TEIDs and requests without SNDEM send nothing. N19 emits no marker. Labeled N3/N9 data-forwarding tunnels use the PDR deletion instruction or one mapped QER QFI (TS 29.281 V19.2.0 clause 7.3.2.3).
 
-N3, N9 and N4-u outer tunnel endpoints remain IPv4. N4-u uses the configured N3
-IPv4 address. CHOOSE offering V4 and V6 receives V4 only; a V6-only offer returns
-Cause 76 (TS 29.244 V20.2.0 clause 8.2.3).
+N3 and N9 accept IPv6 G-PDUs and End Markers when both local IPv6 addresses
+are configured. N4-u uses the N3 endpoint. CHOOSE prefers IPv4 on a dual offer
+unless Outer Header Removal selects IPv6. With IPv6 disabled a V6-only offer
+returns Cause 76 (TS 29.244 V20.2.0 §8.2.3). See [transport marking](dataplane.md#transport-marking)
+for DSCP precedence, ECN propagation and vendor QCI handling.
 
 ## End Marker transmission
 
@@ -333,7 +335,7 @@ as for G-PDUs, because their content must be removed before relay
 direction, a QER with a QFI inserts the DL container. Markers do not apply QER
 gates or rates, charge URRs, or trigger a downlink-data notification.
 G-PDUs use the same container insertion/deletion instruction (TS 29.244
-V20.2.0 clause 5.17.3 and table 8.2.64-2; TS 38.415 V19.1.0 clause 5.5.2.1).
+V20.2.0 clause 5.17.3 and table 8.2.64-2; TS 38.415 V19.2.0 clause 5.5.2.1).
 
 Generated markers on labeled N3/N9 data-forwarding tunnels include one QFI
 selected in PDR-ID and QER-binding order from the old rules. A deletion
@@ -355,7 +357,7 @@ AF_PACKET transmission, kernel-path transmission, local re-entry, or drop. The
 single output worker stays on one CPU so its kernel sends use one receive
 backlog. The existing rule journal publishes an internal BUFF-class release
 version until retained work completes, then publishes ordinary FORW. The kernel
-FAR remains 16 bytes; only BUFF processing looks up its separate slot binding.
+dual-stack FAR occupies 36 bytes (40-byte array stride). Only BUFF processing looks up its separate slot binding.
 
 This is the fast path's output boundary. XDP_REDIRECT bypasses neighbour queues
 and kernel output qdiscs, so a later redirect can appear on the wire before an

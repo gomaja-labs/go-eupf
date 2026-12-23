@@ -84,7 +84,7 @@ func TestDatapathCPFunctionDirections(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			qer := IpEntrypointQerInfo{Qfi: 9, QfiPresent: 1, Dscp: 32}
+			qer := IpEntrypointQerInfo{Qfi: 9, QfiPresent: 1, Dscp: 32, DscpPresent: 1}
 			if row.uplink {
 				qer.DlGateStatus = 1
 			} else {
@@ -119,7 +119,11 @@ func TestDatapathCPFunctionDirections(t *testing.T) {
 				if !ip4.SrcIP.Equal(net.IP{192, 0, 2, 1}) {
 					t.Fatalf("wrong N4-u/N3 source: %s", ip4.SrcIP)
 				}
-				if ip4.TOS != 32 {
+				want := byte(32)
+				if row.source == 0 {
+					want = 0
+				} // A relay preserves the incoming DSCP.
+				if ip4.TOS != want {
 					t.Fatalf("CP tunnel discarded QoS marking: %d", ip4.TOS)
 				}
 			}

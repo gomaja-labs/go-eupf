@@ -147,19 +147,40 @@ type FarInfo struct {
 	// EndMarkerSuppressed is derived from the N19/N19mb destination label.
 	EndMarkerSuppressed bool `json:"end_marker_suppressed"`
 	// InsertHandoverContainer is derived from N3/N9 data-forwarding labels.
-	InsertHandoverContainer     bool   `json:"insert_handover_container"`
-	DestinationInterface        uint8  `json:"destination_interface"`
-	DestinationInterfacePresent bool   `json:"destination_interface_present"`
-	Action                      uint8  `json:"action"`
-	OuterHeaderCreation         uint8  `json:"outer_header_creation"`
-	Teid                        uint32 `json:"teid"`
-	RemoteIP                    uint32 `json:"remote_ip" swaggertype:"string"`
-	TransportLevelMarking       uint16 `json:"transport_level_marking"`
+	InsertHandoverContainer     bool     `json:"insert_handover_container"`
+	DestinationInterface        uint8    `json:"destination_interface"`
+	DestinationInterfacePresent bool     `json:"destination_interface_present"`
+	Action                      uint8    `json:"action"`
+	OuterHeaderCreation         uint8    `json:"outer_header_creation"`
+	Teid                        uint32   `json:"teid"`
+	RemoteIP                    uint32   `json:"remote_ip" swaggertype:"string"`
+	RemoteIPv6                  [16]byte `json:"-"`
+	// MarshalJSON encodes the DSCP and its presence as a PFCP value/mask pair.
+	Dscp        uint8 `json:"transport_level_marking" swaggertype:"integer"`
+	DscpPresent bool  `json:"-"`
+	ECNCapable  bool  `json:"-"`
+}
+
+// TransportLevelMarking preserves the PFCP representation in the REST API.
+// TS 29.244 V20.2.0 §8.2.12. Explicit DSCP zero encodes as 0x00fc.
+func TransportLevelMarking(dscp uint8, present bool) uint16 {
+	if !present {
+		return 0
+	}
+	return uint16(dscp&0xfc)<<8 | 0xfc
+}
+
+func (f FarInfo) PeerIP() net.IP {
+	if f.OuterHeaderCreation == 2 {
+		return net.IP(f.RemoteIPv6[:])
+	}
+	ip := make(net.IP, 4)
+	binary.LittleEndian.PutUint32(ip, f.RemoteIP)
+	return ip
 }
 
 func (f FarInfo) MarshalJSON() ([]byte, error) {
-	remoteIP := make(net.IP, 4)
-	binary.LittleEndian.PutUint32(remoteIP, f.RemoteIP)
+	remoteIP := f.PeerIP()
 	data := map[string]interface{}{
 		"end_marker_suppressed":         f.EndMarkerSuppressed,
 		"insert_handover_container":     f.InsertHandoverContainer,
@@ -167,7 +188,7 @@ func (f FarInfo) MarshalJSON() ([]byte, error) {
 		"outer_header_creation":         f.OuterHeaderCreation,
 		"teid":                          f.Teid,
 		"remote_ip":                     remoteIP.String(),
-		"transport_level_marking":       f.TransportLevelMarking,
+		"transport_level_marking":       TransportLevelMarking(f.Dscp, f.DscpPresent),
 		"destination_interface":         f.DestinationInterface,
 		"destination_interface_present": f.DestinationInterfacePresent,
 	}
@@ -207,7 +228,10 @@ func (bpfObjects *BpfObjects) GetFar(internalId uint32) (FarInfo, error) {
 		OuterHeaderCreation:         farToStore.OuterHeaderCreation,
 		Teid:                        farToStore.Teid,
 		RemoteIP:                    farToStore.Remoteip,
-		TransportLevelMarking:       farToStore.TransportLevelMarking,
+		RemoteIPv6:                  farToStore.Remoteip6,
+		Dscp:                        farToStore.Dscp,
+		DscpPresent:                 farToStore.DscpPresent != 0,
+		ECNCapable:                  farToStore.EcnCapable != 0,
 		DestinationInterface:        farToStore.DestinationInterface,
 		DestinationInterfacePresent: farToStore.DestinationInterfacePresent != 0,
 	}
@@ -272,6 +296,7 @@ type QerInfo struct {
 	RQI          uint8
 	Qfi          uint8
 	Dscp         uint8
+	DscpPresent  bool
 	MaxBitrateUL uint64
 	MaxBitrateDL uint64
 }
@@ -710,7 +735,18 @@ func boolByte(value bool) uint8 {
 }
 
 func qerMapValue(info QerInfo) IpEntrypointQerInfo {
-	return IpEntrypointQerInfo{UlGateStatus: info.GateStatusUL, DlGateStatus: info.GateStatusDL, Qfi: info.Qfi, QfiPresent: boolByte(info.QFIPresent), Rqi: info.RQI, Dscp: info.Dscp, PolicerId: info.PolicerID, UlMaximumBitrate: info.MaxBitrateUL, DlMaximumBitrate: info.MaxBitrateDL}
+	return IpEntrypointQerInfo{
+		UlGateStatus:     info.GateStatusUL,
+		DlGateStatus:     info.GateStatusDL,
+		Qfi:              info.Qfi,
+		QfiPresent:       boolByte(info.QFIPresent),
+		Rqi:              info.RQI,
+		Dscp:             info.Dscp & 0xfc,
+		DscpPresent:      boolByte(info.DscpPresent),
+		PolicerId:        info.PolicerID,
+		UlMaximumBitrate: info.MaxBitrateUL,
+		DlMaximumBitrate: info.MaxBitrateDL,
+	}
 }
 
 // ResetUrr resets a retained counter only after its final PDR is detached.
@@ -790,5 +826,18 @@ func farMapValue(info FarInfo) IpEntrypointFarInfo {
 	if action&2 != 0 && info.BufferCookie != 0 {
 		action = (action &^ 2) | 4 | bufferReleaseAction
 	}
-	return IpEntrypointFarInfo{InsertHandoverContainer: boolByte(info.InsertHandoverContainer), EndMarkerSuppressed: boolByte(info.EndMarkerSuppressed), Action: action, OuterHeaderCreation: info.OuterHeaderCreation, Teid: info.Teid, Remoteip: info.RemoteIP, TransportLevelMarking: info.TransportLevelMarking, DestinationInterface: info.DestinationInterface, DestinationInterfacePresent: boolByte(info.DestinationInterfacePresent)}
+	return IpEntrypointFarInfo{
+		InsertHandoverContainer:     boolByte(info.InsertHandoverContainer),
+		EndMarkerSuppressed:         boolByte(info.EndMarkerSuppressed),
+		Action:                      action,
+		OuterHeaderCreation:         info.OuterHeaderCreation,
+		Teid:                        info.Teid,
+		Remoteip:                    info.RemoteIP,
+		Remoteip6:                   info.RemoteIPv6,
+		Dscp:                        info.Dscp & 0xfc,
+		DscpPresent:                 boolByte(info.DscpPresent),
+		EcnCapable:                  boolByte(info.ECNCapable),
+		DestinationInterface:        info.DestinationInterface,
+		DestinationInterfacePresent: boolByte(info.DestinationInterfacePresent),
+	}
 }

@@ -174,10 +174,13 @@ struct far_info {
     __u8 insert_handover_container;
     __u32 teid;
     __u32 remoteip;
-    /* first octet DSCP value in the Type-of-Service, second octet shall contain the ToS/Traffic Class mask field, which shall be set to "0xFC". */
-    __u16 transport_level_marking;
+    // TS 29.244 V20.2.0 §8.2.12. Only the six masked bits are stored.
+    __u8 dscp;
+    __u8 dscp_present;
     __u8 destination_interface;
     __u8 destination_interface_present;
+    __u8 remoteip6[16];
+    __u8 ecn_capable;
 };
 
 /* FAR ID -> FAR */

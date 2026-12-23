@@ -118,6 +118,9 @@ type UpfConfig struct {
 	AssociationSetupTimeout  uint32         `mapstructure:"association_setup_timeout" json:"association_setup_timeout"`
 	MetricsAddress           string         `mapstructure:"metrics_address" validate:"hostname_port" json:"metrics_address"`
 	N3Address                string         `mapstructure:"n3_address" validate:"ipv4" json:"n3_address"`
+	N3IPv6Address            string         `mapstructure:"n3_ipv6_address" validate:"omitempty,ipv6" json:"n3_ipv6_address"`
+	N9IPv6Address            string         `mapstructure:"n9_ipv6_address" validate:"omitempty,ipv6" json:"n9_ipv6_address"`
+	GTPECNPeers              []string       `mapstructure:"gtp_ecn_peers" validate:"dive,ip" json:"gtp_ecn_peers"`
 	N9Address                string         `mapstructure:"n9_address" validate:"ipv4" json:"n9_address"`
 	N3AdvertisedAddress      string         `mapstructure:"n3_adv_address" validate:"ipv4" json:"n3_adv_address"`
 	N3AdvertisedAddress5G    string         `mapstructure:"n3_adv_address_5g" validate:"ipv4" json:"n3_adv_address_5g"`
@@ -178,6 +181,7 @@ func (c *UpfConfig) Clone() UpfConfig {
 	next.PfcpRemoteNode = slices.Clone(c.PfcpRemoteNode)
 	next.SxaRemoteNode = slices.Clone(c.SxaRemoteNode)
 	next.SxbRemoteNode = slices.Clone(c.SxbRemoteNode)
+	next.GTPECNPeers = slices.Clone(c.GTPECNPeers)
 	next.GtpPeer = slices.Clone(c.GtpPeer)
 	next.ApiAllowedOrigins = slices.Clone(c.ApiAllowedOrigins)
 	next.Qci2DscpMapping = maps.Clone(c.Qci2DscpMapping)
@@ -212,6 +216,9 @@ func defineFlags() {
 	pflag.String("nodeid", "127.0.0.1", "PFCP Server Node ID")
 	pflag.String("maddr", "127.0.0.1:9090", "Address to bind metrics server to")
 	pflag.String("n3addr", "127.0.0.1", "Address for communication over N3 interface")
+	pflag.String("n3addr6", "", "Local IPv6 N3 tunnel address")
+	pflag.String("n9addr6", "", "Local IPv6 N9 tunnel address")
+	pflag.StringSlice("gtp-ecn-peers", nil, "GTP egress IPs that implement ECN decapsulation")
 	pflag.String("n9addr", "n3addr", "Address for communication over N9 interface")
 	pflag.String("n3advaddr", "n3addr", "Advertised address for communication over N3 interface")
 	pflag.String("n3advaddr5g", "n3addr5g", "Advertised address for communication over N3 interface for 5G")
@@ -327,6 +334,9 @@ func initCommonConfig() error {
 	_ = commonConfigV.BindPFlag("association_setup_timeout", pflag.Lookup("astimeout"))
 	_ = commonConfigV.BindPFlag("metrics_address", pflag.Lookup("maddr"))
 	_ = commonConfigV.BindPFlag("n3_address", pflag.Lookup("n3addr"))
+	_ = commonConfigV.BindPFlag("n3_ipv6_address", pflag.Lookup("n3addr6"))
+	_ = commonConfigV.BindPFlag("n9_ipv6_address", pflag.Lookup("n9addr6"))
+	_ = commonConfigV.BindPFlag("gtp_ecn_peers", pflag.Lookup("gtp-ecn-peers"))
 	_ = commonConfigV.BindPFlag("n9_address", pflag.Lookup("n9addr"))
 	_ = commonConfigV.BindPFlag("n3_adv_address", pflag.Lookup("n3advaddr"))
 	_ = commonConfigV.BindPFlag("n3_adv_address_5g", pflag.Lookup("n3advaddr5g"))
@@ -399,9 +409,10 @@ func initCommonConfig() error {
 	return nil
 }
 
-func (c *UpfConfig) GetDscpMarkByQci(qci uint8) uint8 {
-	dscp := c.Qci2DscpMapping[strconv.Itoa(int(qci))]
-	return uint8(dscp)
+func (c *UpfConfig) GetDscpMarkByQci(qci uint8) (uint8, bool) {
+	// Existing mappings use the DS octet. Its low two bits never set ECN.
+	dscp, ok := c.Qci2DscpMapping[strconv.Itoa(int(qci))]
+	return uint8(dscp) & 0xfc, ok
 }
 
 // GetN3AdvertisedAddress5G returns an independent runtime address snapshot.
@@ -433,7 +444,30 @@ func (c *UpfConfig) RefreshDerivedAdvertisedAddresses() {
 	}
 }
 
+func (c *UpfConfig) ECNCapable(peer net.IP) bool {
+	for _, address := range c.GTPECNPeers {
+		if peer.Equal(net.ParseIP(address)) {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *UpfConfig) Validate() error {
+	if (c.N3IPv6Address == "") != (c.N9IPv6Address == "") {
+		return errors.New("configure both n3_ipv6_address and n9_ipv6_address for IPv6 tunnels")
+	}
+	for _, address := range []string{c.N3IPv6Address, c.N9IPv6Address} {
+		if ip := net.ParseIP(address); address != "" && (ip == nil || ip.To4() != nil || ip.IsUnspecified() || ip.IsMulticast()) {
+			return fmt.Errorf("invalid local IPv6 tunnel address %q", address)
+		}
+	}
+	for key, value := range c.Qci2DscpMapping {
+		qci, err := strconv.ParseUint(key, 10, 8)
+		if err != nil || key != strconv.Itoa(int(qci)) || value < 0 || value > 255 {
+			return fmt.Errorf("invalid qci_dscp_mapping entry %q=%d", key, value)
+		}
+	}
 	// TS 29.281 V19.2.0 clause 7.2.1 limits new Echo Requests per path.
 	if c.GtpEchoInterval < 60 {
 		return fmt.Errorf("gtp_echo_interval must be at least 60 seconds (TS 29.281 V19.2.0 clause 7.2.1)")

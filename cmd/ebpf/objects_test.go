@@ -179,7 +179,7 @@ func testGtpWithPDRBenchmark(bpfObjects *BpfObjects, repeat int) (int64, error) 
 	pdr.Count = 1
 	pdr.Entries[0].Pdr.QerCount = 1
 	pdr.Entries[0].Pdr.QerId[0] = 1
-	far := IpEntrypointFarInfo{Action: 2, OuterHeaderCreation: 1, Remoteip: binary.LittleEndian.Uint32(net.IP{198, 18, 1, 2}), Teid: 2, TransportLevelMarking: 0}
+	far := IpEntrypointFarInfo{Action: 2, OuterHeaderCreation: 1, Remoteip: binary.LittleEndian.Uint32(net.IP{198, 18, 1, 2}), Teid: 2}
 	qer := IpEntrypointQerInfo{UlGateStatus: 0, DlGateStatus: 0, QfiPresent: 1, Qfi: 0, UlMaximumBitrate: 1000000, DlMaximumBitrate: 100000, UlStart: 0, DlStart: 0}
 
 	if err := bpfObjects.FarMap.Put(uint32(1), &far); err != nil {
@@ -312,8 +312,8 @@ func testGtpWithSDFFilter(bpfObjects *BpfObjects) error {
 	}
 
 	pdr := PdrInfo{OuterHeaderRemovalPresent: true, OuterHeaderRemoval: 0, FarId: 1, QerIDs: []uint32{1}}
-	farForward := IpEntrypointFarInfo{Action: 2, OuterHeaderCreation: 1, Remoteip: binary.LittleEndian.Uint32(net.IP{198, 18, 1, 2}), Teid: 2, TransportLevelMarking: 0}
-	farDrop := IpEntrypointFarInfo{Action: 1, OuterHeaderCreation: 1, Remoteip: binary.LittleEndian.Uint32(net.IP{198, 18, 1, 2}), Teid: 2, TransportLevelMarking: 0}
+	farForward := IpEntrypointFarInfo{Action: 2, OuterHeaderCreation: 1, Remoteip: binary.LittleEndian.Uint32(net.IP{198, 18, 1, 2}), Teid: 2}
+	farDrop := IpEntrypointFarInfo{Action: 1, OuterHeaderCreation: 1, Remoteip: binary.LittleEndian.Uint32(net.IP{198, 18, 1, 2}), Teid: 2}
 	qer := IpEntrypointQerInfo{UlGateStatus: 0, DlGateStatus: 0, QfiPresent: 1, Qfi: 0, UlMaximumBitrate: 1000000, DlMaximumBitrate: 100000, UlStart: 0, DlStart: 0}
 
 	if err := bpfObjects.FarMap.Put(uint32(1), &farForward); err != nil {
@@ -407,7 +407,7 @@ func testGtpHeaderWithSequence(t *testing.T, bpfObjects *BpfObjects) error {
 	t.Logf("packet: %v", packet.Layers())
 
 	pdr := PdrInfo{OuterHeaderRemovalPresent: true, OuterHeaderRemoval: 0, FarId: 1, QerIDs: []uint32{1}}
-	farForward := IpEntrypointFarInfo{Action: 2, OuterHeaderCreation: 0, Remoteip: binary.LittleEndian.Uint32(net.IP{198, 18, 1, 2}), Teid: 2, TransportLevelMarking: 0}
+	farForward := IpEntrypointFarInfo{Action: 2, OuterHeaderCreation: 0, Remoteip: binary.LittleEndian.Uint32(net.IP{198, 18, 1, 2}), Teid: 2}
 	qer := IpEntrypointQerInfo{UlGateStatus: 0, DlGateStatus: 0, QfiPresent: 1, Qfi: 0, UlMaximumBitrate: 1000000, DlMaximumBitrate: 100000, UlStart: 0, DlStart: 0}
 
 	if err := bpfObjects.FarMap.Put(uint32(1), &farForward); err != nil {
@@ -480,8 +480,8 @@ func testGtpIPv4WithSDFFilterV6(bpfObjects *BpfObjects) error {
 	}
 
 	pdr := PdrInfo{OuterHeaderRemovalPresent: true, OuterHeaderRemoval: 0, FarId: 1, QerIDs: []uint32{1}}
-	farForward := IpEntrypointFarInfo{Action: 2, OuterHeaderCreation: 1, Remoteip: binary.LittleEndian.Uint32(net.IP{198, 18, 1, 2}), Teid: 2, TransportLevelMarking: 0}
-	farDrop := IpEntrypointFarInfo{Action: 1, OuterHeaderCreation: 1, Remoteip: binary.LittleEndian.Uint32(net.IP{198, 18, 1, 2}), Teid: 2, TransportLevelMarking: 0}
+	farForward := IpEntrypointFarInfo{Action: 2, OuterHeaderCreation: 1, Remoteip: binary.LittleEndian.Uint32(net.IP{198, 18, 1, 2}), Teid: 2}
+	farDrop := IpEntrypointFarInfo{Action: 1, OuterHeaderCreation: 1, Remoteip: binary.LittleEndian.Uint32(net.IP{198, 18, 1, 2}), Teid: 2}
 	qer := IpEntrypointQerInfo{UlGateStatus: 0, DlGateStatus: 0, QfiPresent: 1, Qfi: 0, UlMaximumBitrate: 1000000, DlMaximumBitrate: 100000, UlStart: 0, DlStart: 0}
 
 	if err := bpfObjects.FarMap.Put(uint32(1), &farDrop); err != nil {
@@ -572,8 +572,8 @@ func testGtpWithSDFFilterV6(bpfObjects *BpfObjects) error {
 	}
 
 	pdr := PdrInfo{OuterHeaderRemovalPresent: true, OuterHeaderRemoval: 0, FarId: 1, QerIDs: []uint32{1}}
-	farForward := IpEntrypointFarInfo{Action: 2, OuterHeaderCreation: 1, Remoteip: binary.LittleEndian.Uint32(net.IP{198, 18, 1, 2}), Teid: 2, TransportLevelMarking: 0}
-	farDrop := IpEntrypointFarInfo{Action: 1, OuterHeaderCreation: 1, Remoteip: binary.LittleEndian.Uint32(net.IP{198, 18, 1, 2}), Teid: 2, TransportLevelMarking: 0}
+	farForward := IpEntrypointFarInfo{Action: 2, OuterHeaderCreation: 1, Remoteip: binary.LittleEndian.Uint32(net.IP{198, 18, 1, 2}), Teid: 2}
+	farDrop := IpEntrypointFarInfo{Action: 1, OuterHeaderCreation: 1, Remoteip: binary.LittleEndian.Uint32(net.IP{198, 18, 1, 2}), Teid: 2}
 	qer := IpEntrypointQerInfo{UlGateStatus: 0, DlGateStatus: 0, QfiPresent: 1, Qfi: 0, UlMaximumBitrate: 1000000, DlMaximumBitrate: 100000, UlStart: 0, DlStart: 0}
 
 	if err := bpfObjects.FarMap.Put(uint32(1), &farForward); err != nil {
@@ -684,8 +684,8 @@ func testGtpWithSDFFilterNotification(bpfObjects *BpfObjects) error {
 	}
 
 	pdr := PdrInfo{OuterHeaderRemovalPresent: true, OuterHeaderRemoval: 0, FarId: 1, QerIDs: []uint32{1}}
-	farForward := IpEntrypointFarInfo{Action: 2, OuterHeaderCreation: 1, Remoteip: binary.LittleEndian.Uint32(net.IP{198, 18, 1, 2}), Teid: 2, TransportLevelMarking: 0}
-	farDrop := IpEntrypointFarInfo{Action: 1, OuterHeaderCreation: 1, Remoteip: binary.LittleEndian.Uint32(net.IP{198, 18, 1, 2}), Teid: 2, TransportLevelMarking: 0}
+	farForward := IpEntrypointFarInfo{Action: 2, OuterHeaderCreation: 1, Remoteip: binary.LittleEndian.Uint32(net.IP{198, 18, 1, 2}), Teid: 2}
+	farDrop := IpEntrypointFarInfo{Action: 1, OuterHeaderCreation: 1, Remoteip: binary.LittleEndian.Uint32(net.IP{198, 18, 1, 2}), Teid: 2}
 	qer := IpEntrypointQerInfo{UlGateStatus: 0, DlGateStatus: 0, QfiPresent: 1, Qfi: 0, UlMaximumBitrate: 1000000, DlMaximumBitrate: 100000, UlStart: 0, DlStart: 0}
 
 	if err := bpfObjects.FarMap.Put(uint32(1), &farDrop); err != nil {
@@ -770,11 +770,10 @@ func testGtpExtHeader(t *testing.T, bpfObjects *BpfObjects) error {
 
 	pdr := PdrInfo{OuterHeaderRemovalPresent: true, OuterHeaderRemoval: 0, FarId: 1, QerIDs: []uint32{1}}
 	farForward := IpEntrypointFarInfo{
-		Action:                2,
-		OuterHeaderCreation:   1,
-		Remoteip:              binary.LittleEndian.Uint32(net.IP{10, 3, 0, 30}),
-		Teid:                  teid,
-		TransportLevelMarking: 0}
+		Action:              2,
+		OuterHeaderCreation: 1,
+		Remoteip:            binary.LittleEndian.Uint32(net.IP{10, 3, 0, 30}),
+		Teid:                teid}
 	qer := IpEntrypointQerInfo{UlGateStatus: 0, DlGateStatus: 0, QfiPresent: 1, Qfi: 5, UlMaximumBitrate: 1000000, DlMaximumBitrate: 100000, UlStart: 0, DlStart: 0}
 
 	if err := bpfObjects.FarMap.Put(uint32(1), &farForward); err != nil {
@@ -867,11 +866,10 @@ func testDLwithGTPPort(t *testing.T, bpfObjects *BpfObjects) error {
 
 	pdr := PdrInfo{OuterHeaderRemovalPresent: true, OuterHeaderRemoval: 0, FarId: 1, QerIDs: []uint32{1}}
 	farForward := IpEntrypointFarInfo{
-		Action:                2,
-		OuterHeaderCreation:   1,
-		Remoteip:              binary.LittleEndian.Uint32(net.IP{10, 3, 0, 30}),
-		Teid:                  teid,
-		TransportLevelMarking: 0}
+		Action:              2,
+		OuterHeaderCreation: 1,
+		Remoteip:            binary.LittleEndian.Uint32(net.IP{10, 3, 0, 30}),
+		Teid:                teid}
 	qer := IpEntrypointQerInfo{QfiPresent: 1, Qfi: 5, UlMaximumBitrate: 1000000, DlMaximumBitrate: 100000}
 
 	if err := bpfObjects.FarMap.Put(uint32(1), &farForward); err != nil {
@@ -985,11 +983,10 @@ func testICMPv6RA(t *testing.T, bpfObjects *BpfObjects) error {
 
 	pdr := PdrInfo{OuterHeaderRemovalPresent: true, OuterHeaderRemoval: 0, FarId: 1, QerIDs: []uint32{1}}
 	farForward := IpEntrypointFarInfo{
-		Action:                2,
-		OuterHeaderCreation:   1,
-		Remoteip:              binary.LittleEndian.Uint32(net.ParseIP("10.3.0.30").To4()),
-		Teid:                  teid,
-		TransportLevelMarking: 0}
+		Action:              2,
+		OuterHeaderCreation: 1,
+		Remoteip:            binary.LittleEndian.Uint32(net.ParseIP("10.3.0.30").To4()),
+		Teid:                teid}
 	qer := IpEntrypointQerInfo{UlGateStatus: 0, DlGateStatus: 0, QfiPresent: 1, Qfi: 5, UlMaximumBitrate: 1000000, DlMaximumBitrate: 100000, UlStart: 0, DlStart: 0}
 
 	if err := bpfObjects.FarMap.Put(uint32(1), &farForward); err != nil {

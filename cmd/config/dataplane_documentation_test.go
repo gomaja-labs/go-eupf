@@ -1,6 +1,7 @@
 package config
 
 import (
+	"net"
 	"os"
 	"strings"
 	"testing"
@@ -35,6 +36,32 @@ func TestDataplaneStartupDefaults(t *testing.T) {
 	}
 }
 
+func TestTunnelMarkingSettings(t *testing.T) {
+	initConfigFixture(t, `n3_ipv6_address: "2001:db8::1"
+n9_ipv6_address: "2001:db8::2"
+gtp_ecn_peers: ["192.0.2.3", "2001:db8::3"]
+qci_dscp_mapping: {"0": 0, "201": 187}
+`)
+	var c UpfConfig
+	if err := c.Unmarshal(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if !c.ECNCapable(net.ParseIP("192.0.2.3")) || !c.ECNCapable(net.ParseIP("2001:db8:0::3")) || c.ECNCapable(net.ParseIP("192.0.2.4")) {
+		t.Fatalf("unexpected peer selection from %v", c.GTPECNPeers)
+	}
+	for _, tc := range []struct {
+		key, want uint8
+		present   bool
+	}{{0, 0, true}, {9, 0, false}, {201, 184, true}} {
+		if got, ok := c.GetDscpMarkByQci(tc.key); got != tc.want || ok != tc.present {
+			t.Errorf("key %d: DSCP octet %d, present=%t", tc.key, got, ok)
+		}
+	}
+}
+
 func TestDataplaneDocumentedValueValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -47,6 +74,12 @@ func TestDataplaneDocumentedValueValidation(t *testing.T) {
 		{"unknown mode", func(c *UpfConfig) { c.XDPAttachMode = "auto" }, false},
 		{"N3 hostname", func(c *UpfConfig) { c.N3Address = "upf.example" }, false},
 		{"N9 IPv6", func(c *UpfConfig) { c.N9Address = "2001:db8::1" }, false},
+		{"missing N9 IPv6", func(c *UpfConfig) { c.N3IPv6Address = "2001:db8::1" }, false},
+		{"multicast N3 IPv6", func(c *UpfConfig) { c.N3IPv6Address, c.N9IPv6Address = "ff02::1", "2001:db8::1" }, false},
+		{"ECN hostname", func(c *UpfConfig) { c.GTPECNPeers = []string{"peer.example"} }, false},
+		{"QCI leading zero", func(c *UpfConfig) { c.Qci2DscpMapping = map[string]int{"09": 184} }, false},
+		{"QCI overflow", func(c *UpfConfig) { c.Qci2DscpMapping = map[string]int{"256": 0} }, false},
+		{"DS octet overflow", func(c *UpfConfig) { c.Qci2DscpMapping = map[string]int{"1": 256} }, false},
 		{"advertised N3 hostname", func(c *UpfConfig) { c.N3AdvertisedAddress = "upf.example" }, false},
 		{"advertised 5G IPv6", func(c *UpfConfig) { c.N3AdvertisedAddress5G = "2001:db8::1" }, false},
 		{"advertised N9 hostname", func(c *UpfConfig) { c.N9AdvertisedAddress = "upf.example" }, false},

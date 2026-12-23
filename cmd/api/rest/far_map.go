@@ -5,6 +5,7 @@
 package rest
 
 import (
+	"net"
 	"net/http"
 	"strconv"
 
@@ -19,6 +20,7 @@ type FarMapElement struct {
 	OuterHeaderCreation   uint8  `json:"outer_header_creation"`
 	Teid                  uint32 `json:"teid"`
 	RemoteIP              uint32 `json:"remote_ip"`
+	RemoteIPv6            string `json:"remote_ipv6,omitempty"`
 	TransportLevelMarking uint16 `json:"transport_level_marking"`
 }
 
@@ -51,13 +53,18 @@ func (h *ApiHandler) getFarValue(c *gin.Context) {
 		return
 	}
 
+	var remoteIPv6 string
+	if value.OuterHeaderCreation == 2 {
+		remoteIPv6 = net.IP(value.Remoteip6[:]).String()
+	}
 	c.IndentedJSON(http.StatusOK, FarMapElement{
+		RemoteIPv6:            remoteIPv6,
 		Id:                    uint32(id),
 		Action:                value.Action,
 		OuterHeaderCreation:   value.OuterHeaderCreation,
 		Teid:                  value.Teid,
 		RemoteIP:              value.Remoteip,
-		TransportLevelMarking: value.TransportLevelMarking,
+		TransportLevelMarking: ebpf.TransportLevelMarking(value.Dscp, value.DscpPresent != 0),
 	})
 }
 

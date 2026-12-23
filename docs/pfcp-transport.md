@@ -376,7 +376,17 @@ One application reader consumes a bounded fixed-slot ring shared by N4, Sxa and 
 
 A successful send is recorded before kernel acknowledgement; an acknowledgement retry does not repeat transmission. Rule mutation waits for an active renderer/send operation, and canceled lifetimes retain their reservation until producer grace, consumed/completed records, I/O completion and a successful terminal transaction result. Grace callbacks signal completion without waiting for ring consumption. Completed drain guards are removed through fresh FAR publication and another grace period.
 
-The current renderer and AF_PACKET output use BPF test-run and `PACKET_QDISC_BYPASS` on Linux 6.18 and 5.15. Native IPv4/IPv6 inside IPv4 GTP-U is covered by focused comparisons, and the application sender has a receiver capture. Local-tunnel and kernel continuations resume the ordinary forwarding helpers. Outer Header Creation supports IPv4/UDP/GTP-U; inner IPv4 and IPv6 packets are supported. BUFF, NOCP and BAR are accepted; DDND, DLBD, UDBC and DBDM are advertised. Downlink Data Service Information includes the six-bit DSCP of the IPv4 or IPv6 packet that triggered the notification, including DSCP zero, independently of QFI availability (TS 29.244 V20.2.0 table 7.5.8.2-1). BUCP, DDDS and EDBNC are not implemented. The QER Paging Policy Indicator remains rejected. See [configuration](Configuration.md#packet-storage-settings) for limits.
+The renderer uses BPF test-run and the AF_PACKET sender uses `PACKET_QDISC_BYPASS`.
+The kernel-backed eBPF tests passed on Linux 5.15.0-25 (amd64) and 7.0.14
+(arm64), including comparisons of live and buffered IPv4 and IPv6 payloads
+in both tunnel families. The two probes that compile C ran only in the
+development container. On Linux 6.18, testing covered program loading,
+IPv6 container insertion and deletion, and live and buffered relay of
+G-PDUs and End Markers with logging off and on. The programs loaded on
+6.18.12 and 6.18.15 with a verifier warning and on 6.18.71 without it.
+The application sender was also checked with a receiver capture.
+
+Local-tunnel and kernel continuations resume the ordinary forwarding helpers. Outer Header Creation supports GTP-U over IPv4 and configured IPv6 endpoints. See [transport marking](dataplane.md#transport-marking) for release behavior. BUFF, NOCP and BAR are accepted; DDND, DLBD, UDBC and DBDM are advertised. Downlink Data Service Information includes the six-bit DSCP of the IPv4 or IPv6 packet that triggered the notification, including DSCP zero, independently of QFI availability (TS 29.244 V20.2.0 table 7.5.8.2-1). BUCP, DDDS and EDBNC are not implemented. The QER Paging Policy Indicator remains rejected. See [configuration](Configuration.md#packet-storage-settings) for limits.
 
 Buffered output resumes the same forwarding helpers as ordinary XDP. A private
 program build captures the final action without adding instructions to ordinary

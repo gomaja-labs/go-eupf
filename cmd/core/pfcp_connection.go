@@ -431,11 +431,12 @@ func buildPCCRuleMap() (map[string]PCCInfo, map[uint32][]string) {
 			SDFFilter:    sdfFilter,
 			RawSDFFilter: config.PCCConf.PccRules[i].SdfFilter,
 			FAR: ebpf.FarInfo{
-				Action:                config.PCCConf.PccRules[i].Far.Action,
-				OuterHeaderCreation:   config.PCCConf.PccRules[i].Far.OuterHeaderCreation,
-				Teid:                  config.PCCConf.PccRules[i].Far.Teid,
-				RemoteIP:              config.PCCConf.PccRules[i].Far.RemoteIP,
-				TransportLevelMarking: config.PCCConf.PccRules[i].Far.TransportLevelMarking,
+				Action:              config.PCCConf.PccRules[i].Far.Action,
+				OuterHeaderCreation: config.PCCConf.PccRules[i].Far.OuterHeaderCreation,
+				Teid:                config.PCCConf.PccRules[i].Far.Teid,
+				RemoteIP:            config.PCCConf.PccRules[i].Far.RemoteIP,
+				Dscp:                uint8(config.PCCConf.PccRules[i].Far.TransportLevelMarking>>8) & 0xfc,
+				DscpPresent:         config.PCCConf.PccRules[i].Far.TransportLevelMarking != 0,
 			},
 			QER: ebpf.QerInfo{
 				GateStatusDL: 0,

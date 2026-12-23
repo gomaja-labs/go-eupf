@@ -360,6 +360,7 @@ struct {
 } buffer_pending_packet SEC(".maps");
 #define UPF_BUFFER_PACKET 13
 
+#if defined(BUFFER_ADMISSION) || defined(BUFFER_CONTINUATION)
 static __noinline int buffer_admit(struct packet_context *ctx, const struct pdr *pdr, const struct far_info *far, int marking, int uplink) {
     __u32 slot=pdr->far_id;
     struct buffer_binding *binding=bpf_map_lookup_elem(&buffer_bindings,&slot);
@@ -375,22 +376,21 @@ static __noinline int buffer_admit(struct packet_context *ctx, const struct pdr 
     if (!anchor || !state) return XDP_DROP;
     struct buffer_pool *pool=bpf_map_lookup_elem(&buffer_pool,&key);
     if (!pool) return XDP_DROP;
-    // Ethernet is followed by either the native IP header or by the parsed
-    // IPv4/UDP/GTP envelope. Keep only a bounded scalar cursor across tail calls.
-    __u32 offset=14;
-    if (ctx->gtp) {
-        if (!ctx->ip4 || (const char *)(ctx->ip4+1)>ctx->data_end) {
-            return XDP_DROP;
-        }
-        offset+=ctx->ip4->ihl*4+8+ctx->gtp_header_length;
+    // TS 29.244 V20.2.0 §5.2.3.1 NOTE 4. A marker can follow queued
+    // packets in order but has no inner DSCP and must never trigger NOCP.
+    int notify = (far->action & FAR_NOCP) && !uplink &&
+                 (!ctx->gtp || ctx->gtp->message_type != GTPU_END_MARKER);
+    __u32 dscp = 0;
+    if (notify) {
+        __u32 offset = ctx->gtp ? ctx->data - (char *)ctx->eth : ETH_HLEN;
+        if (offset > BUFFER_FRAME_SIZE) return XDP_DROP;
+        asm volatile("" : "+r"(offset));
+        offset &= 0xfff;
+        const __u8 *ip=(void *)((long)ctx->xdp_ctx->data+offset);
+        if ((const void *)(ip+2)>(const void *)(long)ctx->xdp_ctx->data_end) return XDP_DROP;
+        if ((ip[0]>>4)==4) dscp=ip[1]>>2;
+        else if ((ip[0]>>4)==6) dscp=((ip[0]&15)<<2)|(ip[1]>>6);
     }
-    __u32 dscp=0;
-    asm volatile("" : "+r"(offset));
-    offset &= 0xfff;
-    const __u8 *ip=(void *)((long)ctx->xdp_ctx->data+offset);
-    if ((const void *)(ip+2)>(const void *)(long)ctx->xdp_ctx->data_end) return XDP_DROP;
-    if ((ip[0]>>4)==4) dscp=ip[1]>>2;
-    else if ((ip[0]>>4)==6) dscp=((ip[0]&15)<<2)|(ip[1]>>6);
     int direct=0, eligible=0, notice_ready=0, canceled=1;
     __u64 now=bpf_ktime_get_ns();
     bpf_spin_lock(&anchor->lock);
@@ -401,9 +401,9 @@ static __noinline int buffer_admit(struct packet_context *ctx, const struct pdr 
         canceled=state->mode!=BUFFER_HOLD && state->mode!=BUFFER_DRAIN;
         // NOCP observes arrival independently of every packet-storage bound.
         // TS 29.244 V20.2.0 clause 5.2.3.1.
-        if ((far->action&FAR_NOCP) && !uplink && pdr_id<=0xffff && state->mode==BUFFER_HOLD) {
+        if (notify && pdr_id<=0xffff && state->mode==BUFFER_HOLD) {
             __u32 flow=64;
-            if (ctx->nr_flag && ((marking&0x80) || ctx->qfi_present)) flow=(marking&0x80) ? marking&0x3f : ctx->qfi&0x3f;
+            if (ctx->nr_flag && ((marking&MARK_QFI_PRESENT) || ctx->qfi_present)) flow=(marking&MARK_QFI_PRESENT) ? marking&0x3f : ctx->qfi&0x3f;
             __u64 bit=1ULL<<(flow&63);
             if ((flow==64 && !state->absent_seen) || (flow<64 && !(state->seen&bit))) {
                 state->notice_time[flow]=now;
@@ -444,9 +444,9 @@ static __noinline int buffer_admit(struct packet_context *ctx, const struct pdr 
     pending->outer_removal=pdr->outer_header_removal;
     pending->outer_removal_present=pdr->outer_header_removal_present;
     pending->extension_deletion=pdr->gtp_extension_header_deletion;
-    pending->qfi=(marking&0x80) ? marking&0x3f : ctx->qfi;
-    pending->qfi_present=(marking&0x80) || ctx->qfi_present;
-    pending->notify=(far->action&FAR_NOCP) && !uplink;
+    pending->qfi=(marking&MARK_QFI_PRESENT) ? marking&0x3f : ctx->qfi;
+    pending->qfi_present=(marking&MARK_QFI_PRESENT) || ctx->qfi_present;
+    pending->notify=notify;
     pending->dscp=dscp;
     return UPF_BUFFER_PACKET;
 }
@@ -463,7 +463,6 @@ static __always_inline void buffer_prepare_failed(struct buffer_anchor *anchor, 
 // Fixed slots are copied before sequence assignment. Reservation/copy failures
 // cannot strand a sequence. No helper runs while the admission lock is held.
 // TS 29.244 V20.2.0 clauses 5.2.3.1 and 5.2.4.2.
-#if defined(BUFFER_ADMISSION) || defined(BUFFER_CONTINUATION)
 SEC("xdp/upf_buffer_admission")
 int upf_buffer_admission_func(struct xdp_md *ctx) {
     __u32 key=0;

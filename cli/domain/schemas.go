@@ -57,6 +57,9 @@ type UpfConfig struct {
 	AssociationSetupTimeout uint32         `json:"association_setup_timeout" yaml:"association_setup_timeout"`
 	MetricsAddress          string         `json:"metrics_address" yaml:"metrics_address"`
 	N3Address               string         `json:"n3_address" yaml:"n3_address"`
+	N3IPv6Address           string         `json:"n3_ipv6_address" yaml:"n3_ipv6_address"`
+	N9IPv6Address           string         `json:"n9_ipv6_address" yaml:"n9_ipv6_address"`
+	GTPECNPeers             []string       `json:"gtp_ecn_peers" yaml:"gtp_ecn_peers"`
 	N9Address               string         `json:"n9_address" yaml:"n9_address"`
 	N3AdvertisedAddress     string         `json:"n3_adv_address" yaml:"n3_adv_address"`
 	N3AdvertisedAddress5G   string         `json:"n3_adv_address_5g" yaml:"n3_adv_address_5g"`

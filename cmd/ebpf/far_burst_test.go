@@ -31,7 +31,7 @@ func TestChartSizedFARReplacementBurstKeepsPacketVersions(t *testing.T) {
 		address := net.IP{10, 60, byte(i >> 8), byte(i)}
 		addresses[2*i] = address
 		addresses[2*i+1] = net.IP{10, 61, byte(i >> 8), byte(i)}
-		far := FarInfo{Action: 2, OuterHeaderCreation: 1, Teid: uint32(100000 + i), RemoteIP: binary.LittleEndian.Uint32(net.IP{198, 18, 1, 2}), TransportLevelMarking: 0x10fc}
+		far := FarInfo{Action: 2, OuterHeaderCreation: 1, Teid: uint32(100000 + i), RemoteIP: binary.LittleEndian.Uint32(net.IP{198, 18, 1, 2}), Dscp: 0x10, DscpPresent: true}
 		for lane := 0; lane < 2; lane++ {
 			id, err := b.NewFar(far)
 			if err != nil {
@@ -95,7 +95,7 @@ func TestChartSizedFARReplacementBurstKeepsPacketVersions(t *testing.T) {
 				result <- err
 				return
 			}
-			next, err := tx.NewFar(FarInfo{Action: 2, OuterHeaderCreation: 1, Teid: uint32(200000 + i), RemoteIP: binary.LittleEndian.Uint32(net.IP{198, 18, 1, 2}), TransportLevelMarking: 0x20fc})
+			next, err := tx.NewFar(FarInfo{Action: 2, OuterHeaderCreation: 1, Teid: uint32(200000 + i), RemoteIP: binary.LittleEndian.Uint32(net.IP{198, 18, 1, 2}), Dscp: 0x20, DscpPresent: true})
 			if err == nil {
 				err = tx.PutPdrDownlink(addresses[2*i+lane], PdrInfo{SessionID: uint64(i + 1), PdrID: uint32(lane + 1), FarId: next})
 			}

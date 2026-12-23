@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	cilium "github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/btf"
 )
 
@@ -83,5 +84,42 @@ func checkBTFLayout(t *testing.T, path string, typ btf.Type, goType reflect.Type
 			}
 			checkBTFLayout(t, path+"."+member.Name, member.Type, field.Type)
 		}
+	}
+}
+
+// Admission and continuation share the live program's maps and .bss.
+func TestMarkingSharedABI(t *testing.T) {
+	live, err := LoadIpEntrypoint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	admission, err := LoadBufferAdmission()
+	if err != nil {
+		t.Fatal(err)
+	}
+	continuation, err := LoadBufferEntrypoint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, spec := range []*cilium.CollectionSpec{live, admission, continuation} {
+		t.Run([]string{"live", "admission", "continuation"}[i], func(t *testing.T) {
+			for name, value := range map[string]any{
+				"far_map":               IpEntrypointFarInfo{},
+				"qer_map":               IpEntrypointQerInfo{},
+				"upf_ext_stat":          IpEntrypointUpfStatistic{},
+				"buffer_pending_packet": IpEntrypointBufferPending{},
+			} {
+				m := spec.Maps[name]
+				if m == nil || m.Value == nil {
+					t.Fatalf("missing BTF for %s", name)
+				}
+				checkBTFLayout(t, name, m.Value, reflect.TypeOf(value))
+			}
+			var cfg *btf.Struct
+			if err := spec.Types.TypeByName("dataplane_config", &cfg); err != nil {
+				t.Fatal(err)
+			}
+			checkBTFLayout(t, "global_config", cfg, reflect.TypeOf(IpEntrypointDataplaneConfig{}))
+		})
 	}
 }

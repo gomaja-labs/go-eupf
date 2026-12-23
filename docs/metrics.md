@@ -46,6 +46,7 @@ upf_rx `ip6`               | The total number of received IPv6 packets
 upf_rx `tcp`               | The total number of received TCP packets
 upf_rx `udp`               | The total number of received UDP packets
 upf_rx `other`             | The total number of received other packets
+`upf_ecn_invalid_ce_drops_total` | Packets dropped on decapsulation with outer CE and inner Not-ECT (RFC 6040 §4.2). Included in XDP drops.
 upf_rx `gtp-echo`          | The total number of received GTP echo packets
 upf_rx `gtp-pdu`           | The total number of received GTP PDU packets
 upf_rx `gtp-other`         | The total number of received GTP other packets

@@ -173,12 +173,8 @@ func TestProfileParseQFI(t *testing.T) {
 	qer := ie.NewCreateQER(ie.NewQERID(1), ie.NewQFI(5))
 	for _, tt := range testProfiles() {
 		t.Run(tt.name, func(t *testing.T) {
-			qfi, ok := tt.profile.ParseQFI(qer)
-			if !ok {
-				t.Fatal("expected QFI to be found")
-			}
-			if qfi != 5 {
-				t.Errorf("expected QFI=5, got %d", qfi)
+			if qfi := tt.profile.ParseQFI(qer); qfi != (ParsedQFI{5, QFIStandard}) {
+				t.Errorf("QFI=%+v", qfi)
 			}
 		})
 	}
@@ -368,18 +364,18 @@ func TestProfileUsageReportADCVendorIEs(t *testing.T) {
 
 func TestProfileQFIExtensions(t *testing.T) {
 	tests := []struct {
-		name                 string
-		children             []*ie.IE
-		update               bool
-		standard, vendor     uint8
-		standardOK, vendorOK bool
+		name             string
+		children         []*ie.IE
+		update           bool
+		standard, vendor ParsedQFI
 	}{
-		{"vendor", []*ie.IE{ie.NewVendorSpecificIE(32785, 2011, []byte{5})}, false, 0, 5, false, true},
-		{"empty-vendor", []*ie.IE{ie.NewVendorSpecificIE(32785, 2011, nil)}, false, 0, 0, false, false},
-		{"other-enterprise", []*ie.IE{ie.NewVendorSpecificIE(32785, 2012, []byte{5})}, false, 0, 0, false, false},
-		{"standard-first", []*ie.IE{ie.NewQFI(7), ie.NewQFI(9), ie.NewVendorSpecificIE(32785, 2011, []byte{5})}, false, 7, 7, true, true},
-		{"vendor-first", []*ie.IE{ie.NewVendorSpecificIE(32785, 2011, []byte{5}), ie.NewVendorSpecificIE(32785, 2011, []byte{9})}, false, 0, 5, false, true},
-		{"null-standard-update", []*ie.IE{ie.New(ie.QFI, nil), ie.NewVendorSpecificIE(32785, 2011, []byte{5})}, true, 0, 0, true, true},
+		{"vendor", []*ie.IE{ie.NewVendorSpecificIE(32785, 2011, []byte{201})}, false, ParsedQFI{}, ParsedQFI{201, QFIVendorQCI}},
+		{"empty-vendor", []*ie.IE{ie.NewVendorSpecificIE(32785, 2011, nil)}, false, ParsedQFI{}, ParsedQFI{}},
+		{"other-enterprise", []*ie.IE{ie.NewVendorSpecificIE(32785, 2012, []byte{5})}, false, ParsedQFI{}, ParsedQFI{}},
+		{"standard-first", []*ie.IE{ie.NewQFI(7), ie.NewQFI(9), ie.NewVendorSpecificIE(32785, 2011, []byte{5})}, false, ParsedQFI{7, QFIStandard}, ParsedQFI{7, QFIStandard}},
+		{"vendor-first", []*ie.IE{ie.NewVendorSpecificIE(32785, 2011, []byte{5}), ie.NewVendorSpecificIE(32785, 2011, []byte{9})}, false, ParsedQFI{}, ParsedQFI{5, QFIVendorQCI}},
+		{"null-standard-update", []*ie.IE{ie.New(ie.QFI, nil), ie.NewVendorSpecificIE(32785, 2011, []byte{5})}, true, ParsedQFI{Kind: QFIClear}, ParsedQFI{Kind: QFIClear}},
+		{"standard-zero", []*ie.IE{ie.NewQFI(0)}, false, ParsedQFI{0, QFIStandard}, ParsedQFI{0, QFIStandard}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -395,10 +391,10 @@ func TestProfileQFIExtensions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			standard, standardOK := (DefaultProfile{}).ParseQFI(decoded)
-			vendor, vendorOK := testHuaweiProfile.ParseQFI(decoded)
-			if standard != tt.standard || standardOK != tt.standardOK || vendor != tt.vendor || vendorOK != tt.vendorOK {
-				t.Fatalf("standard=(%d,%t), vendor=(%d,%t)", standard, standardOK, vendor, vendorOK)
+			standard := (DefaultProfile{}).ParseQFI(decoded)
+			vendor := testHuaweiProfile.ParseQFI(decoded)
+			if standard != tt.standard || vendor != tt.vendor {
+				t.Fatalf("standard=%+v vendor=%+v", standard, vendor)
 			}
 		})
 	}

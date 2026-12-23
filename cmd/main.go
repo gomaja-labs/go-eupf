@@ -231,6 +231,8 @@ func run(ctx context.Context, deadline func() time.Time) (runErr error) {
 		Ip6RaSupport:  0,
 	}
 
+	copy(entrypointConfig.N3Ipv6Address[:], net.ParseIP(config.Conf.N3IPv6Address))
+	copy(entrypointConfig.N9Ipv6Address[:], net.ParseIP(config.Conf.N9IPv6Address))
 	if config.Conf.TraceIn {
 		entrypointConfig.TraceIn = 1
 	}

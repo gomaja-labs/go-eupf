@@ -15,8 +15,10 @@ import (
 )
 
 func TestBufferingKeepsOrdinaryFARLayout(t *testing.T) {
-	if size := unsafe.Sizeof(IpEntrypointFarInfo{}); size != 16 {
-		t.Fatalf("kernel FAR grew beyond base: %d bytes", size)
+	// The dual-stack FAR adds a 16-byte IPv6 address and an ECN flag
+	// to the original 16-byte prefix. Buffer bindings stay out of line.
+	if size := unsafe.Sizeof(IpEntrypointFarInfo{}); size != 36 {
+		t.Fatalf("kernel FAR is %d bytes, want 36", size)
 	}
 }
 
@@ -43,18 +45,21 @@ func TestBufferReleaseForwardsImmediatelyAfterLastHandover(t *testing.T) {
 	if err := b.CreateBufferAnchor(42, 2, []BufferLane{{Cookie: 7, Mode: BufferHold}}); err != nil {
 		t.Fatal(err)
 	}
-	far := FarInfo{Action: 2, OuterHeaderCreation: 1, Teid: 200, RemoteIP: binary.LittleEndian.Uint32(net.IP{198, 18, 1, 2})}
+	far := FarInfo{Action: 2, OuterHeaderCreation: 1, Teid: 200, RemoteIP: binary.LittleEndian.Uint32(net.IP{198, 18, 1, 2}), DscpPresent: true, ECNCapable: true}
 	if err := b.UpdateFar(3, far); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.PutPdrDownlink(net.IP{198, 51, 100, 2}, PdrInfo{SessionID: 42, PdrID: 9, FarId: 3}); err != nil {
+	putDatapath(t, b.QerMap.Put, uint32(1), &IpEntrypointQerInfo{Dscp: 0xb8, DscpPresent: 1})
+	if err := b.PutPdrDownlink(net.IP{198, 51, 100, 2}, PdrInfo{SessionID: 42, PdrID: 9, FarId: 3, QerIDs: []uint32{1}}); err != nil {
 		t.Fatal(err)
 	}
-	packet := bufferedFrame(t, 2, 100)
+	packet := bufferedFrame(t, 2, 100, 21)
 	action, expected := runDatapath(t, b, packet)
 	if action != 4 {
 		t.Fatalf("plain FORW did not redirect: %d", action)
 	}
+	// Explicit FAR zero wins over the QER. Only CE crosses this tunnel.
+	checkOuter(t, expected, false, 3, 0)
 	far.BufferSessionID, far.BufferCookie = 42, 7
 	if err := b.UpdateFar(3, far); err != nil {
 		t.Fatal(err)

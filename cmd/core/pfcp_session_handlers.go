@@ -89,7 +89,7 @@ func HandlePfcpSessionEstablishmentRequest(conn *PfcpConnection, msg message.Mes
 		printSessionEstablishmentRequest(req, conn.profile)
 	}
 
-	if req.SNSSAI != nil || requestHasQFI(req.CreateQER) {
+	if req.SNSSAI != nil || requestHasQFI(conn.profile, req.CreateQER) {
 		session.Is5G = true
 	}
 
@@ -268,7 +268,7 @@ func HandlePfcpSessionModificationRequest(conn *PfcpConnection, msg message.Mess
 
 	previousSession := session
 	session = cloneSession(session)
-	session.Is5G = session.Is5G || requestHasQFI(req.CreateQER) || requestHasQFI(req.UpdateQER)
+	session.Is5G = session.Is5G || requestHasQFI(conn.profile, req.CreateQER) || requestHasQFI(conn.profile, req.UpdateQER)
 
 	logger := sessionLogger(log.Logger, session)
 
@@ -504,9 +504,8 @@ func causeToString(cause uint8) string {
 }
 
 func cloneIP(ip net.IP) net.IP {
-	dup := make(net.IP, len(ip))
-	copy(dup, ip)
-	return dup
+	// A nil address indicates an absent F-TEID family across modifications.
+	return slices.Clone(ip)
 }
 
 func composeFarInfo(far *ie.IE, farInfo ebpf.FarInfo, profile PfcpProfile) (ebpf.FarInfo, error) {
@@ -565,30 +564,43 @@ func composeDecodedFarInfo(farType ie.IEType, action, outer, marking, destinatio
 	// TS 29.244 V20.2.0 clauses 5.6.3 and 8.1.2: null removes a provisioned value.
 	if farType == ie.UpdateFAR && isNullIE(outer) {
 		farInfo.OuterHeaderCreation, farInfo.Teid, farInfo.RemoteIP = 0, 0, 0
+		farInfo.RemoteIPv6, farInfo.ECNCapable = [16]byte{}, false
 	} else if outer != nil {
 		fields, err := profile.ParseOuterHeaderCreation(outer)
 		if err != nil {
 			return farInfo, err
 		}
-		if fields.OuterHeaderCreation != 1 || fields.Description != 0x100 && fields.Description != 0 || fields.IPv6Address != nil || fields.CTag != 0 || fields.STag != 0 || fields.PortNumber != 0 {
+		// TS 29.244 V20.2.0 §8.2.56. Only single-family GTP-U/UDP
+		// tunnels are supported. The Huawei IPv4 description is zero.
+		if fields.CTag != 0 || fields.STag != 0 || fields.PortNumber != 0 {
+			return farInfo, unsupportedRuleIE(ie.OuterHeaderCreation)
+		}
+		switch {
+		case fields.OuterHeaderCreation == 1 && (fields.Description == 0x100 || fields.Description == 0) && fields.IPv4Address.To4() != nil && fields.IPv6Address == nil:
+			farInfo.RemoteIP = binary.LittleEndian.Uint32(fields.IPv4Address.To4())
+			farInfo.RemoteIPv6 = [16]byte{}
+		case fields.OuterHeaderCreation == 2 && fields.Description == 0x200 && fields.IPv4Address == nil && fields.IPv6Address.To16() != nil && fields.IPv6Address.To4() == nil && config.Conf.N3IPv6Address != "":
+			farInfo.RemoteIP = 0
+			copy(farInfo.RemoteIPv6[:], fields.IPv6Address)
+		default:
 			return farInfo, unsupportedRuleIE(ie.OuterHeaderCreation)
 		}
 		farInfo.OuterHeaderCreation, farInfo.Teid = fields.OuterHeaderCreation, fields.Teid
-		if fields.IPv4Address != nil {
-			farInfo.RemoteIP = binary.LittleEndian.Uint32(fields.IPv4Address)
-		}
-		if fields.IPv6Address != nil {
-			return farInfo, unsupportedRuleIE(ie.OuterHeaderCreation)
-		}
+		farInfo.ECNCapable = config.Conf.ECNCapable(farInfo.PeerIP())
 	}
 	if farType == ie.UpdateFAR && isNullIE(marking) {
-		farInfo.TransportLevelMarking = 0
+		farInfo.Dscp, farInfo.DscpPresent = 0, false
 	} else if marking != nil {
 		value, err := marking.TransportLevelMarking()
 		if err != nil {
 			return farInfo, err
 		}
-		farInfo.TransportLevelMarking = binary.BigEndian.Uint16(value)
+		// TS 29.244 V20.2.0 §§5.4.13, 8.2.12. The second octet
+		// is fixed. Never import ECN from the first octet.
+		if value[1] != 0xfc {
+			return farInfo, invalidRequestIE(ie.TransportLevelMarking, ie.ErrInvalidValue)
+		}
+		farInfo.Dscp, farInfo.DscpPresent = value[0]&0xfc, true
 	}
 	return farInfo, nil
 }
@@ -635,10 +647,16 @@ func updateQer(qerInfo *ebpf.QerInfo, qer *ie.IE, profile PfcpProfile) {
 	if err == nil {
 		qerInfo.MaxBitrateUL = maxBitrateUL * 1000
 	}
-	if qfi, ok := profile.ParseQFI(qer); ok {
-		qerInfo.Qfi = qfi
-		qfiIE, _, _ := qerQFI(qer)
-		qerInfo.QFIPresent = qfiIE != nil && !isNullIE(qfiIE)
+	switch qfi := profile.ParseQFI(qer); qfi.Kind {
+	case QFIStandard:
+		qerInfo.Qfi, qerInfo.QFIPresent = qfi.Value, true
+		qerInfo.Dscp, qerInfo.DscpPresent = config.Conf.GetDscpMarkByQci(qfi.Value)
+	case QFIVendorQCI:
+		qerInfo.Qfi, qerInfo.QFIPresent, qerInfo.RQI = 0, false, 0
+		qerInfo.Dscp, qerInfo.DscpPresent = config.Conf.GetDscpMarkByQci(qfi.Value)
+	case QFIClear:
+		qerInfo.Qfi, qerInfo.QFIPresent, qerInfo.RQI = 0, false, 0
+		qerInfo.Dscp, qerInfo.DscpPresent = 0, false
 	}
 
 	if rqi != nil {
@@ -648,10 +666,9 @@ func updateQer(qerInfo *ebpf.QerInfo, qer *ie.IE, profile PfcpProfile) {
 			qerInfo.RQI = value
 		}
 	}
-	qerInfo.Dscp = config.Conf.GetDscpMarkByQci(qerInfo.Qfi)
 }
 
-// GetTransportLevelMarking reads the forwarding parameters as the value/mask pair used by the data plane.
+// GetTransportLevelMarking reads the forwarding parameters as the original PFCP value/mask pair.
 func GetTransportLevelMarking(far *ie.IE) (uint16, error) {
 	switch far.Type {
 	case ie.CreateFAR:
