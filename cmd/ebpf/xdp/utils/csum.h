@@ -78,3 +78,63 @@ static __always_inline __u16 ipv4_header_checksum(struct iphdr *ip, const char *
     }
     return csum_fold_helper(sum);
 }
+
+// RFC 8200 §8.1. IPv6 UDP covers both addresses, UDP length, protocol
+// and the whole UDP datagram. Bounded chunks work with the 5.15 helper's
+// scratch limit. A trailing partial word is zero-padded only for the sum.
+// Verify the full chunks independently of the final partial chunk.
+__noinline int udp6_chunks(struct xdp_md *xdp, __u32 offset, __u32 chunks) {
+    char *data = (void *)(long)xdp->data;
+    const char *end = (void *)(long)xdp->data_end;
+    data += offset & 0x7fff;
+    __u64 sum = 0;
+    for (int i=0; i<127; i++) {
+        if (i >= chunks) break;
+        if (data+256 > end) return -1;
+        sum += bpf_csum_diff(0, 0, (void *)data, 256, 0);
+        data += 256;
+    }
+    return (__u16)~csum_fold_helper(sum);
+}
+
+__noinline int gtp_udp6_checksum(struct xdp_md *xdp, __u32 offset) {
+    char *base = (void *)(long)xdp->data;
+    const char *end = (void *)(long)xdp->data_end;
+    struct ipv6hdr *ip = (void *)(base + ETH_HLEN);
+    if ((const char *)(ip+1) > end || offset < ETH_HLEN+40 || offset > 32767) return -1;
+    __u64 bounded = offset;
+    asm volatile("" : "+r"(bounded));
+    struct udphdr *udp = (void *)(base + (bounded & 0x7fff));
+    if ((const char *)(udp+1) > end) return -1;
+    __u64 length = bpf_ntohs(udp->len);
+    // Linux 5.15 needs an explicit unsigned bound after BPF_END.
+    asm volatile("" : "+r"(length));
+    length &= 0xffff;
+    if (length < sizeof(*udp) || (char *)udp+length > end) return -1;
+    __u64 sum = bpf_csum_diff(0, 0, (void *)&ip->saddr, 32, 0);
+    sum += (__u32)udp->len + bpf_htons(IPPROTO_UDP);
+    if (length >= 256) {
+        int chunks = udp6_chunks(xdp, offset, length >> 8);
+        if (chunks < 0) return -1;
+        sum += chunks;
+    }
+    __u64 cursor = offset + (length & 0xff00);
+    if (cursor > 32767) return -1;
+    asm volatile("" : "+r"(cursor));
+    char *data = base + (cursor & 0x7fff);
+    #pragma unroll
+    for (int n=128; n>=4; n>>=1) {
+        if (length & n) {
+            if (data+n > end) return -1;
+            sum += bpf_csum_diff(0, 0, (void *)data, n, 0);
+            data += n;
+        }
+    }
+    __u32 tail = 0;
+    for (int i=0; i<3; i++) {
+        if (i >= (length & 3)) break;
+        if (data+i+1 > end) return -1;
+        ((__u8 *)&tail)[i] = data[i];
+    }
+    return csum_fold_helper(sum + tail);
+}

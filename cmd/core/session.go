@@ -71,6 +71,7 @@ type SPDRInfo struct {
 	PdrInfo         ebpf.PdrInfo
 	Teid            uint32 `swaggertype:"integer" format:"uint32" minimum:"0" maximum:"4294967295"`
 	LocalFTEIDIPv4  net.IP `swaggertype:"string" extensions:"x-nullable"`
+	LocalFTEIDIPv6  net.IP `json:",omitempty" swaggertype:"string" extensions:"x-nullable"`
 	Ipv4            net.IP `swaggertype:"string" extensions:"x-nullable"`
 	Ipv6            net.IP `swaggertype:"string" extensions:"x-nullable"`
 	NetworkInstance string

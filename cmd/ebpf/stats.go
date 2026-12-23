@@ -27,6 +27,7 @@ type UpfCounters struct {
 	RxGtpOther         uint64
 	RxGtpUnexp         uint64
 	GtpErrorSuppressed uint64
+	EcnCeNotEctDrops   uint64
 }
 
 type UpfStatistic struct {
@@ -48,6 +49,7 @@ func (current *UpfCounters) Add(new UpfCounters) {
 	current.RxGtpOther += new.RxGtpOther
 	current.RxGtpUnexp += new.RxGtpUnexp
 	current.GtpErrorSuppressed += new.GtpErrorSuppressed
+	current.EcnCeNotEctDrops += new.EcnCeNotEctDrops
 }
 
 func (current *UpfCounters) Delta(new UpfCounters) UpfCounters {
@@ -67,6 +69,7 @@ func (current *UpfCounters) Delta(new UpfCounters) UpfCounters {
 	delta.RxGtpOther = new.RxGtpOther - current.RxGtpOther
 	delta.RxGtpUnexp = new.RxGtpUnexp - current.RxGtpUnexp
 	delta.GtpErrorSuppressed = new.GtpErrorSuppressed - current.GtpErrorSuppressed
+	delta.EcnCeNotEctDrops = new.EcnCeNotEctDrops - current.EcnCeNotEctDrops
 	return delta
 }
 
@@ -135,6 +138,7 @@ func (stat *UpfXdpActionStatistic) GetUpfExtStat() UpfCounters {
 			RxGtpOther:         statistic.UpfCounters.RxGtpOther,
 			RxGtpUnexp:         statistic.UpfCounters.RxGtpUnexp,
 			GtpErrorSuppressed: statistic.UpfCounters.GtpErrorSuppressed,
+			EcnCeNotEctDrops:   statistic.UpfCounters.EcnCeNotEctDrops,
 		})
 	}
 
@@ -167,6 +171,7 @@ func (stat *UpfXdpActionStatistic) GetUpfExtStatDelta() UpfCounters {
 			RxGtpOther:         statistic.UpfCounters.RxGtpOther,
 			RxGtpUnexp:         statistic.UpfCounters.RxGtpUnexp,
 			GtpErrorSuppressed: statistic.UpfCounters.GtpErrorSuppressed,
+			EcnCeNotEctDrops:   statistic.UpfCounters.EcnCeNotEctDrops,
 		})
 	}
 

@@ -140,7 +140,9 @@ static __always_inline int parse_ip6(struct packet_context *ctx) {
     int result=walk_ipv6_headers(ctx->xdp_ctx,offset,&meta);
     if (result<0) return result;
     // Bound every scalar exported by the independently verified walker.
-    __u32 length=meta.offset & 0x7fff;
+    __u64 length=meta.offset & 0x7fff;
+    // Linux 5.15 keeps the bound only when the compared register is used.
+    asm volatile("" : "+r"(length));
     if (length>16424 || length<sizeof(*ip6) || (char *)ip6+length>ctx->data_end) return -2;
     __u64 payload_len=bounded_wire_length(ip6->payload_len);
     if ((const char *)(ip6+1)+payload_len>ctx->data_end) return -1;
@@ -246,16 +248,13 @@ static __always_inline void swap_ip(struct iphdr *iph) {
 }
 
 static __always_inline void update_tos_ipv4(struct iphdr *ip, __u8 tos) {
-    if(!tos)
-        return;
+    if (ip->tos == tos) return;
     __u16 old = *(__u16*)ip;
     ip->tos = tos;
     ipv4_csum_replace(&ip->check, old, *(__u16*)ip);
 }
 
 static __always_inline void update_tos_ipv6(struct ipv6hdr *ip6, __u8 tos) {
-    if(!tos)
-        return;
     // RFC 8200 section 3: low Traffic Class nibble is above the Flow Label.
     ip6->flow_lbl[0] = (ip6->flow_lbl[0] & 0x0f) | ((tos & 0x0f) << 4);
     ip6->priority = tos >> 4;
@@ -292,7 +291,7 @@ static __always_inline long context_reinit(struct packet_context *ctx, char *dat
     int ethertype = parse_ethernet(ctx);
     switch (ethertype) {
         case ETH_P_IPV6: {
-            if (-1 == parse_ip6(ctx)) {
+            if (parse_ip6(ctx) < 0) {
                 upf_printk("upf: can't parse ip6");
                 return -1;
             }

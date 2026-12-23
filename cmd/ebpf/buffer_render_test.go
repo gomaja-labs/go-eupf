@@ -26,7 +26,7 @@ func TestBufferRendererMatchesForwardingWithoutChargingUsageTwice(t *testing.T) 
 	if err := b.CreateBufferAnchor(42, 4, []BufferLane{{Index: 0, Cookie: 7, Mode: BufferHold}}); err != nil {
 		t.Fatal(err)
 	}
-	far := FarInfo{Action: 2, OuterHeaderCreation: 1, Teid: 200, RemoteIP: binary.LittleEndian.Uint32(net.IP{198, 18, 1, 2}), TransportLevelMarking: 0xb8fc}
+	far := FarInfo{Action: 2, OuterHeaderCreation: 1, Teid: 200, RemoteIP: binary.LittleEndian.Uint32(net.IP{198, 18, 1, 2}), Dscp: 0xb8, DscpPresent: true}
 	if err := b.UpdateFar(3, far); err != nil {
 		t.Fatal(err)
 	}

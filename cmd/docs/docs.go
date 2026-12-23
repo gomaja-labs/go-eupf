@@ -1488,6 +1488,12 @@ const docTemplate = `{
                 "gtp_echo_interval": {
                     "type": "integer"
                 },
+                "gtp_ecn_peers": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "gtp_peer": {
                     "type": "array",
                     "items": {
@@ -1547,10 +1553,16 @@ const docTemplate = `{
                 "n3_adv_address_5g": {
                     "type": "string"
                 },
+                "n3_ipv6_address": {
+                    "type": "string"
+                },
                 "n9_address": {
                     "type": "string"
                 },
                 "n9_adv_address": {
+                    "type": "string"
+                },
+                "n9_ipv6_address": {
                     "type": "string"
                 },
                 "pa_address": {
@@ -1762,6 +1774,10 @@ const docTemplate = `{
                     "type": "string",
                     "x-nullable": true
                 },
+                "LocalFTEIDIPv6": {
+                    "type": "string",
+                    "x-nullable": true
+                },
                 "NetworkInstance": {
                     "type": "string"
                 },
@@ -1954,6 +1970,7 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "transport_level_marking": {
+                    "description": "MarshalJSON encodes the DSCP and its presence as a PFCP value/mask pair.",
                     "type": "integer"
                 }
             }
@@ -2099,6 +2116,9 @@ const docTemplate = `{
                 "Dscp": {
                     "type": "integer",
                     "format": "int32"
+                },
+                "DscpPresent": {
+                    "type": "boolean"
                 },
                 "GateStatusDL": {
                     "type": "integer",
@@ -2247,6 +2267,9 @@ const docTemplate = `{
                 },
                 "remote_ip": {
                     "type": "integer"
+                },
+                "remote_ipv6": {
+                    "type": "string"
                 },
                 "teid": {
                     "type": "integer"

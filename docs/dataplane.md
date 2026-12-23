@@ -47,12 +47,17 @@ Extension Headers Notifications share a global 100 responses/second budget to
 bound reflection. Echo Responses are not policed by this budget.
 
 Received End Markers for unknown contexts are consumed. An intermediate UPF
-selects a known End Marker by ingress interface and, when present, QFI, then forwards it
-through that PDR's FAR without applying QER gates/rates or charging URRs; a terminal UPF consumes it (clause 7.3.2). Ordinary End Markers on control-plane tunnel switches are generated after the
-rule grace period; see [transmission limits](rule-capabilities.md#end-marker-transmission).
+selects a known End Marker by ingress interface and, when present, QFI. A
+forwarding FAR relays it immediately. A buffering FAR queues it in order,
+subject to the usual buffer limits. On release the renderer uses the saved
+binding and the release FAR without reclassifying the marker. Neither path
+applies QER gates or rates, charges URRs, or triggers a downlink data
+notification for the marker. A terminal UPF consumes it (clause 7.3.2).
+Ordinary End Markers on control-plane tunnel switches are generated after the
+rule grace period. See [transmission limits](rule-capabilities.md#end-marker-transmission).
 A container-less ordinary marker uses the first PDR matching the ingress
 interface, even when the PDRs have QFI lists; a present unmatched QFI is dropped.
-Exactly one frame leaves per received marker (TS 29.281 V19.2.0 clauses 5.2.2.7
+Each forwarded marker produces one frame (TS 29.281 V19.2.0 clauses 5.2.2.7
 and 7.3.2.1; TS 29.244 V20.2.0 clause 5.17.3).
 Inter-system forwarding adds the PDR QER's QFI or removes the PDU Session
 Container as the PDR requests (TS 29.244 V20.2.0 clause 5.17.3). N19 and N19mb
@@ -109,9 +114,30 @@ and UE leases remain unavailable for reuse until reclamation completes.
 Every bound QER applies in received binding order, up to four per PDR
 (TS 29.244 V20.2.0 clause 5.4.4). Each gate and bitrate is enforced; a later
 rejection may already have consumed an earlier QER's reservation. The first
-QER with a QFI IE supplies QFI/RQI marking, including QFI zero. The first
-nonzero QER DSCP in binding order applies, otherwise the FAR marking applies. QFI/RQI is emitted in a PDU Session Container only
-for a 5GS session. RQI without QFI is rejected.
+standard QFI in binding order supplies QFI/RQI, including QFI zero. RQI
+requires a standard QFI. Huawei enterprise 2011 IE 32785 supplies an eight-bit
+QCI for local DSCP selection only. It cannot enable 5GS or add a PDU Session
+Container (TS 29.281 V19.2.0 §5.2.2.7). The parser reads QFI only from
+DL and UL PDU Session Information, types 0 and 1 (TS 38.415 V19.2.0
+§§5.5.3.1 and 5.5.3.3).
+
+### Transport marking
+
+The FAR controls the six DSCP bits, including explicit zero. Its Transport
+Level Marking mask must be `0xfc` (TS 29.244 V20.2.0 §§5.4.13 and 8.2.12).
+Live forwarding and buffered release use the same rules for both IP families.
+
+| Path | DSCP when the FAR omits marking | ECN |
+|---|---|---|
+| New tunnel | First configured QFI or QCI mapping in binding order, including zero, otherwise zero | Not-ECT unless the peer is in `gtp_ecn_peers`, then copy inner ECN ([RFC 9601 §4](https://www.rfc-editor.org/rfc/rfc9601.html#section-4)) |
+| Decapsulation to N6 | Keep inner DSCP | Apply [RFC 6040 §4.2, Figure 4](https://www.rfc-editor.org/rfc/rfc6040.html#section-4.2) |
+| Relay or forwarded End Marker | Keep outer DSCP | Keep outer ECN |
+
+On decapsulation, outer CE upgrades either ECT codepoint to CE. CE over
+Not-ECT drops the packet and increments both the XDP drop count and
+`upf_ecn_invalid_ce_drops_total`. Outer ECT(1) upgrades inner ECT(0) to
+ECT(1). The other combinations preserve the inner value. An originated
+End Marker uses the old tunnel's FAR marking, defaulting to zero, and Not-ECT.
 
 The QER policer uses ceiling transmission time in nanoseconds, a shared atomic
 reservation and a 5 ms burst window. A PDU larger than that window is admitted
@@ -265,16 +291,16 @@ individual host-kernel run does not establish minimum-kernel support.
 Packets on a CP-function local TEID use the CP-side ingress context (TS 29.244
 V20.2.0 clause 5.3.1). CP-originated downlink uses DL gates/rates/accounting and
 is re-encapsulated with the destination tunnel's QFI. UP-to-CP FARs use ordinary
-GTP-U forwarding. CP tunnels use the configured IPv4 N3 endpoint. CHOOSE offers
-of both V4 and V6 allocate IPv4 on the current IPv4-only tunnel interfaces;
-IPv6-only offers reject with Cause 76. User-plane IPv6 payloads are supported
-independently of the outer tunnel family.
-
+GTP-U forwarding. N3 and N9 support IPv4 and optionally IPv6 for G-PDUs
+and End Markers. Configure both local IPv6 addresses to enable IPv6 outer
+headers. A dual-family CHOOSE offer selects IPv4 unless Outer Header Removal
+specifies IPv6. GTP-U path management and generated Error Indications remain
+IPv4-only. Inner IPv4 and IPv6 are independent of the tunnel family.
 
 CP-function packets use the Source Interface and retained FAR Destination
 Interface to choose UL versus DL, consistently for QoS, usage and SDF endpoint
 orientation (TS 29.244 V20.2.0 clause 5.4.4). UE-to-CP and CP-to-DN are UL;
-CP-to-UE and DN-to-CP are DL. N4-u shares the configured N3 IPv4 endpoint.
+CP-to-UE and DN-to-CP are DL. N4-u shares the configured N3 endpoint.
 See `rule-capabilities.md` for the clause 5.3.1 scenario matrix and limits.
 
 Outgoing GTP-U tunnels use UDP destination port 2152 and a stable dynamic source
@@ -293,7 +319,7 @@ when the carrying operation returns: an AF_PACKET send, a kernel-path send, loca
 re-entry, or drop. One output worker is pinned to one CPU, keeping successive
 kernel-path sends on the same receive backlog. Once retained work completes,
 the rule journal publishes ordinary FORW and reclaims the release version after
-producer grace. Plain FORW uses the base 16-byte FAR and performs no buffering
+producer grace. Plain FORW uses the 36-byte dual-stack FAR (40-byte array stride) and performs no buffering
 identity or guard lookup.
 
 Hand-over order does not imply wire order between different continuations. A

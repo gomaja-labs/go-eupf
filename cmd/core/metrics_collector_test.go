@@ -38,8 +38,8 @@ func (m *countingStatisticsMap) Lookup(key, out any) error {
 
 func TestDataplaneCollectorReadsEachMapOnce(t *testing.T) {
 	packets := &countingStatisticsMap{values: []ebpf.IpEntrypointUpfStatistic{
-		statisticsPacket(ebpf.UpfCounters{RxArp: 1, RxIcmp: 2, RxIcmp6: 3, RxIp4: 4, RxIp6: 5, RxTcp: 6, RxUdp: 7, RxOther: 8, RxGtpEcho: 9, RxGtpPdu: 10, RxGtpOther: 11, RxGtpUnexp: 12, GtpErrorSuppressed: 13}),
-		statisticsPacket(ebpf.UpfCounters{RxIp4: 20, GtpErrorSuppressed: 30}),
+		statisticsPacket(ebpf.UpfCounters{RxArp: 1, RxIcmp: 2, RxIcmp6: 3, RxIp4: 4, RxIp6: 5, RxTcp: 6, RxUdp: 7, RxOther: 8, RxGtpEcho: 9, RxGtpPdu: 10, RxGtpOther: 11, RxGtpUnexp: 12, GtpErrorSuppressed: 13, EcnCeNotEctDrops: 2}),
+		statisticsPacket(ebpf.UpfCounters{RxIp4: 20, GtpErrorSuppressed: 30, EcnCeNotEctDrops: 5}),
 	}}
 	values := packets.values.([]ebpf.IpEntrypointUpfStatistic)
 	copy(values[0].XdpActions[:], []uint64{1, 2, 3, 4, 5})
@@ -97,6 +97,9 @@ upf_route{packet_type="ip6-error-pass"} 26
 # HELP upf_gtp_error_indications_suppressed_total Unknown-tunnel G-PDUs discarded without Error Indication during startup restoration
 # TYPE upf_gtp_error_indications_suppressed_total counter
 upf_gtp_error_indications_suppressed_total 43
+# HELP upf_ecn_invalid_ce_drops_total Packets dropped for outer CE over a non-ECN-capable inner packet
+# TYPE upf_ecn_invalid_ce_drops_total counter
+upf_ecn_invalid_ce_drops_total 7
 `
 	for scrape := 1; scrape <= 2; scrape++ {
 		response := httptest.NewRecorder()
@@ -187,5 +190,6 @@ func statisticsPacket(c ebpf.UpfCounters) ebpf.IpEntrypointUpfStatistic {
 	p.UpfCounters.RxGtpOther = c.RxGtpOther
 	p.UpfCounters.RxGtpUnexp = c.RxGtpUnexp
 	p.UpfCounters.GtpErrorSuppressed = c.GtpErrorSuppressed
+	p.UpfCounters.EcnCeNotEctDrops = c.EcnCeNotEctDrops
 	return p
 }

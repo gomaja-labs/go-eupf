@@ -45,8 +45,12 @@ type IpEntrypointDataplaneConfig struct {
 	TraceOut          uint8
 	TraceBlocked      uint8
 	Ip6RaSupport      uint8
+	_                 [4]byte
 	Ip6RaPrefix       [16]byte /* uint128 */
 	Ip6RaPrefixLength uint16
+	N3Ipv6Address     [16]byte
+	N9Ipv6Address     [16]byte
+	_                 [14]byte
 }
 
 func (o *IpEntrypointObjects) Close() error { return nil }
@@ -146,7 +150,8 @@ type IpEntrypointQerInfo struct {
 	QfiPresent       uint8
 	Rqi              uint8
 	Dscp             uint8
-	_                [2]byte
+	DscpPresent      uint8
+	_                [1]byte
 	UlMaximumBitrate uint64
 	DlMaximumBitrate uint64
 	UlStart          uint64
@@ -162,9 +167,13 @@ type IpEntrypointFarInfo struct {
 	InsertHandoverContainer     uint8
 	Teid                        uint32
 	Remoteip                    uint32
-	TransportLevelMarking       uint16
+	Dscp                        uint8
+	DscpPresent                 uint8
 	DestinationInterface        uint8
 	DestinationInterfacePresent uint8
+	Remoteip6                   [16]byte
+	EcnCapable                  uint8
+	_                           [3]byte
 }
 
 type IpEntrypointUrrInfo struct {

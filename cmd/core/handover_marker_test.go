@@ -157,6 +157,13 @@ func TestHandoverMarkerMappingDistinguishesZeroAndAbsentQFI(t *testing.T) {
 // TS 29.244 V20.2.0 table 8.2.64-1 NOTE 7 distinguishes unknown
 // descriptions from assigned header formats outside this implementation.
 func TestUnknownOuterRemovalUsesMandatoryIEIncorrect(t *testing.T) {
+	// TS 29.244 V20.2.0 Table 8.2.64-1. GTP-U removal supports
+	// IPv4 (0), IPv6 (1) and either family (6).
+	for _, description := range []uint8{0, 1, 6} {
+		if err := validateOuterRemoval(ie.NewOuterHeaderRemoval(description)); err != nil {
+			t.Fatalf("GTP-U description %d: %v", description, err)
+		}
+	}
 	for _, description := range []uint8{9, 255} {
 		fields := ruleFailureIEs(validateOuterRemoval(ie.New(ie.OuterHeaderRemoval, []byte{description})))
 		cause, err := fields[0].Cause()
@@ -164,7 +171,7 @@ func TestUnknownOuterRemovalUsesMandatoryIEIncorrect(t *testing.T) {
 			t.Fatalf("description %d: cause=%d err=%v", description, cause, err)
 		}
 	}
-	for _, description := range []uint8{1, 2, 3, 4, 5, 7, 8} {
+	for _, description := range []uint8{2, 3, 4, 5, 7, 8} {
 		fields := ruleFailureIEs(validateOuterRemoval(ie.NewOuterHeaderRemoval(description)))
 		cause, err := fields[0].Cause()
 		if err != nil || cause != ie.CauseServiceNotSupported {

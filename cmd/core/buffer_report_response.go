@@ -118,11 +118,12 @@ func bufferingModificationChanged(before, after *Session, drop bool, notify []ui
 	for id := range ids {
 		old, oldExists := before.PDRs[id]
 		next, nextExists := after.PDRs[id]
-		if !old.LocalFTEIDIPv4.Equal(next.LocalFTEIDIPv4) {
+		if !old.LocalFTEIDIPv4.Equal(next.LocalFTEIDIPv4) || !old.LocalFTEIDIPv6.Equal(next.LocalFTEIDIPv6) {
 			return true
 		}
 		for _, pdr := range []*SPDRInfo{&old, &next} {
 			pdr.LocalFTEIDIPv4 = nil
+			pdr.LocalFTEIDIPv6 = nil
 			pdr.URRIDs = nil
 			pdr.PdrInfo.UrrIDs = nil
 			pdr.PdrInfo.FarId = 0

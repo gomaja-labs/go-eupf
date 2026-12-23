@@ -55,7 +55,11 @@ func allocatedPDRChildren(pdr SPDRInfo, n3, n9 net.IP) []*ie.IE {
 		if pdr.SourceInterface == ie.SrcInterfaceCore {
 			address = n9
 		}
-		children = append(children, ie.NewFTEID(1, pdr.Teid, cloneIP(address), nil, 0))
+		if pdr.LocalFTEIDIPv6 != nil {
+			children = append(children, ie.NewFTEID(2, pdr.Teid, nil, cloneIP(pdr.LocalFTEIDIPv6), 0))
+		} else {
+			children = append(children, ie.NewFTEID(1, pdr.Teid, cloneIP(address), nil, 0))
+		}
 	}
 	if pdr.AllocatedUEIP {
 		if pdr.Ipv4 != nil {

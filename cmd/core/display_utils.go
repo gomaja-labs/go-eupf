@@ -376,8 +376,11 @@ func displayQer(sb *strings.Builder, qer *ie.IE, profile PfcpProfile) {
 	if maxBitrateUL, err := fieldMBR.MBRUL(); err == nil {
 		writeLineTabbed(sb, fmt.Sprintf("Max Bitrate UL: %d ", uint32(maxBitrateUL)), 2)
 	}
-	if qfi, ok := profile.ParseQFI(qer); ok {
-		writeLineTabbed(sb, fmt.Sprintf("QFI: %d ", qfi), 2)
+	switch qfi := profile.ParseQFI(qer); qfi.Kind {
+	case QFIStandard:
+		writeLineTabbed(sb, fmt.Sprintf("QFI: %d ", qfi.Value), 2)
+	case QFIVendorQCI:
+		writeLineTabbed(sb, fmt.Sprintf("QCI: %d ", qfi.Value), 2)
 	}
 }
 

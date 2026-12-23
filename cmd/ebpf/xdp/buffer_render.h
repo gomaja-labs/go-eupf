@@ -60,28 +60,30 @@ int upf_buffer_render_func(struct xdp_md *xdp) {
     int protocol=parse_ethernet(&packet);
     int action=XDP_ABORTED;
     __u32 output=0;
-    if ((kind==1 || kind==3) && protocol==ETH_P_IP) {
-        int transport=parse_ip4(&packet);
-        if (transport<0) { BUFFER_RETURN(xdp,XDP_ABORTED); }
-        if (kind==3) {
-            if (transport!=IPPROTO_UDP || parse_udp(&packet)!=GTP_UDP_PORT || parse_gtp(&packet)!=GTPU_G_PDU) { BUFFER_RETURN(xdp,XDP_ABORTED); }
-#ifdef BUFFER_CONTINUATION
+    if (kind == 3) {
+        int transport = protocol == ETH_P_IP ? parse_ip4(&packet) :
+                        protocol == ETH_P_IPV6 ? parse_ip6(&packet) : -1;
+        if (transport != IPPROTO_UDP || parse_udp(&packet) != GTP_UDP_PORT)
+            BUFFER_RETURN(xdp,XDP_DROP);
+        int type = parse_gtp(&packet);
+        if (!packet.gtp) BUFFER_RETURN(xdp,XDP_DROP);
+        if (type == GTPU_END_MARKER) {
+            // Markers carry no T-PDU. Use the pinned release FAR and the
+            // saved binding, without reclassification or charging a QER.
+            if (far->end_marker_suppressed || !(far->outer_header_creation & OHC_GTP_IP) ||
+                (packet.unknown_extensions & 2)) BUFFER_RETURN(xdp,XDP_DROP);
+            if (packet.unknown_extensions & 4) BUFFER_RETURN(xdp,XDP_PASS);
+            packet.source_interface = 0;
+            marking &= ~0x40; // Signalling never carries RQI.
+        } else if (type == GTPU_G_PDU) {
             buffer_restore_reply(&packet);
-#endif
-            action=finish_gtp_forwarding(&packet,far,marking,removal,&output);
-            goto done;
-        }
-    } else if (kind==2 && protocol==ETH_P_IPV6) {
-        if (parse_ip6(&packet)<0) { BUFFER_RETURN(xdp,XDP_ABORTED); }
-    } else { BUFFER_RETURN(xdp,XDP_ABORTED); }
-    if (kind==1 || kind==2) {
-        if (!(far->outer_header_creation&OHC_GTP_U_UDP_IPv4)) { BUFFER_RETURN(xdp,XDP_ABORTED); }
-        __u8 tos=marking>>8 ? marking>>8 : far->transport_level_marking>>8;
-        if (add_gtp_over_ip4_headers(&packet,global_config.n3_ipv4_address,far->remoteip,tos,marking&0x7f,far->teid,nr && (marking&0x80))) { BUFFER_RETURN(xdp,XDP_ABORTED); }
-        if (is_local_ip(packet.ip4->daddr)) action=UPF_LOCAL_TUNNEL;
-        else action=route_ipv4(&packet, &output);
+        } else BUFFER_RETURN(xdp,XDP_DROP);
+        action = finish_gtp_forwarding(&packet,far,marking,removal,&output);
+        if (action == XDP_DROP) statistic->xdp_actions[XDP_DROP]++;
+    } else if ((kind == 1 && protocol == ETH_P_IP && parse_ip4(&packet) >= 0) ||
+               (kind == 2 && protocol == ETH_P_IPV6 && parse_ip6(&packet) >= 0)) {
+        action = send_to_gtp_tunnel(&packet,far,marking,&output);
     }
-done:
 #ifdef BUFFER_CONTINUATION
     if (action==UPF_DOWNLINK_IP4 || action==UPF_DOWNLINK_IP6) {
         bpf_tail_call(xdp,&jmp_table,4);

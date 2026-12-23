@@ -14,7 +14,7 @@ func TestSessionFARJSONPreservesServerFields(t *testing.T) {
 	server := core.SFarInfo{
 		InterfaceType: 15, InterfaceTypePresent: true, GlobalId: 8,
 		FarInfo: ebpf.FarInfo{Action: 2, OuterHeaderCreation: 1, Teid: 200,
-			RemoteIP: 0x010200c0, TransportLevelMarking: 0xfc00,
+			RemoteIP: 0x010200c0, Dscp: 0xfc, DscpPresent: true,
 			DestinationInterface: 3, DestinationInterfacePresent: true},
 	}
 	wire, err := json.Marshal(server)

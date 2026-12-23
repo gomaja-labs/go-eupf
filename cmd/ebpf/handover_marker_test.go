@@ -44,7 +44,7 @@ func TestHandoverMarkerDropsComprehensionRequiredExtension(t *testing.T) {
 	}
 }
 
-// TS 29.244 V20.2.0 clause 5.17.3; TS 38.415 V19.1.0 clause 5.5.2.1.
+// TS 29.244 V20.2.0 clause 5.17.3; TS 38.415 V19.2.0 clause 5.5.2.1.
 func TestHandoverMarkerInsertsMappedQFIWithoutChargingData(t *testing.T) {
 	b := loadDatapath(t)
 	putDatapath(t, b.FarMap.Put, uint32(1), &IpEntrypointFarInfo{InsertHandoverContainer: 1, Action: 2, OuterHeaderCreation: 1, Teid: 20, Remoteip: binary.LittleEndian.Uint32(net.IP{192, 0, 2, 3})})

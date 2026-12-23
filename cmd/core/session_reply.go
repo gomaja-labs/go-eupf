@@ -8,10 +8,9 @@ import (
 	"github.com/gomaja-labs/go-pfcp/message"
 )
 
-func requestHasQFI(rules []*ie.IE) bool {
+func requestHasQFI(profile PfcpProfile, rules []*ie.IE) bool {
 	for _, rule := range rules {
-		field, _, err := qerQFI(rule)
-		if err == nil && field != nil && !isNullIE(field) {
+		if profile.ParseQFI(rule).Kind == QFIStandard {
 			return true
 		}
 	}

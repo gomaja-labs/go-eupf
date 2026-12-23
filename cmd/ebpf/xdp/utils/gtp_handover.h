@@ -65,28 +65,41 @@ int shift_gtp_bytes(struct xdp_md *xdp, __u64 prefix, __s64 change) {
 }
 
 static __noinline int shift_gtp_prefix(struct packet_context *ctx, __u64 prefix, __s32 change) {
-    if (bpf_ntohs(ctx->ip4->tot_len)+change>65535 || bpf_ntohs(ctx->udp->len)+change>65535) return -1;
-    if (shift_gtp_bytes(ctx->xdp_ctx,prefix,change)) return -1;
+    __u32 ip_len;
+    if (ctx->ip4) ip_len = bpf_ntohs(ctx->ip4->tot_len);
+    else if (ctx->ip6) ip_len = bpf_ntohs(ctx->ip6->payload_len);
+    else return -1;
+    if (ip_len+change > 65535 || bpf_ntohs(ctx->udp->len)+change > 65535) return -1;
+    __u64 offset = (char *)ctx->udp - (char *)ctx->eth;
+    asm volatile("" : "+r"(offset));
+    offset &= 0x7fff;
+    if (offset > 74 || shift_gtp_bytes(ctx->xdp_ctx,prefix,change)) return -1;
     char *base=(void *)(long)ctx->xdp_ctx->data;
     const char *end=(void *)(long)ctx->xdp_ctx->data_end;
     struct ethhdr *eth=(void *)base;
-    struct iphdr *ip=(void *)(eth+1);
-    if ((const char *)(ip+1)>end) return -1;
-    __u32 ihl=ip->ihl*4;
-    if (ihl<20 || ihl>60) return -1;
-    struct udphdr *udp=(void *)ip+ihl;
-    if ((const char *)(udp+1)>end) return -1;
+    if ((const char *)(eth+1)>end) return -1;
+    offset &= 0x7f;
+    struct udphdr *udp=(void *)(base+offset);
     struct gtpuhdr *gtp=(void *)(udp+1);
     if ((const char *)(gtp+1)>end) return -1;
-    context_set_ip4(ctx,base,end,eth,ip,udp,gtp);
-    ctx->ip4->tot_len=bpf_htons(bpf_ntohs(ctx->ip4->tot_len)+change);
-    ctx->udp->len=bpf_htons(bpf_ntohs(ctx->udp->len)+change);
-    ctx->gtp->message_length=bpf_htons(bpf_ntohs(ctx->gtp->message_length)+change);
-    ctx->ip4->check=0;
-    ctx->ip4->check=ipv4_header_checksum(ctx->ip4,ctx->data_end);
-    ctx->udp->check=0;
+    context_set_ip4(ctx,base,end,eth,0,udp,gtp);
+    if (eth->h_proto == bpf_htons(ETH_P_IPV6)) {
+        struct ipv6hdr *ip6=(void *)(eth+1);
+        if ((const char *)(ip6+1)>end) return -1;
+        ip6->payload_len=bpf_htons(ip_len+change);
+        ctx->ip6=ip6;
+        ctx->ip_end=(char *)(ip6+1)+bpf_ntohs(ip6->payload_len);
+    } else {
+        struct iphdr *ip=(void *)(eth+1);
+        if ((const char *)(ip+1)>end) return -1;
+        ip->tot_len=bpf_htons(ip_len+change);
+        ctx->ip4=ip;
+        ctx->ip_end=(char *)ip+bpf_ntohs(ip->tot_len);
+    }
+    // update_gtp_tunnel finalizes both checksums after marking.
+    udp->len=bpf_htons(bpf_ntohs(udp->len)+change);
+    gtp->message_length=bpf_htons(bpf_ntohs(gtp->message_length)+change);
     ctx->gtp_header_length+=change;
-    ctx->ip_end=(char *)ip+bpf_ntohs(ip->tot_len);
     ctx->data=(char *)gtp+ctx->gtp_header_length;
     return 0;
 }
@@ -132,7 +145,7 @@ static __noinline int delete_gtp_container(struct packet_context *ctx) {
     return 0;
 }
 
-// TS 38.415 V19.1.0 clause 5.5.2.1: signalling needs only DL PDU
+// TS 38.415 V19.2.0 clause 5.5.2.1: signalling needs only DL PDU
 // type and QFI; do not copy user-data RQI/PPP or measurement flags.
 static __noinline int insert_gtp_container(struct packet_context *ctx, __u8 qfi) {
     char *base=(void *)(long)ctx->xdp_ctx->data;

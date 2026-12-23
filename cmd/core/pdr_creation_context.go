@@ -35,6 +35,7 @@ type PDRCreationContext struct {
 	ResourceManager      *service.ResourceManager
 	TEIDCache            map[uint8]uint32
 	TEIDSources          map[uint8]uint8
+	teidIPv6             [256]bool
 	views                ruleViews
 	Restoration          bool
 	N3Address, N9Address net.IP
@@ -151,7 +152,7 @@ func (pdrContext *PDRCreationContext) extractPDR(pdr *ie.IE, spdrInfo *SPDRInfo)
 	// TS 29.244 V20.2.0 clause 6.3.3.2: an included PDI replaces
 	// the complete existing PDI, including fields absent from the new group.
 	spdrInfo.keys = pdrKeys{}
-	spdrInfo.LocalFTEIDIPv4 = nil
+	spdrInfo.LocalFTEIDIPv4, spdrInfo.LocalFTEIDIPv6 = nil, nil
 	spdrInfo.Teid, spdrInfo.Ipv4, spdrInfo.Ipv6 = 0, nil, nil
 	spdrInfo.NetworkInstance, spdrInfo.SourceInterface = "", 0
 	spdrInfo.PdrInfo.UEIPv4, spdrInfo.PdrInfo.UEIPv6, spdrInfo.PdrInfo.UEIPv6Mask = nil, nil, nil
@@ -215,31 +216,45 @@ func (pdrContext *PDRCreationContext) extractPDR(pdr *ie.IE, spdrInfo *SPDRInfo)
 			return fmt.Errorf("F-TEID IE is missing")
 		}
 		// TS 29.244 V20.2.0 clauses 5.5.1, 8.2.3 and Table 7.5.2.1-1 note 4.
-		if fteid.HasChID() && !fteid.HasCh() || fteid.Flags&3 == 0 || !fteid.HasCh() && !pdrContext.Restoration && !pdrContext.hasSessionFTEID(fteid.TEID, spdrInfo.SourceInterface, fteid.IPv4Address) {
+		// TS 29.244 V20.2.0 §8.2.3. Prefer IPv4 on a dual offer
+		// unless the PDR explicitly removes an IPv6 tunnel header.
+		useIPv6 := fteid.Flags&3 == 2 || fteid.HasCh() && fteid.Flags&3 == 3 && spdrInfo.PdrInfo.OuterHeaderRemoval == 1
+		address, expected := fteid.IPv4Address, pdrContext.N3Address
+		if spdrInfo.SourceInterface == ie.SrcInterfaceCore {
+			expected = pdrContext.N9Address
+		}
+		if useIPv6 {
+			address, expected = fteid.IPv6Address, net.ParseIP(config.Conf.N3IPv6Address)
+			if spdrInfo.SourceInterface == ie.SrcInterfaceCore {
+				expected = net.ParseIP(config.Conf.N9IPv6Address)
+			}
+			if expected == nil {
+				return unsupportedRuleIE(ie.FTEID)
+			}
+		}
+		if fteid.HasChID() && !fteid.HasCh() || fteid.Flags&3 == 0 || !fteid.HasCh() && !pdrContext.Restoration && !pdrContext.hasSessionFTEID(fteid.TEID, spdrInfo.SourceInterface, address) {
 			return &requestIEError{ie.CauseInvalidFTEIDAllocationOption, ie.FTEID, fmt.Errorf("incompatible F-TEID allocation option")}
 		}
-		// TS 29.244 V20.2.0 clause 8.2.3: CHOOSE offers address
-		// families; an IPv4 tunnel interface may satisfy V4|V6 with V4.
-		if fteid.HasCh() && fteid.Flags&1 == 0 || !fteid.HasCh() && fteid.Flags&2 != 0 {
+		if !fteid.HasCh() && fteid.Flags&3 == 3 {
 			return unsupportedRuleIE(ie.FTEID)
 		}
 		if !fteid.HasCh() && fteid.TEID == 0 {
 			return invalidRequestIE(ie.FTEID, fmt.Errorf("zero user-plane TEID"))
 		}
-		expected := pdrContext.N3Address
-		if spdrInfo.SourceInterface == ie.SrcInterfaceCore {
-			expected = pdrContext.N9Address
-		}
-		if !fteid.HasCh() && expected != nil && !expected.Equal(fteid.IPv4Address) {
+		if !fteid.HasCh() && expected != nil && !expected.Equal(address) {
 			cause := ie.CauseRuleCreationModificationFailure
 			if pdrContext.Restoration {
 				cause = ie.CauseSessionRestorationResourceUnavailable
 			}
 			return &requestIEError{cause, ie.FTEID, fmt.Errorf("F-TEID address is not available on the requested interface")}
 		}
-		spdrInfo.LocalFTEIDIPv4 = cloneIP(fteid.IPv4Address)
 		if fteid.HasCh() {
-			spdrInfo.LocalFTEIDIPv4 = cloneIP(expected)
+			address = expected
+		}
+		if useIPv6 {
+			spdrInfo.LocalFTEIDIPv6 = cloneIP(address)
+		} else {
+			spdrInfo.LocalFTEIDIPv4 = cloneIP(address)
 		}
 		var teid = fteid.TEID
 		if fteid.HasCh() {
@@ -248,7 +263,7 @@ func (pdrContext *PDRCreationContext) extractPDR(pdr *ie.IE, spdrInfo *SPDRInfo)
 				if teidFromCache, ok := pdrContext.hasTEIDCache(fteid.ChooseID); ok {
 					// Clause 8.2.3 requires the same complete F-TEID, not
 					// only the TEID number, for a shared CHOOSE ID.
-					if pdrContext.TEIDSources[fteid.ChooseID] != spdrInfo.SourceInterface {
+					if pdrContext.TEIDSources[fteid.ChooseID] != spdrInfo.SourceInterface || pdrContext.teidIPv6[fteid.ChooseID] != useIPv6 {
 						return &requestIEError{ie.CauseInvalidFTEIDAllocationOption, ie.FTEID, fmt.Errorf("CHOOSE ID spans distinct interface addresses")}
 					}
 					allocate = false
@@ -266,6 +281,7 @@ func (pdrContext *PDRCreationContext) extractPDR(pdr *ie.IE, spdrInfo *SPDRInfo)
 				spdrInfo.AllocatedTEID = true
 				if fteid.HasChID() {
 					pdrContext.setTEIDCache(fteid.ChooseID, teid, spdrInfo.SourceInterface)
+					pdrContext.teidIPv6[fteid.ChooseID] = useIPv6
 				}
 			}
 		}
@@ -466,7 +482,7 @@ func (pdrContext *PDRCreationContext) hasSessionFTEID(teid uint32, source uint8,
 		return false
 	}
 	for _, pdr := range pdrContext.Session.PDRs {
-		if pdr.Teid == teid && pdr.SourceInterface == source && pdr.LocalFTEIDIPv4.Equal(address) {
+		if pdr.Teid == teid && pdr.SourceInterface == source && (pdr.LocalFTEIDIPv4.Equal(address) || pdr.LocalFTEIDIPv6.Equal(address)) {
 			return true
 		}
 	}

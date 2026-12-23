@@ -254,7 +254,7 @@ func TestEndMarkerUsesEveryOldTunnelSource(t *testing.T) {
 			conn.n9Address = net.IPv4(127, 0, 0, 9)
 			old, next := NewSession(1, 2, "", "", false), NewSession(1, 2, "", "", false)
 			fid := uint32(9)
-			old.NewFar(fid, 1, ebpf.FarInfo{Action: 2, OuterHeaderCreation: 1, Teid: 200, RemoteIP: 1, DestinationInterface: ie.DstInterfaceAccess, DestinationInterfacePresent: true})
+			old.NewFar(fid, 1, ebpf.FarInfo{Action: 2, OuterHeaderCreation: 1, Teid: 200, RemoteIP: 1, Dscp: 0xb8, DscpPresent: true, DestinationInterface: ie.DstInterfaceAccess, DestinationInterfacePresent: true})
 			next.NewFar(fid, 2, ebpf.FarInfo{Action: 2, OuterHeaderCreation: 1, Teid: 201, RemoteIP: 1})
 			if tc.native {
 				old.PutPDR(1, SPDRInfo{PdrID: 1, FARID: &fid, SourceInterface: ie.SrcInterfaceCore})
@@ -273,6 +273,9 @@ func TestEndMarkerUsesEveryOldTunnelSource(t *testing.T) {
 			defer batch.release()
 			got := make(map[string]bool)
 			for _, packet := range batch.packets {
+				if packet.dscp != 0xb8 {
+					t.Fatalf("marker DSCP octet %#x, want old FAR value 0xb8", packet.dscp)
+				}
 				got[packet.source.String()] = true
 			}
 			if len(batch.packets) != len(tc.want) || len(got) != len(tc.want) {

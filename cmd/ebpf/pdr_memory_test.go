@@ -63,7 +63,7 @@ func TestFreshFARMemoryWritesCompleteConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := tx.NewFar(FarInfo{Action: 2, OuterHeaderCreation: 1, Teid: 77, RemoteIP: 44, TransportLevelMarking: 0xabfc})
+	id, err := tx.NewFar(FarInfo{Action: 2, OuterHeaderCreation: 1, Teid: 77, RemoteIP: 44, Dscp: 0xa8, DscpPresent: true})
 	if err != nil {
 		_ = tx.Rollback()
 		t.Fatal(err)
@@ -72,7 +72,7 @@ func TestFreshFARMemoryWritesCompleteConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	info, err := b.GetFar(id)
-	if err != nil || info.Action != 2 || info.OuterHeaderCreation != 1 || info.Teid != 77 || info.RemoteIP != 44 || info.TransportLevelMarking != 0xabfc {
+	if err != nil || info.Action != 2 || info.OuterHeaderCreation != 1 || info.Teid != 77 || info.RemoteIP != 44 || !info.DscpPresent || info.Dscp != 0xa8 {
 		t.Fatal("mapped FAR differs from complete configuration", info, err)
 	}
 }

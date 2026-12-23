@@ -31,7 +31,8 @@ struct packet_context {
     struct tcphdr *tcp;
     struct gtpuhdr *gtp;
     const char *ip_end;
-    __u32 gtp_header_length;
+    __u16 gtp_header_length;
+    __u8 psc_present;
     __u32 tpdu_length;
     __u8 qfi;
     __u8 qfi_present;

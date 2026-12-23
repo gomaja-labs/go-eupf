@@ -21,6 +21,7 @@
 #include "xdp/utils/common.h"
 #include "xdp/utils/trace.h"
 #include "xdp/utils/packet_context.h"
+#include "xdp/utils/marking.h"
 #include "xdp/buffering.h"
 #define DEFAULT_XDP_ACTION XDP_PASS
 #include "xdp/buffer_envelope.h"
@@ -28,6 +29,19 @@
 #include "xdp/utils/packet_trace.h"
 #include "xdp/utils/parsers.h"
 #include "xdp/utils/csum.h"
+struct dataplane_config {
+    __u32  n3_ipv4_address;
+    __u32  n9_ipv4_address;
+    __u8   trace_in;
+    __u8   trace_out;
+    __u8   trace_blocked;
+    __u8   ip6_ra_support;
+    __u128 ip6_ra_prefix;
+    __u16  ip6_ra_prefix_length;
+    __u8   n3_ipv6_address[16];
+    __u8   n9_ipv6_address[16];
+} global_config;
+
 #include "xdp/utils/gtp_utils.h"
 #include "xdp/utils/gtp_handover.h"
 #include "xdp/utils/routing.h"
@@ -65,17 +79,6 @@ struct {
 };
 
 
-struct dataplane_config {
-    __u32  n3_ipv4_address;
-    __u32  n9_ipv4_address;
-    __u8   trace_in;
-    __u8   trace_out;
-    __u8   trace_blocked;
-    __u8   ip6_ra_support;
-    __u128 ip6_ra_prefix;
-    __u16  ip6_ra_prefix_length;
-} global_config;
-
 __u64 gtp_error_suppress_until;
 
 static __always_inline int is_local_ip(__u32 ip)
@@ -85,19 +88,61 @@ static __always_inline int is_local_ip(__u32 ip)
 
 static __noinline enum xdp_action handle_gtp_packet(struct packet_context *ctx);
 
-static __always_inline enum xdp_action send_to_gtp_tunnel(struct packet_context *ctx, int srcip, int dstip, __u8 tos, __u8 qfi, int teid, __u8 use_gtp_ext) {
-    if (-1 == add_gtp_over_ip4_headers(ctx, srcip, dstip, tos, qfi, teid, use_gtp_ext))
-        return XDP_ABORTED;
+static __always_inline int tunnel_ip6(const struct ipv6hdr *ip, const __u8 *address) {
+    __u128 dst, local;
+    __builtin_memcpy(&dst, &ip->daddr, 16);
+    __builtin_memcpy(&local, address, 16);
+    return local && dst == local;
+}
 
-    if(is_local_ip(ctx->ip4->daddr)) {
-        upf_printk("upf: process locally teid:%u remote:%pI4", teid, &ctx->ip4->daddr);
-        return UPF_LOCAL_TUNNEL;
-        //return handle_gtp_packet(ctx);
+static __always_inline int local_tunnel(const struct packet_context *ctx) {
+    if (ctx->ip4) return is_local_ip(ctx->ip4->daddr);
+    return ctx->ip6 && (tunnel_ip6(ctx->ip6, global_config.n3_ipv6_address) ||
+                        tunnel_ip6(ctx->ip6, global_config.n9_ipv6_address));
+}
+
+static __always_inline int tunnel_source(const struct packet_context *ctx) {
+    if (ctx->ip4) return ctx->ip4->daddr == global_config.n9_ipv4_address &&
+                          global_config.n9_ipv4_address != global_config.n3_ipv4_address;
+    return ctx->ip6 && tunnel_ip6(ctx->ip6, global_config.n9_ipv6_address) &&
+           !tunnel_ip6(ctx->ip6, global_config.n3_ipv6_address);
+}
+
+static __always_inline enum xdp_action send_to_gtp_tunnel(struct packet_context *ctx,
+        const struct far_info *far, __u16 marking, __u32 *output) {
+    if (add_gtp_headers(ctx, far, marking)) return XDP_ABORTED;
+    if (local_tunnel(ctx)) return UPF_LOCAL_TUNNEL;
+    if (!output) increment_counter(ctx->n3_n6_counter, tx_n3);
+    if (ctx->ip4) return route_ipv4(ctx, output);
+    if (ctx->ip6) return route_ipv6(ctx, output);
+    return XDP_ABORTED;
+}
+
+static __always_inline enum xdp_action relay_tunnel(struct packet_context *ctx,
+        const struct far_info *far, __u32 *output) {
+    __u8 ttl, current;
+    if (ctx->ip4) {
+        ttl = ctx->ip4->ttl;
+        current = ctx->ip4->tos;
+    } else if (ctx->ip6) {
+        ttl = ctx->ip6->hop_limit;
+        current = (ctx->ip6->priority << 4) | (ctx->ip6->flow_lbl[0] >> 4);
+    } else return XDP_ABORTED;
+    __u8 tc = tunnel_class(far, RELAY, 0, current, 0);
+    int ipv6 = far->outer_header_creation == OHC_GTP_U_UDP_IPv6;
+    if (ipv6 != (ctx->ip6 != 0)) {
+        int shift = (char *)ctx->udp - (char *)(ctx->eth+1);
+        asm volatile("" : "+r"(shift));
+        shift -= ipv6 ? 40 : 20;
+        if (prepare_tunnel_header(ctx, ipv6, shift, bpf_ntohs(ctx->udp->len), ttl))
+            return XDP_ABORTED;
     }
-
-    upf_printk("upf: send gtp pdu %pI4 -> %pI4", &ctx->ip4->saddr, &ctx->ip4->daddr);
-    increment_counter(ctx->n3_n6_counter, tx_n3);
-    return route_ipv4(ctx, 0);
+    int to_cp = far->destination_interface_present && far->destination_interface == 3;
+    if (update_gtp_tunnel(ctx, far, tc, to_cp)) return XDP_ABORTED;
+    if (local_tunnel(ctx)) return UPF_LOCAL_TUNNEL;
+    if (ctx->ip4) return route_ipv4(ctx, output);
+    if (ctx->ip6) return route_ipv6(ctx, output);
+    return XDP_ABORTED;
 }
 
 struct pdi_packet {
@@ -246,6 +291,7 @@ static __always_inline const struct pdr* check_sdf_filters_gtp(struct packet_con
     // second full context on the BPF stack would exceed the 512-byte bound
     // when SDF matching calls its transport-specific subprogram.
     struct iphdr *outer_ip = ctx->ip4;
+    struct ipv6hdr *outer_ip6 = ctx->ip6;
     struct udphdr *outer_udp = ctx->udp;
     char *payload = ctx->data;
     const char *outer_end = ctx->ip_end;
@@ -268,13 +314,13 @@ static __always_inline const struct pdr* check_sdf_filters_gtp(struct packet_con
         }
     }
  done:
-    ctx->ip4=outer_ip; ctx->ip6=0; ctx->udp=outer_udp;ctx->tcp=0;
+    ctx->ip4=outer_ip; ctx->ip6=outer_ip6; ctx->udp=outer_udp;ctx->tcp=0;
     ctx->data=payload;ctx->ip_end=outer_end;
     return found;
 }
 
 // TS 29.244 V20.2.0 clause 5.4.4: apply every QER in CP binding
-// order. The first QER carrying QFI supplies QFI/RQI and DSCP marking.
+// order. Select the first present QFI/RQI and first mapped DSCP independently.
 // Verify one QER independently; carrying each policer branch through the whole
 // binding loop otherwise exceeds the verifier's state bound on Linux 5.15.
 int apply_qer(struct qer_info *qer, __u64 packet_size, __u32 uplink) {
@@ -290,7 +336,8 @@ int apply_qer(struct qer_info *qer, __u64 packet_size, __u32 uplink) {
         if (!state) return -1;
     }
     if (XDP_DROP == limit_rate_sliding_window(packet_size, uplink ? &state->ul_start : &state->dl_start, uplink ? qer->ul_maximum_bitrate : qer->dl_maximum_bitrate)) return -1;
-    return ((__u32)qer->dscp << 8) | (qer->qfi_present ? 0x80 | (qer->qfi & 0x3f) | ((qer->rqi & 1) << 6) : 0);
+    __u32 local = qer->dscp_present ? ((__u32)(qer->dscp & 0xfc) << 8) | MARK_DSCP_PRESENT : 0;
+    return local | (qer->qfi_present ? MARK_QFI_PRESENT | (qer->qfi & 0x3f) | ((qer->rqi & 1) << 6) : 0);
 }
 int enforce_qers(const struct pdr *pdr,__u64 packet_size,__u32 uplink) {
     if (!pdr || pdr->qer_count>4) return -1;
@@ -309,8 +356,8 @@ int enforce_qers(const struct pdr *pdr,__u64 packet_size,__u32 uplink) {
         int result = apply_qer(qer, packet_size, uplink);
         if (result < 0) return -1;
         __u32 bits = result & 0xffff;
-        if (!(marking >> 8)) marking |= bits & 0xff00;
-        if (!(marking & 0x80)) marking |= bits & 0xff;
+        if (!(marking & MARK_DSCP_PRESENT)) marking |= bits & 0xff00;
+        if (!(marking & MARK_QFI_PRESENT)) marking |= bits & 0xff;
     }
     return marking;
 }
@@ -372,8 +419,7 @@ static __noinline enum xdp_action handle_n6_packet_ipv4(struct packet_context *c
     if (!(far->action & FAR_FORW))
         return buffer_defer(ctx,pdr,far);
 
-    // Only outer header GTP/UDP/IPv4 is supported at the moment
-    if (!(far->outer_header_creation & OHC_GTP_U_UDP_IPv4))
+    if (!(far->outer_header_creation & OHC_GTP_IP))
         return XDP_DROP;
 
     const __u64 packet_size=bounded_wire_length(ip4->tot_len);
@@ -389,7 +435,6 @@ static __noinline enum xdp_action handle_n6_packet_ipv4(struct packet_context *c
         ipv4_csum_replace(&ip4->check, old, *(__u16 *)&ip4->ttl);
     }
 
-    __u8 tos = marking >> 8 ? marking >> 8 : far->transport_level_marking >> 8;
 
     const int urr_size = sizeof(pdr->urr_id)/sizeof(pdr->urr_id[0]);
     for (int i = 0; i < urr_size; i++) {
@@ -397,7 +442,7 @@ static __noinline enum xdp_action handle_n6_packet_ipv4(struct packet_context *c
     }
 
     upf_printk("upf: [n6] use mapping %pI4 -> teid:%u", &ip4->daddr, far->teid);
-    return send_to_gtp_tunnel(ctx, global_config.n3_ipv4_address, far->remoteip, tos, marking & 0x7f, far->teid, ctx->nr_flag && (marking & 0x80));
+    return send_to_gtp_tunnel(ctx, far, marking, 0);
 }
 
 static __noinline enum xdp_action forward_n6_packet_ipv6(struct packet_context *ctx, const struct pdr *pdr) {
@@ -419,8 +464,7 @@ static __noinline enum xdp_action forward_n6_packet_ipv6(struct packet_context *
     if (!(far->action & FAR_FORW))
         return buffer_defer(ctx,pdr,far);
 
-    // Only outer header GTP/UDP/IPv4 is supported at the moment
-    if (!(far->outer_header_creation & OHC_GTP_U_UDP_IPv4))
+    if (!(far->outer_header_creation & OHC_GTP_IP))
         return XDP_DROP;
 
     const __u64 packet_size=bounded_wire_length(ip6->payload_len)+sizeof(*ip6);
@@ -434,7 +478,6 @@ static __noinline enum xdp_action forward_n6_packet_ipv6(struct packet_context *
         ip6->hop_limit--;
     }
 
-    __u8 tos = marking >> 8 ? marking >> 8 : far->transport_level_marking >> 8;
 
     const int urr_size = sizeof(pdr->urr_id) / sizeof(pdr->urr_id[0]);
     for (int i = 0; i < urr_size; i++) {
@@ -442,7 +485,7 @@ static __noinline enum xdp_action forward_n6_packet_ipv6(struct packet_context *
     }
 
     upf_printk("upf: [n6] use mapping %pI6c -> teid:%u", &ip6->daddr, far->teid);
-    return send_to_gtp_tunnel(ctx, global_config.n3_ipv4_address, far->remoteip, tos, marking & 0x7f, far->teid, ctx->nr_flag && (marking & 0x80));
+    return send_to_gtp_tunnel(ctx, far, marking, 0);
 }
 
 // Classification owns its tuple and prefix-key temporaries. They must not
@@ -477,138 +520,40 @@ static __noinline enum xdp_action handle_n6_packet_ipv6(struct packet_context *c
 }
 
 
-static __noinline enum xdp_action handle_gtp_packet(struct packet_context *ctx) {
-    if (!ctx->gtp) {
-        upf_printk("upf: [n3] unexpected packet context. no gtp header");
-        return DEFAULT_XDP_ACTION;
-    }
-
-    /*
-     *   Step 1: search for PDR and apply PDR instructions
-     */
-    __u32 teid = bpf_htonl(ctx->gtp->teid);
-    int stale=0;
-    struct pdr_info *session = lookup_pdr4(&pdr_map_teid_ip4, teid, 0, &stale);
-    if (!session) {
-        // TS 29.281 V19.2.0 clause 7.3.1: discard unknown tunnels, with
-        // Error Indication only for a nonzero TEID (subject to error policing).
-        if (!teid || stale) return XDP_DROP;
-        // TS 23.527 V20.0.0 clause 4.3.2; TS 23.007 V19.2.0
-        // clauses 16.1A.4/17.1b.1: restoration must not tear down bearers.
-        if (gtp_error_suppress_until && bpf_ktime_get_ns() < gtp_error_suppress_until) {
-            ctx->counters->gtp_error_suppressed++;
-            return XDP_DROP;
+// Live forwarding, a direct buffer release and private rendering start
+// here after classification, policing and accounting have completed.
+static __always_inline enum xdp_action finish_gtp_forwarding(struct packet_context *ctx,
+        const struct far_info *far, int marking, __u32 removal, __u32 *output) {
+    int create = far->outer_header_creation & OHC_GTP_IP;
+    if (create && ctx->source_interface != 3) {
+        // TS 29.244 V20.2.0 §5.17.3. Relays preserve the incoming ECN.
+        if (removal & (1U << 16)) {
+            if (delete_gtp_container(ctx)) return XDP_DROP;
+        } else if (far->insert_handover_container && !ctx->psc_present && (marking & MARK_QFI_PRESENT)) {
+            if (insert_gtp_container(ctx, marking & 0x7f)) return XDP_DROP;
         }
-        return UPF_ERROR_INDICATION;
+        if (!output) increment_counter(ctx->n3_n6_counter, tx_n6);
+        return relay_tunnel(ctx, far, output);
     }
 
-    ctx->source_interface = ctx->ip4->daddr == global_config.n9_ipv4_address && global_config.n9_ipv4_address != global_config.n3_ipv4_address ? 1 : 0;
-    // TS 29.244 V20.2.0 clause 5.3.1: the UP-allocated N4-u TEID
-    // identifies the CP-side ingress context, even on the same local address.
-    for (int i=0; i<PDR_LIST_SIZE; i++) {
-        if (i>=session->count) break;
-        if (session->entries[i].source_interface_present && session->entries[i].source_interface==3) {
-            ctx->source_interface=3;
-            break;
-        }
-    }
-    const struct pdr *pdr = check_sdf_filters_gtp(ctx,session,teid);
-    if (!pdr || !pdr->far_id) return XDP_DROP;
-    if (ctx->trace && global_config.trace_in) trace_packet(ctx,PACKET_DIRECTION_IN);
-
-    /*
-     *   Step 2: search for FAR and apply FAR instructions
-     */
-    struct far_info *far = bpf_map_lookup_elem(&far_map, &pdr->far_id);
-    if (!far) {
-        upf_printk("upf: [n3] no session far for teid:%u far:%d", teid, pdr->far_id);
+    __u8 type = removal & 0xff;
+    if (!(removal & 0xff00) || (type != OHR_GTP_U_UDP_IP &&
+        type != (ctx->ip4 ? OHR_GTP_U_UDP_IPv4 : OHR_GTP_U_UDP_IPv6))) return XDP_DROP;
+    __u8 outer_ecn = packet_class(ctx) & 3;
+    if (remove_gtp_header(ctx)) return XDP_ABORTED;
+    // CP-to-access terminates the incoming tunnel and creates a fresh one.
+    // Only the outgoing outer header takes the FAR's DSCP in that case.
+    __u8 inner = packet_class(ctx);
+    int tc = tunnel_class(far, DECAPSULATE, 0, inner, outer_ecn);
+    if (tc < 0) {
+        increment_counter(ctx->counters, ecn_ce_not_ect_drops);
         return XDP_DROP;
     }
-
-    if ((ctx->unknown_extensions & 2) ||
-        ((ctx->unknown_extensions & 1) && !(far->outer_header_creation & OHC_GTP_U_UDP_IPv4)))
-        return UPF_SUPPORTED_EXTENSIONS;
-    // Unknown bit-pattern 01 extensions must be removed at an intermediate
-    // node. Until chain rewriting is supported, leave the intact datagram to
-    // the kernel slow path, rather than forwarding forbidden extension data.
-    if ((ctx->unknown_extensions & 4) && (far->outer_header_creation & OHC_GTP_U_UDP_IPv4))
-        return XDP_PASS;
-
-    upf_printk("upf: [n3] far:%d action:%d outer_header_creation:%d", pdr->far_id, far->action, far->outer_header_creation);
-
-
-    // Only forwarding action supported at the moment
-    if (!(far->action & FAR_FORW))
-        return buffer_defer(ctx,pdr,far);
-
-    /*
-     *   Step 3: search for QER and apply QER instructions
-     */
-    const __u64 packet_size=ctx->tpdu_length;
-    int from_cp=ctx->source_interface==3;
-    // TS 29.244 V20.2.0 clause 5.4.4: CP-to-Access is DL,
-    // CP-to-Core/SGi/N6 is UL. The TEID identifies CP ingress, not direction.
-    int uplink=ctx->source_interface==0 ||
-        (from_cp && far->destination_interface_present &&
-        (far->destination_interface==1 || far->destination_interface==2));
-    int marking=enforce_qers(pdr,packet_size,uplink);if (marking<0) return XDP_DROP;
-
-    const int urr_size = sizeof(pdr->urr_id)/sizeof(pdr->urr_id[0]);
-    for (int i = 0; i < urr_size; i++) {
-        update_urr(pdr->urr_id[i], uplink ? packet_size : 0, uplink ? 0 : packet_size);
-    }
-
-    upf_printk("upf: [n3] session for teid:%u far:%d outer_header_removal:%d", teid, pdr->far_id, pdr->outer_header_removal);
-
-    __u8 tos = marking >> 8 ? marking >> 8 : far->transport_level_marking >> 8;
-    // N9: Only outer header GTP/UDP/IPv4 is supported at the moment
-    if (far->outer_header_creation & OHC_GTP_U_UDP_IPv4)
-    {
-        upf_printk("upf: [n3] session for teid:%u -> %u remote:%pI4", teid, far->teid, &far->remoteip);
-        if (from_cp) {
-            // CP-originated downlink packets need the session's DL QFI and
-            // PDU Session Container, rather than retaining an absent CP QFI.
-            if (remove_gtp_header(ctx)) return XDP_ABORTED;
-            return send_to_gtp_tunnel(ctx,global_config.n3_ipv4_address,far->remoteip,tos,marking&0x7f,far->teid,ctx->nr_flag && (marking&0x80));
-        }
-        // TS 29.244 V20.2.0 clause 5.17.3 applies the same container
-        // mapping to G-PDUs and End Markers on forwarding tunnels.
-        if (pdr->gtp_extension_header_deletion & 1) {
-            if (delete_gtp_container(ctx)) return XDP_DROP;
-        } else if (far->insert_handover_container && !ctx->qfi_present && (marking & 0x80)) {
-            if (insert_gtp_container(ctx,marking & 0x7f)) return XDP_DROP;
-        }
-        __u32 local=global_config.n9_ipv4_address;
-        if (far->destination_interface_present && far->destination_interface==3) {
-            local=global_config.n3_ipv4_address;
-            ctx->ip4->tos=tos;
-        }
-        update_gtp_tunnel(ctx, local, far->remoteip, 0, far->teid);
-
-        if(is_local_ip(ctx->ip4->daddr)) {
-            upf_printk("upf: [n3] process locally teid:%u -> %u remote:%pI4", teid, far->teid, &far->remoteip);
-            return UPF_LOCAL_TUNNEL;
-            //return handle_gtp_packet(ctx);
-        }
-    } else if (pdr->outer_header_removal_present && (pdr->outer_header_removal == OHR_GTP_U_UDP_IPv4 || pdr->outer_header_removal == OHR_GTP_U_UDP_IP)) {
-        long result = remove_gtp_header(ctx);
-        if (result) {
-            upf_printk("upf: [n3] handle_gtp_packet: can't remove gtp header: %d", result);
-            return XDP_ABORTED;
-        }
-    }
-
-    /*
-     * Decrement IP TTL and reply TTL exeeded message (debug purspose only)
-     */
-    // if(ctx->ip4 && ctx->ip4->ttl < 2)
-    // {
-    //     if (-1 == add_icmp_over_ip4_headers(ctx, far->localip, ctx->ip4->saddr))
-    //         return XDP_ABORTED;
-
-    //     upf_printk("upf: send icmp ttl exeeded %pI4 -> %pI4", &ctx->ip4->saddr, &ctx->ip4->daddr);
-    //     return handle_n6_packet_ipv4(ctx);
-    // }
+    if (create) tc = (inner & 0xfc) | (tc & 3);
+    if (ctx->ip4) update_tos_ipv4(ctx->ip4, tc);
+    else if (ctx->ip6) update_tos_ipv6(ctx->ip6, tc);
+    else return XDP_ABORTED;
+    if (create) return send_to_gtp_tunnel(ctx, far, marking, output);
 
     /*
      * Reply to ping requests (debug purspose only)
@@ -638,20 +583,98 @@ static __noinline enum xdp_action handle_gtp_packet(struct packet_context *ctx) 
         }
     }
 
-    /*
-     *   Step 4: Route packet finally
-     */
-    if (ctx->ip4) {
-        increment_counter(ctx->n3_n6_counter, tx_n6);
-        update_tos_ipv4(ctx->ip4, tos);
-        return route_ipv4(ctx, 0);
-    } else if (ctx->ip6) {
-        increment_counter(ctx->n3_n6_counter, tx_n6);
-        update_tos_ipv6(ctx->ip6, tos);
-        return route_ipv6(ctx, 0);
+    if (!output) increment_counter(ctx->n3_n6_counter, tx_n6);
+    if (ctx->ip4) return route_ipv4(ctx, output);
+    if (ctx->ip6) return route_ipv6(ctx, output);
+    return XDP_ABORTED;
+}
+
+static __noinline enum xdp_action handle_gtp_packet(struct packet_context *ctx) {
+    if (!ctx->gtp) {
+        upf_printk("upf: [n3] unexpected packet context. no gtp header");
+        return DEFAULT_XDP_ACTION;
     }
 
-    return XDP_ABORTED;
+    /*
+     *   Step 1: search for PDR and apply PDR instructions
+     */
+    __u32 teid = bpf_htonl(ctx->gtp->teid);
+    int stale=0;
+    struct pdr_info *session = lookup_pdr4(&pdr_map_teid_ip4, teid, 0, &stale);
+    if (!session) {
+        // TS 29.281 V19.2.0 clause 7.3.1: discard unknown tunnels, with
+        // Error Indication only for a nonzero TEID (subject to error policing).
+        if (!teid || stale) return XDP_DROP;
+        // TS 23.527 V20.0.0 clause 4.3.2; TS 23.007 V19.2.0
+        // clauses 16.1A.4/17.1b.1: restoration must not tear down bearers.
+        if (gtp_error_suppress_until && bpf_ktime_get_ns() < gtp_error_suppress_until) {
+            ctx->counters->gtp_error_suppressed++;
+            return XDP_DROP;
+        }
+        return UPF_ERROR_INDICATION;
+    }
+
+    ctx->source_interface = tunnel_source(ctx);
+    // TS 29.244 V20.2.0 clause 5.3.1: the UP-allocated N4-u TEID
+    // identifies the CP-side ingress context, even on the same local address.
+    for (int i=0; i<PDR_LIST_SIZE; i++) {
+        if (i>=session->count) break;
+        if (session->entries[i].source_interface_present && session->entries[i].source_interface==3) {
+            ctx->source_interface=3;
+            break;
+        }
+    }
+    const struct pdr *pdr = check_sdf_filters_gtp(ctx,session,teid);
+    if (!pdr || !pdr->far_id) return XDP_DROP;
+    if (ctx->trace && global_config.trace_in) trace_packet(ctx,PACKET_DIRECTION_IN);
+
+    /*
+     *   Step 2: search for FAR and apply FAR instructions
+     */
+    struct far_info *far = bpf_map_lookup_elem(&far_map, &pdr->far_id);
+    if (!far) {
+        upf_printk("upf: [n3] no session far for teid:%u far:%d", teid, pdr->far_id);
+        return XDP_DROP;
+    }
+
+    if ((ctx->unknown_extensions & 2) ||
+        ((ctx->unknown_extensions & 1) && !(far->outer_header_creation & OHC_GTP_IP)))
+        return UPF_SUPPORTED_EXTENSIONS;
+    // Unknown bit-pattern 01 extensions must be removed at an intermediate
+    // node. Until chain rewriting is supported, leave the intact datagram to
+    // the kernel slow path, rather than forwarding forbidden extension data.
+    if ((ctx->unknown_extensions & 4) && (far->outer_header_creation & OHC_GTP_IP))
+        return XDP_PASS;
+
+    upf_printk("upf: [n3] far:%d action:%d outer_header_creation:%d", pdr->far_id, far->action, far->outer_header_creation);
+
+
+    // Only forwarding action supported at the moment
+    if (!(far->action & FAR_FORW))
+        return buffer_defer(ctx,pdr,far);
+
+    /*
+     *   Step 3: search for QER and apply QER instructions
+     */
+    const __u64 packet_size=ctx->tpdu_length;
+    int from_cp=ctx->source_interface==3;
+    // TS 29.244 V20.2.0 clause 5.4.4: CP-to-Access is DL,
+    // CP-to-Core/SGi/N6 is UL. The TEID identifies CP ingress, not direction.
+    int uplink=ctx->source_interface==0 ||
+        (from_cp && far->destination_interface_present &&
+        (far->destination_interface==1 || far->destination_interface==2));
+    int marking=enforce_qers(pdr,packet_size,uplink);if (marking<0) return XDP_DROP;
+
+    const int urr_size = sizeof(pdr->urr_id)/sizeof(pdr->urr_id[0]);
+    for (int i = 0; i < urr_size; i++) {
+        update_urr(pdr->urr_id[i], uplink ? packet_size : 0, uplink ? 0 : packet_size);
+    }
+
+    upf_printk("upf: [n3] session for teid:%u far:%d outer_header_removal:%d", teid, pdr->far_id, pdr->outer_header_removal);
+
+    __u32 removal = pdr->outer_header_removal | ((__u32)pdr->outer_header_removal_present << 8) |
+                    ((__u32)pdr->gtp_extension_header_deletion << 16);
+    return finish_gtp_forwarding(ctx, far, marking, removal, 0);
 }
 
 static __noinline enum xdp_action handle_router_solicitation(struct packet_context *ctx) {
@@ -664,17 +687,29 @@ static __noinline enum xdp_action handle_router_solicitation(struct packet_conte
     return UPF_DOWNLINK_IP6;
 }
 
+// TS 29.281 V19.2.0 §7.3.2.3. Signalling needs a mapped QFI only,
+// never RQI, local DSCP, gate checks or bitrate reservations.
+static __noinline int end_marker_marking(const struct pdr *pdr) {
+    for (int i = 0; i < 4; i++) {
+        if (i >= pdr->qer_count) break;
+        __u32 id = pdr->qer_id[i];
+        struct qer_info *qer = bpf_map_lookup_elem(&qer_map, &id);
+        if (qer && qer->qfi_present) return MARK_QFI_PRESENT | (qer->qfi & 0x3f);
+    }
+    return 0;
+}
+
 // TS 29.244 V20.2.0 clauses 5.17.3 and 5.2.3.1 NOTE 4: End
 // Markers select the E-RAB by ingress interface and QFI, without a T-PDU,
 // QoS policing, usage accounting or downlink-data notification.
 static __noinline enum xdp_action handle_end_marker(struct packet_context *ctx) {
-    if (!ctx->gtp || !ctx->ip4 || !ctx->udp) return XDP_ABORTED;
+    if (!ctx->gtp || (!ctx->ip4 && !ctx->ip6) || !ctx->udp) return XDP_ABORTED;
     increment_counter(ctx->counters,rx_gtp_other);
     __u32 teid=bpf_ntohl(ctx->gtp->teid);
     int stale=0;
     struct pdr_info *session=lookup_pdr4(&pdr_map_teid_ip4,teid,0,&stale);
     if (!session) return XDP_DROP;
-    __u8 source=ctx->ip4->daddr==global_config.n9_ipv4_address && global_config.n9_ipv4_address!=global_config.n3_ipv4_address ? 1 : 0;
+    __u8 source=tunnel_source(ctx);
     const struct pdr *pdr=0;
     for (int i=0;i<PDR_LIST_SIZE;i++) {
         if (i>=session->count) break;
@@ -691,11 +726,13 @@ static __noinline enum xdp_action handle_end_marker(struct packet_context *ctx) 
             }
             if (!matches) continue;
         }
+        ctx->return_pdr = &entry->return_pdr;
+        ctx->source_interface = source;
         pdr=&entry->pdr;break;
     }
     if (!pdr || !pdr->far_id) return XDP_DROP;
     struct far_info *far=bpf_map_lookup_elem(&far_map,&pdr->far_id);
-    if (!far || far->end_marker_suppressed || !(far->action & FAR_FORW) || !(far->outer_header_creation & OHC_GTP_U_UDP_IPv4)) return XDP_DROP;
+    if (!far || far->end_marker_suppressed) return XDP_DROP;
     // TS 29.281 V19.2.0 figure 5.2.1-2: every recipient must
     // comprehend 11 extensions. Clause 5.2.1 limits SEHN to requests
     // and G-PDUs, so an End Marker is counted and discarded directly.
@@ -707,23 +744,15 @@ static __noinline enum xdp_action handle_end_marker(struct packet_context *ctx) 
     // not reach the receiver. As for G-PDUs, retain the intact slow path
     // until this extension-content removal is supported.
     if (ctx->unknown_extensions & 4) return XDP_PASS;
+    if (!(far->action & FAR_FORW)) return buffer_defer(ctx, pdr, far);
+    if (!(far->outer_header_creation & OHC_GTP_IP)) return XDP_DROP;
     if (pdr->gtp_extension_header_deletion & 1) {
         if (delete_gtp_container(ctx)) return XDP_DROP;
-    } else if (far->insert_handover_container && !ctx->qfi_present) {
-        for (int i=0;i<4;i++) {
-            if (i>=pdr->qer_count) break;
-            __u32 id=pdr->qer_id[i];
-            struct qer_info *qer=bpf_map_lookup_elem(&qer_map,&id);
-            if (qer && qer->qfi_present) {
-                if (insert_gtp_container(ctx,qer->qfi)) return XDP_DROP;
-                break;
-            }
-        }
+    } else if (far->insert_handover_container && !ctx->psc_present) {
+        int marking = end_marker_marking(pdr);
+        if (marking && insert_gtp_container(ctx, marking & 0x3f)) return XDP_DROP;
     }
-    __u32 local=far->destination_interface_present && far->destination_interface==3 ? global_config.n3_ipv4_address : global_config.n9_ipv4_address;
-    update_gtp_tunnel(ctx,local,far->remoteip,0,far->teid);
-    if (is_local_ip(ctx->ip4->daddr)) return UPF_LOCAL_TUNNEL;
-    return route_ipv4(ctx, 0);
+    return relay_tunnel(ctx, far, 0);
 }
 
 static __always_inline enum xdp_action handle_gtpu(struct packet_context *ctx) {
@@ -733,6 +762,7 @@ static __always_inline enum xdp_action handle_gtpu(struct packet_context *ctx) {
         increment_counter(ctx->counters, rx_gtp_unexp);
         return XDP_DROP;
     }
+    if (ctx->ip6 && pdu_type != GTPU_G_PDU && pdu_type != GTPU_END_MARKER) return XDP_PASS;
     switch (pdu_type) {
         case GTPU_G_PDU:
             increment_counter(ctx->counters, rx_gtp_pdu);
@@ -799,7 +829,13 @@ static __always_inline enum xdp_action handle_ip6(struct packet_context *ctx) {
     if (parse_l4(l4_protocol,ctx)<0) return XDP_DROP;
     switch(l4_protocol) {
         case IPPROTO_ICMPV6: increment_counter(ctx->counters,rx_icmp6);break;
-        case IPPROTO_UDP: increment_counter(ctx->counters,rx_udp);break;
+        case IPPROTO_UDP:
+            increment_counter(ctx->counters,rx_udp);
+            if (!ctx->fragmented && ctx->destination_port == GTP_UDP_PORT && local_tunnel(ctx)) {
+                increment_counter(ctx->n3_n6_counter, rx_n3);
+                return handle_gtpu(ctx);
+            }
+            break;
         case IPPROTO_TCP: increment_counter(ctx->counters,rx_tcp);break;
         default: increment_counter(ctx->counters,rx_other);break;
     }
@@ -938,116 +974,24 @@ static __always_inline enum xdp_action buffer_n6_packet(struct packet_context *c
         }
         return action;
     }
-    if (!(far->action & FAR_BUFFER_RELEASE) || !(far->outer_header_creation & OHC_GTP_U_UDP_IPv4)) return XDP_DROP;
-    __u8 tos=marking>>8 ? marking>>8 : far->transport_level_marking>>8;
-    return send_to_gtp_tunnel(ctx,global_config.n3_ipv4_address,far->remoteip,tos,marking&0x7f,far->teid,ctx->nr_flag && (marking&0x80));
-}
-
-static __always_inline enum xdp_action finish_gtp_forwarding(struct packet_context *ctx, const struct far_info *far, int marking, __u32 removal, __u32 *output) {
-    int from_cp=ctx->source_interface==3;
-
-    __u8 tos = marking >> 8 ? marking >> 8 : far->transport_level_marking >> 8;
-    // N9: Only outer header GTP/UDP/IPv4 is supported at the moment
-    if (far->outer_header_creation & OHC_GTP_U_UDP_IPv4)
-    {
-        if (from_cp) {
-            // CP-originated downlink packets need the session's DL QFI and
-            // PDU Session Container, rather than retaining an absent CP QFI.
-            if (remove_gtp_header(ctx)) return XDP_ABORTED;
-            if (add_gtp_over_ip4_headers(ctx,global_config.n3_ipv4_address,far->remoteip,tos,marking&0x7f,far->teid,ctx->nr_flag && (marking&0x80))) return XDP_ABORTED;
-            if (is_local_ip(ctx->ip4->daddr)) return UPF_LOCAL_TUNNEL;
-            if (!output) increment_counter(ctx->n3_n6_counter,tx_n3);
-            return route_ipv4(ctx, output);
-        }
-        // TS 29.244 V20.2.0 clause 5.17.3 applies the same container
-        // mapping to G-PDUs and End Markers on forwarding tunnels.
-        if (((removal>>16)&0xff) & 1) {
-            if (delete_gtp_container(ctx)) return XDP_DROP;
-        } else if (far->insert_handover_container && !ctx->qfi_present && (marking & 0x80)) {
-            if (insert_gtp_container(ctx,marking & 0x7f)) return XDP_DROP;
-        }
-        __u32 local=global_config.n9_ipv4_address;
-        if (far->destination_interface_present && far->destination_interface==3) {
-            local=global_config.n3_ipv4_address;
-            ctx->ip4->tos=tos;
-        }
-        update_gtp_tunnel(ctx, local, far->remoteip, 0, far->teid);
-
-        if(is_local_ip(ctx->ip4->daddr)) {
-            return UPF_LOCAL_TUNNEL;
-            //return handle_gtp_packet(ctx);
-        }
-    } else if (((removal>>8)&0xff) && ((removal&0xff) == OHR_GTP_U_UDP_IPv4 || (removal&0xff) == OHR_GTP_U_UDP_IP)) {
-        long result = remove_gtp_header(ctx);
-        if (result) {
-            upf_printk("upf: [n3] handle_gtp_packet: can't remove gtp header: %d", result);
-            return XDP_ABORTED;
-        }
-    }
-
-    /*
-     * Decrement IP TTL and reply TTL exeeded message (debug purspose only)
-     */
-    // if(ctx->ip4 && ctx->ip4->ttl < 2)
-    // {
-    //     if (-1 == add_icmp_over_ip4_headers(ctx, far->localip, ctx->ip4->saddr))
-    //         return XDP_ABORTED;
-
-    //     upf_printk("upf: send icmp ttl exeeded %pI4 -> %pI4", &ctx->ip4->saddr, &ctx->ip4->daddr);
-    //     return handle_n6_packet_ipv4(ctx);
-    // }
-
-    /*
-     * Reply to ping requests (debug purspose only)
-     */
-    if(ctx->ip4 && is_local_ip(ctx->ip4->daddr) && ctx->ip4->protocol == IPPROTO_ICMP)
-    {
-        upf_printk("upf: [n3] prepare icmp ping reply to request %pI4 -> %pI4", &ctx->ip4->saddr, &ctx->ip4->daddr);
-        if (-1 == prepare_icmp_echo_reply(ctx, ctx->ip4->daddr, ctx->ip4->saddr))
-            return XDP_ABORTED;
-
-        upf_printk("upf: [n3] send icmp ping reply %pI4 -> %pI4", &ctx->ip4->saddr, &ctx->ip4->daddr);
-        return UPF_DOWNLINK_IP4;
-    }
-
-    if(global_config.ip6_ra_support && ctx->ip6 && ctx->ip6->nexthdr == IPPROTO_ICMPV6)
-    {
-        const struct in6_addr rs_address = { .in6_u.u6_addr8 = {0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2}};
-        if(*((__u128*)ctx->ip6->daddr.s6_addr) == *((__u128*)rs_address.s6_addr))
-        {
-            const char *data_end = (const char *)(long)ctx->xdp_ctx->data_end;
-            struct icmp6hdr *icmp6 = (struct icmp6hdr *)(ctx->ip6 + 1);
-            if ((const char *)(icmp6 + 1) <= data_end) {
-                if(icmp6->icmp6_type == ICMPV6_ROUTER_SOLICITATION) {
-                    return UPF_ROUTER_SOLICITATION;
-                }
-            }
-        }
-    }
-
-    /*
-     *   Step 4: Route packet finally
-     */
-    if (ctx->ip4) {
-        if (!output) increment_counter(ctx->n3_n6_counter, tx_n6);
-        update_tos_ipv4(ctx->ip4, tos);
-        return route_ipv4(ctx, output);
-    } else if (ctx->ip6) {
-        if (!output) increment_counter(ctx->n3_n6_counter, tx_n6);
-        update_tos_ipv6(ctx->ip6, tos);
-        return route_ipv6(ctx, output);
-    }
-
-    return XDP_ABORTED;
+    if (!(far->action & FAR_BUFFER_RELEASE) || !(far->outer_header_creation & OHC_GTP_IP)) return XDP_DROP;
+    return send_to_gtp_tunnel(ctx, far, marking, 0);
 }
 
 static __always_inline enum xdp_action buffer_gtp_packet(struct packet_context *ctx, const struct pdr *pdr, const struct far_info *far) {
     if (!(far->action & FAR_BUFF)) return XDP_DROP;
     int uplink=ctx->source_interface==0 || (ctx->source_interface==3 && far->destination_interface_present &&
         (far->destination_interface==1 || far->destination_interface==2));
-    int marking=enforce_qers(pdr,ctx->tpdu_length,uplink);
-    if (marking<0) return XDP_DROP;
-    for (int i=0;i<URR_LIST_SIZE;i++) update_urr(pdr->urr_id[i],uplink?ctx->tpdu_length:0,uplink?0:ctx->tpdu_length);
+    int marker = ctx->gtp->message_type == GTPU_END_MARKER;
+    int marking;
+    if (marker) {
+        if (far->end_marker_suppressed) return XDP_DROP;
+        marking = end_marker_marking(pdr);
+    } else {
+        marking = enforce_qers(pdr, ctx->tpdu_length, uplink);
+        if (marking < 0) return XDP_DROP;
+        for (int i=0;i<URR_LIST_SIZE;i++) update_urr(pdr->urr_id[i],uplink?ctx->tpdu_length:0,uplink?0:ctx->tpdu_length);
+    }
     int action=buffer_admit(ctx,pdr,far,marking,uplink);
     if (action!=BUFFER_DIRECT) {
         if (action==UPF_BUFFER_PACKET) {
@@ -1060,6 +1004,7 @@ static __always_inline enum xdp_action buffer_gtp_packet(struct packet_context *
         return action;
     }
     if (!(far->action & FAR_BUFFER_RELEASE)) return XDP_DROP;
+    if (marker && !(far->outer_header_creation & OHC_GTP_IP)) return XDP_DROP;
     __u32 removal=pdr->outer_header_removal | ((__u32)pdr->outer_header_removal_present<<8) | ((__u32)pdr->gtp_extension_header_deletion<<16);
     return finish_gtp_forwarding(ctx,far,marking,removal,0);
 }
@@ -1080,16 +1025,16 @@ int upf_buffer_process_func(struct xdp_md *xdp) {
         .nr_flag=request->nr,.trace=request->trace,.source_interface=request->source_interface,.locally_generated=request->locally_generated};
     __u32 kind=request->kind;
     int protocol=parse_ethernet(&packet),action=XDP_ABORTED;
-    if ((kind==1 || kind==3) && protocol==ETH_P_IP) {
-        int transport=parse_ip4(&packet);
-        if (transport<0) BUFFER_RETURN(xdp,XDP_ABORTED);
-        if (kind==3) {
-            if (transport!=IPPROTO_UDP || parse_udp(&packet)!=GTP_UDP_PORT || parse_gtp(&packet)!=GTPU_G_PDU) BUFFER_RETURN(xdp,XDP_DROP);
-            action=buffer_gtp_packet(&packet,&request->pdr,far);
-        } else action=buffer_n6_packet(&packet,&request->pdr,far);
-    } else if (kind==2 && protocol==ETH_P_IPV6) {
-        if (parse_ip6(&packet)<0) BUFFER_RETURN(xdp,XDP_ABORTED);
-        action=buffer_n6_packet(&packet,&request->pdr,far);
+    if (kind == 3) {
+        int transport = protocol == ETH_P_IP ? parse_ip4(&packet) :
+                        protocol == ETH_P_IPV6 ? parse_ip6(&packet) : -1;
+        if (transport != IPPROTO_UDP || parse_udp(&packet) != GTP_UDP_PORT) BUFFER_RETURN(xdp,XDP_DROP);
+        int type = parse_gtp(&packet);
+        if (!packet.gtp || (type != GTPU_G_PDU && type != GTPU_END_MARKER)) BUFFER_RETURN(xdp,XDP_DROP);
+        action = buffer_gtp_packet(&packet, &request->pdr, far);
+    } else if ((kind == 1 && protocol == ETH_P_IP && parse_ip4(&packet) >= 0) ||
+               (kind == 2 && protocol == ETH_P_IPV6 && parse_ip6(&packet) >= 0)) {
+        action = buffer_n6_packet(&packet, &request->pdr, far);
     }
     if (action==UPF_ROUTER_SOLICITATION) {
         int continued=continue_router_solicitation(xdp,&packet);
@@ -1140,6 +1085,8 @@ int upf_ip_entrypoint_func(struct xdp_md *ctx) {
         .trace = 0};
 
     enum xdp_action action = process_packet(&context);
+    if (context.ip6 && (action == UPF_ERROR_INDICATION || action == UPF_SUPPORTED_EXTENSIONS))
+        action = XDP_DROP;
     if (action == UPF_ERROR_INDICATION)
         action = reply_gtp_control(&context, GTPU_ERROR_INDICATION);
     else if (action == UPF_ECHO_RESPONSE)

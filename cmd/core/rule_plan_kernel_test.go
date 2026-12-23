@@ -171,3 +171,58 @@ func TestXDPDuplicateURRCountsOnceAndFirstQERSelectsQFI(t *testing.T) {
 	}
 	t.Logf("one 1000-byte datagram, downlink volume=%d, QFI=%d", usage.DownlinkVolume, out[container+2]&0x3f)
 }
+
+func TestXDPVendorQCISelectsOnlyDSCP(t *testing.T) {
+	maps := ebpf.NewBpfObjects()
+	if err := maps.Load(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = maps.Close() })
+	conn, peer := PreparePfcpConnectionWithMockAndProfile(t, maps, config.UpfConfig{}, testHuaweiProfile)
+	old := config.Conf.Qci2DscpMapping
+	config.Conf.Qci2DscpMapping = map[string]int{"9": 32, "201": 187}
+	t.Cleanup(func() { config.Conf.Qci2DscpMapping = old })
+	// Huawei SPGW-C uses a one-byte outer header description and vendor
+	// enterprise 2011 IE 32785. QCI 201 and QFI 9 have equal low six bits.
+	req := message.NewSessionEstablishmentRequest(0, 1, ie.NewNodeIDFQDN("test"), ie.NewFSEID(42, net.ParseIP(peer), nil),
+		ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(2), ie.NewForwardingParameters(ie.NewDestinationInterface(0),
+			ie.New(ie.OuterHeaderCreation, []byte{0, 0, 0, 0, 200, 192, 0, 2, 30}))),
+		ie.NewCreateQER(ie.NewQERID(1), ie.NewGateStatus(0, 0), ie.NewVendorSpecificIE(32785, 2011, []byte{201})),
+		ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(1), ie.NewPDI(ie.NewSourceInterface(1), ie.NewUEIPAddress(6, "198.51.100.2", "", 0, 0)), ie.NewFARID(1), ie.NewQERID(1)))
+	reply, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, conn, req, peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsp := reply.(*message.SessionEstablishmentResponse)
+	if cause, _ := rsp.Cause.Cause(); cause != ie.CauseRequestAccepted {
+		t.Fatalf("setup cause %d", cause)
+	}
+	seid, err := rsp.UPFSEID.FSEID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := conn.GetAssociation(peer).Sessions[seid.SEID]
+	q := session.QERs[1].QerInfo
+	if session.Is5G || q.QFIPresent || q.Qfi != 0 || q.RQI != 0 || !q.DscpPresent || q.Dscp != 184 {
+		t.Fatalf("Is5G=%t QER=%+v", session.Is5G, q)
+	}
+	far := session.FARs[1]
+	far.InterfaceTypePresent, far.InterfaceType = true, ie.TGPPInterfaceTypeN3ForDataForwarding
+	if _, err := handoverMarkerQFIs(session, nil, 1, far); err == nil {
+		t.Fatal("QCI supplied a conditional End Marker QFI")
+	}
+	ether := &layers.Ethernet{SrcMAC: net.HardwareAddr{2, 0, 0, 0, 0, 1}, DstMAC: net.HardwareAddr{2, 0, 0, 0, 0, 2}, EthernetType: layers.EthernetTypeIPv4}
+	ip := &layers.IPv4{Version: 4, TTL: 64, TOS: 3, Protocol: layers.IPProtocolUDP, SrcIP: net.IP{198, 51, 100, 1}, DstIP: net.IP{198, 51, 100, 2}}
+	udp := &layers.UDP{SrcPort: 1234, DstPort: 4321}
+	if err := udp.SetNetworkLayerForChecksum(ip); err != nil {
+		t.Fatal(err)
+	}
+	buf := gopacket.NewSerializeBuffer()
+	if err := gopacket.SerializeLayers(buf, gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}, ether, ip, udp, gopacket.Payload(make([]byte, 32))); err != nil {
+		t.Fatal(err)
+	}
+	action, out, err := maps.UpfIpEntrypointFunc.Test(buf.Bytes())
+	if err != nil || action < 2 || len(out) < 52 || out[15] != 184 || out[42] != 0x30 || out[50]>>4 != 4 || out[51] != 3 {
+		t.Fatalf("QCI marking or unexpected GTP extension: action=%d out=%x error=%v", action, out, err)
+	}
+}

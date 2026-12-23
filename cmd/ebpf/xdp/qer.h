@@ -22,6 +22,7 @@ struct qer_info {
     __u8 qfi_present;
     __u8 rqi;
     __u8 dscp;
+    __u8 dscp_present;
     __u64 ul_maximum_bitrate;
     __u64 dl_maximum_bitrate;
     volatile __u64 ul_start;

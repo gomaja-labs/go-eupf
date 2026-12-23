@@ -33,63 +33,82 @@ static __always_inline int allow_gtp_error(void) {
     return __sync_val_compare_and_swap(next,before,now+10000000ULL)==before;
 }
 
-// TS 29.281 V19.2.0 clauses 5.1 and 5.2.1: validate the complete
-// UDP/GTP envelope and walk length-delimited extensions before using a TEID.
-static __noinline int parse_gtp(struct packet_context *ctx) {
-    struct gtpuhdr *gtp = (struct gtpuhdr *)ctx->data;
-    if ((const char *)(gtp + 1) > ctx->data_end || !ctx->udp || !ctx->ip4)
-        return -1;
+// Keep packet pointers local to the verifier frame. The caller reconstructs
+// the payload cursor from the checked length after the extension walk.
+struct gtp_metadata {
+    __u32 gtp_header_length;
+    __u32 tpdu_length;
+    __u8 qfi;
+    __u8 qfi_present;
+    __u8 psc_present;
+    __u8 unknown_extensions;
+};
+
+// TS 29.281 V19.2.0 clauses 5.1 and 5.2.1.
+__noinline int inspect_gtp(struct xdp_md *xdp, __u32 offset, struct gtp_metadata *result) {
+    if (!result || offset > 32767) return -1;
+    char *data = (void *)(long)xdp->data;
+    const char *data_end = (void *)(long)xdp->data_end;
+    __u64 bounded = offset;
+    asm volatile("" : "+r"(bounded));
+    bounded &= 0x7fff;
+    if (bounded > ETH_HLEN + 16424) return -1;
+    struct udphdr *udp = (void *)(data + bounded);
+    struct gtpuhdr *gtp = (void *)(udp+1);
+    if ((const char *)(gtp+1) > data_end) return -1;
     __u32 length = bounded_wire_length(gtp->message_length);
-    __u32 udp_length = bounded_wire_length(ctx->udp->len);
+    __u32 udp_length = bounded_wire_length(udp->len);
     if (gtp->version != 1 || !gtp->pt || udp_length != length + 16 ||
-        (const char *)(gtp + 1) + length > ctx->data_end)
+        (const char *)(gtp + 1) + length > data_end)
         return -1;
-    ctx->gtp = gtp;
     const char *end = (const char *)(gtp + 1) + length;
     char *cursor = (char *)(gtp + 1);
     __u8 next = 0;
     if (gtp->e || gtp->s || gtp->pn) {
         struct gtp_hdr_ext *opt = (void *)cursor;
-        if ((const char *)(opt + 1) > ctx->data_end || (const char *)(opt + 1) > end)
+        if ((const char *)(opt + 1) > data_end || (const char *)(opt + 1) > end)
             return -1;
         if (gtp->e) next = opt->next_ext;
         cursor += sizeof(*opt);
     }
     // Bound work on hostile chains; longer chains use the control/error path.
     for (int i = 0; i < 16 && next; i++) {
-        if (cursor + 4 > ctx->data_end || cursor + 4 > end) return -1;
+        if (cursor + 4 > data_end || cursor + 4 > end) return -1;
         __u64 span = (__u8)*cursor * 4;
         if (!span) return -1;
         char *after = cursor + span;
         asm volatile("" : "+r"(after));
-        if (after > ctx->data_end || after > end) return -1;
+        if (after > data_end || after > end) return -1;
         if (next == GTPU_EXT_TYPE_PDU_SESSION_CONTAINER) {
-            // TS 38.415 V19.1.0 figure 5.5.2.2-1: QFI is the low six bits.
-            ctx->qfi = cursor[2] & 0x3f;ctx->qfi_present=1;
+            result->psc_present = 1;
+            // TS 38.415 V19.2.0 §§5.5.3.1, 5.5.3.3. Only DL and UL
+            // session information define a QFI. Skip reserved formats.
+            if (((__u8)cursor[1] >> 4) <= PDU_SESSION_CONTAINER_PDU_TYPE_UL_PSU) {
+                result->qfi = cursor[2] & 0x3f;
+                result->qfi_present = 1;
+            }
         } else if (next & 0x80) {
             // TS 29.281 V19.2.0 figure 5.2.1-2: bits 10 require
             // comprehension only at an endpoint; bits 11 at every node.
-            ctx->unknown_extensions |= (next & 0x40) ? 2 : 1;
+            result->unknown_extensions |= (next & 0x40) ? 2 : 1;
         } else if (next & 0x40) {
-            ctx->unknown_extensions |= 4;
+            result->unknown_extensions |= 4;
         }
         next = (__u8)*(after - 1);
         cursor = after;
     }
     if (next) return -1;
-    ctx->gtp = gtp;
-    ctx->data = cursor;
-    ctx->gtp_header_length = cursor - (char *)gtp;
-    ctx->tpdu_length = end - cursor;
+    result->gtp_header_length = cursor - (char *)gtp;
+    result->tpdu_length = end - cursor;
     if (gtp->message_type == GTPU_G_PDU) {
         // Only IP PDU sessions are supported. Validate the entire T-PDU before
         // policy or accounting; optional GTP words are never subscriber bytes.
-        struct packet_context inner = { .data=cursor, .data_end=ctx->data_end, .xdp_ctx=ctx->xdp_ctx };
-        if (cursor + 1 > ctx->data_end || cursor + 1 > end) return -1;
+        struct packet_context inner = { .data=cursor, .data_end=data_end, .xdp_ctx=xdp };
+        if (cursor + 1 > data_end || cursor + 1 > end) return -1;
         __u8 version = (__u8)*cursor >> 4;
         if (version == 4) {
             struct iphdr *ip=(void *)cursor;
-            if ((const char *)(ip+1)>ctx->data_end || (const char *)(ip+1)>end) return -1;
+            if ((const char *)(ip+1)>data_end || (const char *)(ip+1)>end) return -1;
             // Fragments use the same intact kernel slow path as outer IP.
             if (ip->frag_off & bpf_htons(0x3fff)) return -3;
             if (parse_ip4(&inner) < 0 || inner.ip_end != end) return -1;
@@ -101,6 +120,29 @@ static __noinline int parse_gtp(struct packet_context *ctx) {
         } else return -1;
     }
     return gtp->message_type;
+}
+
+static __noinline int parse_gtp(struct packet_context *ctx) {
+    struct gtpuhdr *gtp = (void *)ctx->data;
+    if ((const char *)(gtp+1) > ctx->data_end || !ctx->udp) return -1;
+    __u32 offset = (char *)ctx->udp - (char *)ctx->eth;
+    if (ctx->ip6 && (!ctx->udp->check || gtp_udp6_checksum(ctx->xdp_ctx, offset) != 0)) return -1;
+    struct gtp_metadata result = {};
+    int type = inspect_gtp(ctx->xdp_ctx, offset, &result);
+    if (type < 0) return type;
+    __u64 length = result.gtp_header_length;
+    asm volatile("" : "+r"(length));
+    length &= 0x7fff;
+    if (length < sizeof(*gtp) || length > 16332 || ctx->data+length > ctx->data_end) return -1;
+    ctx->gtp = gtp;
+    ctx->data += length;
+    ctx->gtp_header_length = length;
+    ctx->tpdu_length = result.tpdu_length & 0xffff;
+    ctx->qfi = result.qfi;
+    ctx->qfi_present = result.qfi_present;
+    ctx->psc_present = result.psc_present;
+    ctx->unknown_extensions = result.unknown_extensions;
+    return type;
 }
 
 // TS 29.281 V19.2.0 clauses 7.2.2, 7.2.3, 7.3.1 and 8.2-8.5:
@@ -181,9 +223,9 @@ static __always_inline long remove_gtp_header(struct packet_context *ctx) {
         return -1;
     }
 
-    __u64 gtp_encap_size = ctx->ip4->ihl * 4 + sizeof(struct udphdr) + ctx->gtp_header_length;
+    __u64 gtp_encap_size = ctx->data - (char *)(ctx->eth+1);
     asm volatile("" : "+r"(gtp_encap_size));
-    if (gtp_encap_size < 36 || gtp_encap_size > 16400) return -1;
+    if (gtp_encap_size < 36 || gtp_encap_size > 32767) return -1;
 
     char *data = (char *)(long)ctx->xdp_ctx->data;
     const char *data_end = (const char *)(long)ctx->xdp_ctx->data_end;
@@ -275,124 +317,108 @@ static __always_inline void fill_gtp_ext_header_psc(struct gtp_hdr_ext_pdu_sessi
     gtp_ext->next_ext = 0;
 }
 
-static __always_inline __u32 add_gtp_over_ip4_headers(struct packet_context *ctx, int saddr, int daddr, __u8 tos, __u8 qfi, int teid, __u8 use_gtp_ext) {
+#define OHC_GTP_IP (OHC_GTP_U_UDP_IPv4 | OHC_GTP_U_UDP_IPv6)
 
-    static const size_t gtp_full_hdr_base_size = sizeof(struct gtpuhdr);
-    static const size_t gtp_encap_base_size = sizeof(struct iphdr) + sizeof(struct udphdr) + gtp_full_hdr_base_size;
-
-    static const size_t gtp_ext_hdr_size = sizeof(struct gtp_hdr_ext) + sizeof(struct gtp_hdr_ext_pdu_session_container);
-    static const size_t gtp_full_hdr_ext_size = sizeof(struct gtpuhdr) + gtp_ext_hdr_size;
-    static const size_t gtp_encap_ext_size = sizeof(struct iphdr) + sizeof(struct udphdr) + gtp_full_hdr_ext_size;
-
-    size_t gtp_encap_size = gtp_encap_base_size;
-    size_t gtp_full_hdr_size = gtp_full_hdr_base_size;
-
-    if(use_gtp_ext) {
-        gtp_encap_size = gtp_encap_ext_size;
-        gtp_full_hdr_size = gtp_full_hdr_ext_size;
-    }
-
-// #ifdef NO_GTP_EXTENTION 
-//     static const size_t gtp_full_hdr_size = sizeof(struct gtpuhdr);
-//     static const size_t gtp_encap_size = sizeof(struct iphdr) + sizeof(struct udphdr) + gtp_full_hdr_size;
-// #else
-    
-//     static const size_t gtp_full_hdr_size = sizeof(struct gtpuhdr) + gtp_ext_hdr_size;
-//     static const size_t gtp_encap_size = sizeof(struct iphdr) + sizeof(struct udphdr) + gtp_full_hdr_size;
-// #endif
-
-    // int ip_packet_len = (ctx->xdp_ctx->data_end - ctx->xdp_ctx->data) - sizeof(*eth);
-    int ip_packet_len = 0;
-    if (ctx->ip4)
-        ip_packet_len = bounded_wire_length(ctx->ip4->tot_len);
-    else if (ctx->ip6)
-        ip_packet_len = bounded_wire_length(ctx->ip6->payload_len) + sizeof(struct ipv6hdr);
-    else
-        return -1;
-
-    int result = bpf_xdp_adjust_head(ctx->xdp_ctx, (__s32)-gtp_encap_size);
-    if (result)
-        return -1;
-
-    char *data = (char *)(long)ctx->xdp_ctx->data;
-    const char *data_end = (const char *)(long)ctx->xdp_ctx->data_end;
-
-    struct ethhdr *orig_eth = (struct ethhdr *)(data + gtp_encap_size);
-    if ((const char *)(orig_eth + 1) > data_end)
-        return -1;
-
-    struct ethhdr *eth = (struct ethhdr *)data;
-    __builtin_memcpy(eth, orig_eth, sizeof(*eth));
-    eth->h_proto = bpf_htons(ETH_P_IP);
-
-    struct iphdr *ip = (struct iphdr *)(eth + 1);
-    if ((const char *)(ip + 1) > data_end)
-        return -1;
-
-    /* Add the outer IP header */
-    fill_ip_header(ip, saddr, daddr, tos, ip_packet_len + gtp_encap_size);
-
-    /* Add the UDP header */
-    struct udphdr *udp = (struct udphdr *)(ip + 1);
-    if ((const char *)(udp + 1) > data_end)
-        return -1;
-
-    fill_udp_header(udp, GTP_UDP_PORT, ip_packet_len + sizeof(*udp) + gtp_full_hdr_size);
-    udp->source = gtp_tunnel_source_port(teid);
-
-    /* Add the GTP header */
-    struct gtpuhdr *gtp = (struct gtpuhdr *)(udp + 1);
-    if ((const char *)(gtp + 1) > data_end)
-        return -1;
-
-    if(use_gtp_ext)
-    {
-        fill_gtp_header(gtp, 1, teid, gtp_ext_hdr_size + ip_packet_len);
-
-        /* Add the GTP ext header */
-        struct gtp_hdr_ext *gtp_ext = (struct gtp_hdr_ext *)(gtp + 1);
-        if ((const char *)(gtp_ext + 1) > data_end)
-            return -1;
-
-        fill_gtp_ext_header(gtp_ext);
-
-        /* Add the GTP PDU session container header */
-        struct gtp_hdr_ext_pdu_session_container *gtp_psc = (struct gtp_hdr_ext_pdu_session_container *)(gtp_ext + 1);
-        if ((const char *)(gtp_psc + 1) > data_end)
-            return -1;
-
-        fill_gtp_ext_header_psc(gtp_psc, qfi, PDU_SESSION_CONTAINER_PDU_TYPE_DL_PSU);
+// Allocate a new IP header and optionally UDP/GTP. On a relay between
+// address families the UDP datagram stays in place, including its options.
+static __always_inline int prepare_tunnel_header(struct packet_context *ctx, int ipv6,
+                                                int shift, __u32 udp_len, __u8 ttl) {
+    if (udp_len > 65535 || (!ipv6 && udp_len > 65515)) return -1;
+    struct ethhdr original = *ctx->eth;
+    if (bpf_xdp_adjust_head(ctx->xdp_ctx, shift)) return -1;
+    char *data = (void *)(long)ctx->xdp_ctx->data;
+    const char *end = (void *)(long)ctx->xdp_ctx->data_end;
+    struct ethhdr *eth = (void *)data;
+    if ((const char *)(eth+1) > end) return -1;
+    *eth = original;
+    eth->h_proto = ipv6 ? bpf_htons(ETH_P_IPV6) : bpf_htons(ETH_P_IP);
+    struct udphdr *udp;
+    ctx->ip4 = 0;
+    ctx->ip6 = 0;
+    if (ipv6) {
+        struct ipv6hdr *ip = (void *)(eth+1);
+        if ((const char *)(ip+1) > end) return -1;
+        __builtin_memset(ip, 0, sizeof(*ip));
+        ip->version = 6;
+        ip->hop_limit = ttl;
+        ip->nexthdr = IPPROTO_UDP;
+        ip->payload_len = bpf_htons(udp_len);
+        ctx->ip6 = ip;
+        udp = (void *)(ip+1);
     } else {
-        fill_gtp_header(gtp, 0, teid, ip_packet_len);
+        struct iphdr *ip = (void *)(eth+1);
+        if ((const char *)(ip+1) > end) return -1;
+        fill_ip_header(ip, 0, 0, 0, udp_len + sizeof(*ip));
+        ip->ttl = ttl;
+        ctx->ip4 = ip;
+        udp = (void *)(ip+1);
     }
-
-    ip->check = ipv4_csum(ip, sizeof(*ip));
-
-    /* TODO: implement UDP csum which pass ebpf verifier checks successfully */
-    // cs = 0;
-    // const void* udp_start = (void*)udp;
-    // const __u16 udp_len = bpf_htons(udp->len);
-    // ipv4_l4_csum(udp, udp_len, &cs, ip);
-    // udp->check = cs;
-
-    /* Update packet pointers */
-    ctx->decapsulated = 0;
-    context_set_ip4(ctx, (char *)(long)ctx->xdp_ctx->data, (const char *)(long)ctx->xdp_ctx->data_end, eth, ip, udp, gtp);
+    struct gtpuhdr *gtp = (void *)(udp+1);
+    if ((const char *)(gtp+1) > end) return -1;
+    ctx->data = data;
+    ctx->data_end = end;
+    ctx->eth = eth;
+    ctx->udp = udp;
+    ctx->gtp = gtp;
     return 0;
 }
 
-static __always_inline void update_gtp_tunnel(struct packet_context *ctx, int srcip, int dstip, __u8 tos, int teid) {
+// Check IPv4 options in a separate verifier frame. The outer header
+// always starts after the Ethernet header, including after a head shift.
+__noinline int tunnel_ipv4_checksum(struct xdp_md *xdp) {
+    struct iphdr *ip = (void *)((long)xdp->data + ETH_HLEN);
+    const char *end = (void *)(long)xdp->data_end;
+    if ((const char *)(ip+1) > end) return -1;
+    return ipv4_header_checksum(ip, end);
+}
 
-    ctx->gtp->teid = bpf_htonl(teid);
-    ctx->udp->source = gtp_tunnel_source_port(teid);
-    ctx->ip4->saddr = srcip;
-    ctx->ip4->daddr = dstip;
-    ctx->ip4->check = 0;
-    ctx->ip4->check = ipv4_header_checksum(ctx->ip4, ctx->data_end);
+// Complete both new and relayed headers after any GTP extension changes.
+static __always_inline int update_gtp_tunnel(struct packet_context *ctx, const struct far_info *far,
+                                            __u8 traffic_class, int n3) {
+    ctx->gtp->teid = bpf_htonl(far->teid);
+    ctx->udp->source = gtp_tunnel_source_port(far->teid);
     ctx->udp->check = 0;
-    /* TODO: Implement UDP csum:
-     * cs = 0;
-     * ipv4_l4_csum(udp, sizeof(*udp), &cs, iph);
-     * udp->check = cs;
-     */
+    ctx->decapsulated = 0;
+    if (ctx->ip4) {
+        ctx->ip4->saddr = n3 ? global_config.n3_ipv4_address : global_config.n9_ipv4_address;
+        ctx->ip4->daddr = far->remoteip;
+        ctx->ip4->tos = traffic_class;
+        ctx->ip4->check = 0;
+        ctx->ip4->check = tunnel_ipv4_checksum(ctx->xdp_ctx);
+    } else {
+        if (!ctx->ip6) return -1;
+        const __u8 *src = n3 ? global_config.n3_ipv6_address : global_config.n9_ipv6_address;
+        __builtin_memcpy(&ctx->ip6->saddr, src, 16);
+        __builtin_memcpy(&ctx->ip6->daddr, far->remoteip6, 16);
+        update_tos_ipv6(ctx->ip6, traffic_class);
+        int sum = gtp_udp6_checksum(ctx->xdp_ctx, (char *)ctx->udp-(char *)ctx->eth);
+        if (sum < 0) return -1;
+        ctx->udp->check = sum ? sum : 0xffff;
+    }
+    return 0;
+}
+
+static __always_inline int add_gtp_headers(struct packet_context *ctx, const struct far_info *far, __u16 marking) {
+    if (!(far->outer_header_creation & OHC_GTP_IP)) return -1;
+    __u8 tc = tunnel_class(far, ENCAPSULATE, marking, packet_class(ctx), 0);
+    int ipv6 = far->outer_header_creation == OHC_GTP_U_UDP_IPv6;
+    int ext = ctx->nr_flag && (marking & MARK_QFI_PRESENT);
+    __u32 inner;
+    if (ctx->ip4) inner = bounded_wire_length(ctx->ip4->tot_len);
+    else if (ctx->ip6) inner = bounded_wire_length(ctx->ip6->payload_len) + sizeof(struct ipv6hdr);
+    else return -1;
+    __u32 extra = ext ? sizeof(struct gtp_hdr_ext) + sizeof(struct gtp_hdr_ext_pdu_session_container) : 0;
+    __u32 headers = sizeof(struct udphdr) + sizeof(struct gtpuhdr) + extra;
+    int shift = headers + (ipv6 ? sizeof(struct ipv6hdr) : sizeof(struct iphdr));
+    if (prepare_tunnel_header(ctx, ipv6, -shift, inner + headers, 64)) return -1;
+    fill_udp_header(ctx->udp, GTP_UDP_PORT, inner + headers);
+    fill_gtp_header(ctx->gtp, ext, far->teid, inner + extra);
+    if (ext) {
+        struct gtp_hdr_ext *opt = (void *)(ctx->gtp+1);
+        struct gtp_hdr_ext_pdu_session_container *psc = (void *)(opt+1);
+        if ((const char *)(psc+1) > ctx->data_end) return -1;
+        fill_gtp_ext_header(opt);
+        fill_gtp_ext_header_psc(psc, marking & 0x7f, PDU_SESSION_CONTAINER_PDU_TYPE_DL_PSU);
+    }
+    return update_gtp_tunnel(ctx, far, tc, 1);
 }

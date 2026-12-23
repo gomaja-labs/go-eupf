@@ -49,9 +49,8 @@ type PfcpProfile interface {
 	// ParseSubscriberData extracts IMSI and MSISDN from enterprise-specific
 	// IEs if the profile supports them. Returns empty strings otherwise.
 	ParseSubscriberData(ieArr []*ie.IE) (imsi, msisdn string)
-	// ParseQFI extracts the QoS Flow Identifier from a QER IE. Returns false
-	// if the QFI could not be determined.
-	ParseQFI(qer *ie.IE) (uint8, bool)
+	// ParseQFI distinguishes a 5GS flow identifier from a local EPC marking key.
+	ParseQFI(qer *ie.IE) ParsedQFI
 
 	// NodeID encodes a Node ID IE for every PFCP message that carries one
 	// (Association Setup/Update, Session Establishment Response, etc.).
@@ -129,19 +128,22 @@ func (DefaultProfile) ParseSubscriberData(ieArr []*ie.IE) (imsi, msisdn string) 
 	return "", ""
 }
 
-func (DefaultProfile) ParseQFI(qer *ie.IE) (uint8, bool) {
-	qfiIE, _, err := qerQFI(qer)
-	if err != nil {
-		return 0, false
-	}
-	if qer.Type == ie.UpdateQER && isNullIE(qfiIE) {
-		return 0, true
-	}
-	qfi, err := qfiIE.QFI()
-	if err != nil {
-		return 0, false
-	}
-	return qfi, true
+type QFIKind uint8
+
+const (
+	QFIAbsent QFIKind = iota
+	QFIClear
+	QFIStandard
+	QFIVendorQCI
+)
+
+type ParsedQFI struct {
+	Value uint8
+	Kind  QFIKind
+}
+
+func (DefaultProfile) ParseQFI(qer *ie.IE) ParsedQFI {
+	return parseQFI(qer, false)
 }
 
 func (DefaultProfile) NodeID(nodeID string) *ie.IE {
@@ -174,7 +176,7 @@ func (DefaultProfile) UsageReportADCVendorIEs(sdfFilter string) []*ie.IE {
 
 // HuaweiProfile implements the Huawei SPGW-C PFCP dialect. It uses Huawei's
 // Outer Header Creation encoding, enterprise-specific IEs for subscriber data
-// and QFI, Huawei Node ID format, session-level URR sequence numbering, and a
+// and QCI, Huawei Node ID format, session-level URR sequence numbering, and a
 // vendor-specific IE in usage reports.
 type HuaweiProfile struct {
 	S1UAddress  string
@@ -223,21 +225,34 @@ func (h HuaweiProfile) ParseSubscriberData(ieArr []*ie.IE) (imsi, msisdn string)
 	return imsi, msisdn
 }
 
-func (h HuaweiProfile) ParseQFI(qer *ie.IE) (uint8, bool) {
-	qfiIE, extensions, err := qerQFI(qer)
+func (HuaweiProfile) ParseQFI(qer *ie.IE) ParsedQFI {
+	return parseQFI(qer, true)
+}
+
+func parseQFI(qer *ie.IE, huawei bool) ParsedQFI {
+	field, extensions, err := qerQFI(qer)
 	if err != nil {
-		return 0, false
+		return ParsedQFI{}
 	}
-	if qer.Type == ie.UpdateQER && isNullIE(qfiIE) {
-		return 0, true
+	// TS 29.244 V20.2.0 §5.6.3. An explicit removal also wins over a
+	// vendor extension in the same update.
+	if field != nil {
+		if qer.Type == ie.UpdateQER && isNullIE(field) {
+			return ParsedQFI{Kind: QFIClear}
+		}
+		if value, err := field.QFI(); err == nil {
+			return ParsedQFI{Value: value, Kind: QFIStandard}
+		}
+		return ParsedQFI{}
 	}
-	if qfi, err := qfiIE.QFI(); err == nil {
-		return qfi, true
+	// TS 29.281 V19.2.0 §5.2.2.7. Huawei enterprise 2011 IE 32785
+	// selects an EPC marking only. Preserve all eight QCI bits.
+	if huawei {
+		if i := findEnterpriseSpecificIEindex(extensions, 32785, 2011); i >= 0 && len(extensions[i].Payload) > 0 {
+			return ParsedQFI{Value: extensions[i].Payload[0], Kind: QFIVendorQCI}
+		}
 	}
-	if index := findEnterpriseSpecificIEindex(extensions, 32785, 2011); index != -1 && len(extensions[index].Payload) > 0 {
-		return extensions[index].Payload[0], true
-	}
-	return 0, false
+	return ParsedQFI{}
 }
 
 func qerQFI(qer *ie.IE) (*ie.IE, []*ie.IE, error) {

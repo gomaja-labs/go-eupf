@@ -463,7 +463,7 @@ func TestProtocolNullOptionalRuleValues(t *testing.T) {
 			session := NewSession(11, 22, "", "", false)
 			session.NewQer(1, 31, ebpf.QerInfo{GateStatusUL: 1, GateStatusDL: 1, MaxBitrateUL: 1000, MaxBitrateDL: 2000, Qfi: 3})
 			session.NewUrr(1, 41, ebpf.UrrInfo{VolumeThreshold: 1000})
-			session.NewFar(1, 51, ebpf.FarInfo{Action: 2, OuterHeaderCreation: 1, Teid: 10, RemoteIP: 42, TransportLevelMarking: 255})
+			session.NewFar(1, 51, ebpf.FarInfo{Action: 2, OuterHeaderCreation: 1, Teid: 10, RemoteIP: 42, Dscp: 0x0, DscpPresent: true})
 			association.Sessions[11] = session
 			conn.NodeAssociations["127.0.0.1"] = association
 			var rule *ie.IE
@@ -498,7 +498,7 @@ func TestProtocolNullOptionalRuleValues(t *testing.T) {
 				}
 			case "far":
 				info := session.FARs[1].FarInfo
-				if info.OuterHeaderCreation != 0 || info.Teid != 0 || info.RemoteIP != 0 || info.TransportLevelMarking != 0 || info.Action != 2 {
+				if info.OuterHeaderCreation != 0 || info.Teid != 0 || info.RemoteIP != 0 || info.DscpPresent || info.Dscp != 0 || info.Action != 2 {
 					t.Fatalf("FAR values retained or action changed: %+v", info)
 				}
 			}
