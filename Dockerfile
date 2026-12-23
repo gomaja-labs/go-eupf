@@ -51,7 +51,7 @@ RUN go mod download
 COPY --chown=build:build cli cli
 RUN CGO_ENABLED=0 go build -o bin/eupf ./cli/app
 
-FROM alpine:3.24.4 AS cli
+FROM alpine:3.25.1 AS cli
 RUN apk upgrade --no-cache \
     && apk add --no-cache bash bash-completion
 WORKDIR /root
@@ -61,7 +61,7 @@ RUN ./eupf completion bash > /usr/share/bash-completion/completions/eupf \
     && echo 'source /usr/share/bash-completion/bash_completion' >> /root/.bashrc
 CMD ["bash", "-c", "while true; do sleep 60; done"]
 
-FROM alpine:3.24.4 AS runtime
+FROM alpine:3.25.1 AS runtime
 LABEL org.opencontainers.image.source="https://github.com/gomaja-labs/go-eupf"
 COPY --from=builder /app/bin/ /app/bin/
 COPY --from=builder /app/cmd/docs/swagger.* /app/
