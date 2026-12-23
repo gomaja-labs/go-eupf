@@ -6,6 +6,7 @@ import (
 )
 
 var (
+	bufferCycleFailures    = promauto.NewCounterVec(prometheus.CounterOpts{Name: "upf_buffer_cycle_failures_total", Help: "Buffer cycles canceled by session-local failures"}, []string{"reason"})
 	bufferRetainedPackets  = promauto.NewGauge(prometheus.GaugeOpts{Name: "upf_buffer_retained_packets", Help: "Packets retained in the admission ring or application storage until acknowledgement"})
 	bufferDiscardedPackets = promauto.NewCounterVec(prometheus.CounterOpts{Name: "upf_buffer_discarded_packets_total", Help: "Buffering packets discarded by overflow, expiry, cancellation or removed ingress"}, []string{"reason"})
 )

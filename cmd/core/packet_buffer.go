@@ -66,7 +66,8 @@ type bufferCycle struct {
 	grace                                                   <-chan struct{}
 	ready                                                   bool
 	ioDone                                                  <-chan struct{}
-	failedAt                                                time.Time
+	discard                                                 bool
+	sendFailedAt, controlFailedAt                           time.Time
 	drainStarted, drainReady, bufferedUntil, bufferedCutoff time.Time
 	bufferedBAR, bufferedInfinite                           bool
 }
@@ -369,7 +370,7 @@ func (buffering *PacketBuffering) noteQueued(owner *bufferOwner) {
 	}
 	owner.noticeReady = false
 	for _, cycle := range owner.cycles {
-		if cycle == nil || cycle.canceled {
+		if cycle == nil || cycle.canceled || cycle.discard {
 			continue
 		}
 		for range 65 {
@@ -575,9 +576,10 @@ func (buffering *PacketBuffering) serviceOwner(owner *bufferOwner, now time.Time
 		if cycle.draining && !cycle.canceled && !owner.canceled && !cycle.ready && bufferGraceDone(cycle.grace) {
 			_, err := buffering.plane.BufferControl(ebpf.BufferCommand{SessionID: owner.session.LocalSEID, Cookie: cycle.cookie, Lane: cycle.lane, Operation: 1, Mode: ebpf.BufferDrain, Ready: 1})
 			if err != nil {
-				buffering.ioFailure(cycle, now, err)
+				buffering.controlFailure(cycle, now, err)
 				continue
 			}
+			cycle.controlFailedAt = time.Time{}
 			cycle.ready = true
 			cycle.drainReady = time.Now()
 		}
@@ -591,14 +593,14 @@ func (buffering *PacketBuffering) serviceOwner(owner *bufferOwner, now time.Time
 				if !canDiscard {
 					break
 				}
-			} else if !packet.sent && !buffering.packetExpired(owner, cycle, packet, now) {
+			} else if !cycle.discard && !packet.sent && !buffering.packetExpired(owner, cycle, packet, now) {
 				break
 			}
 			buffering.mu.Lock()
 			_, err := buffering.complete(ebpf.BufferCommand{SessionID: owner.session.LocalSEID, Cookie: cycle.cookie, Lane: cycle.lane, Sequence: packet.record.Sequence, Downlink: packet.record.Downlink})
 			if err != nil {
 				buffering.mu.Unlock()
-				buffering.ioFailure(cycle, now, fmt.Errorf("complete admitted buffer: %w", err))
+				buffering.controlFailure(cycle, now, fmt.Errorf("complete admitted buffer: %w", err))
 				break
 			}
 			// Only acknowledged removals contribute. A successful hand-over
@@ -606,7 +608,7 @@ func (buffering *PacketBuffering) serviceOwner(owner *bufferOwner, now time.Time
 			reason := packet.discardReason
 			if !packet.sent {
 				reason = "expiry"
-				if owner.canceled || cycle.canceled {
+				if owner.canceled || cycle.canceled || cycle.discard {
 					reason = "cancellation"
 				}
 			}
@@ -621,7 +623,7 @@ func (buffering *PacketBuffering) serviceOwner(owner *bufferOwner, now time.Time
 					owner.discardIngress++
 				}
 			}
-			cycle.failedAt = time.Time{}
+			cycle.controlFailedAt = time.Time{}
 			index := cycle.head
 			cycle.head = packet.next
 			cycle.completed = packet.record.Sequence
@@ -833,11 +835,11 @@ func waitBufferIO(owner *bufferOwner) {
 	}
 }
 
-func (buffering *PacketBuffering) ioFailure(cycle *bufferCycle, now time.Time, err error) {
-	if cycle.failedAt.IsZero() {
-		cycle.failedAt = now
+func (buffering *PacketBuffering) controlFailure(cycle *bufferCycle, now time.Time, err error) {
+	if cycle.controlFailedAt.IsZero() {
+		cycle.controlFailedAt = now
 	}
-	if now.Sub(cycle.failedAt) >= 3*time.Second {
+	if now.Sub(cycle.controlFailedAt) >= 3*time.Second {
 		buffering.fail(err)
 	}
 }
@@ -854,7 +856,7 @@ func (buffering *PacketBuffering) serviceOutput(owner *bufferOwner) {
 		var index uint32
 		if owner.active && !owner.canceled && !owner.released {
 			for _, cycle := range owner.cycles {
-				if cycle == nil || !cycle.draining || !cycle.ready || cycle.canceled || cycle.head == noBufferedPacket {
+				if cycle == nil || !cycle.draining || !cycle.ready || cycle.canceled || cycle.discard || cycle.head == noBufferedPacket {
 					continue
 				}
 				packet := &buffering.entries[cycle.head]
@@ -881,16 +883,13 @@ func (buffering *PacketBuffering) serviceOutput(owner *bufferOwner) {
 			conn.stateMu.Unlock()
 			return
 		}
-		current := owner.association.Sessions[owner.session.LocalSEID]
-		if current == nil || current.buffers == nil || current.buffers.owner != owner || current.buffers.cycles[chosen.farID] != chosen {
+		current := owner.currentDrain(chosen)
+		if current == nil {
+			buffering.cancelSupersededDrain(owner, chosen)
 			conn.stateMu.Unlock()
 			return
 		}
 		far := current.FARs[chosen.farID]
-		if far.FarInfo.Action&2 == 0 || far.FarInfo.BufferCookie != chosen.cookie {
-			conn.stateMu.Unlock()
-			return
-		}
 		record := buffering.entries[index].record
 		done := make(chan struct{})
 		chosen.ioDone = done
@@ -918,9 +917,18 @@ func (buffering *PacketBuffering) serviceOutput(owner *bufferOwner) {
 				} else if rendered.Action <= 1 {
 					packet.discardReason = "cancellation"
 				}
-				chosen.failedAt = time.Time{}
-			} else if err != nil {
-				buffering.ioFailure(chosen, time.Now(), err)
+				chosen.sendFailedAt = time.Time{}
+			} else if err != nil && chosen.draining && !chosen.canceled && !owner.canceled && !chosen.discard {
+				now := time.Now()
+				if chosen.sendFailedAt.IsZero() {
+					chosen.sendFailedAt = now
+				} else if now.Sub(chosen.sendFailedAt) >= 3*time.Second {
+					// Complete unsent records as discards. The final ACK opens
+					// ordinary forwarding and allows the guard to retire.
+					chosen.discard = true
+					bufferCycleFailures.WithLabelValues("send").Inc()
+					log.Warn().Err(err).Uint64("seid", owner.session.LocalSEID).Uint32("far", chosen.farID).Msg("Cancel buffered output after sustained send failures")
+				}
 			}
 		}
 		chosen.ioDone = nil

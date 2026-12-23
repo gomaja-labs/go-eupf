@@ -32,6 +32,22 @@ func invalidRequestIE(typ ie.IEType, err error) *requestIEError {
 	return &requestIEError{cause, typ, err}
 }
 
+// TS 29.244 V20.2.0 §§8.2.37 and 7.6.8: a present CP F-SEID must
+// advertise at least one address, including when changing a session.
+func parseCPFSEID(value *ie.IE) (*ie.FSEIDFields, *requestIEError) {
+	if value == nil {
+		return nil, &requestIEError{ie.CauseMandatoryIEMissing, ie.FSEID, ie.ErrIENotFound}
+	}
+	fields, err := value.FSEID()
+	if err != nil {
+		return nil, invalidRequestIE(ie.FSEID, err)
+	}
+	if !fields.HasIPv4() && !fields.HasIPv6() {
+		return nil, invalidRequestIE(ie.FSEID, errors.New("CP F-SEID has no address"))
+	}
+	return fields, nil
+}
+
 type requiredIE struct {
 	typ   ie.IEType
 	value *ie.IE
@@ -50,7 +66,9 @@ func requireIEs(fields ...requiredIE) *requestIEError {
 		case ie.RecoveryTimeStamp:
 			_, err = field.value.RecoveryTimeStamp()
 		case ie.FSEID:
-			_, err = field.value.FSEID()
+			if _, failure := parseCPFSEID(field.value); failure != nil {
+				return failure
+			}
 		case ie.PDRID:
 			_, err = field.value.PDRID()
 		case ie.Precedence:
@@ -251,6 +269,11 @@ func validateIncomingRequest(msg message.Message) *requestIEError {
 		}
 		lists = [][]*ie.IE{request.CreatePDR, request.CreateFAR, request.CreateQER, request.CreateURR, {request.CreateBAR}}
 	case *message.SessionModificationRequest:
+		if request.CPFSEID != nil {
+			if _, failure := parseCPFSEID(request.CPFSEID); failure != nil {
+				return failure
+			}
+		}
 		lists = [][]*ie.IE{request.CreatePDR, request.UpdatePDR, request.RemovePDR, request.CreateFAR, request.UpdateFAR, request.RemoveFAR, request.CreateQER, request.UpdateQER, request.RemoveQER, request.CreateURR, request.UpdateURR, request.RemoveURR, {request.CreateBAR, request.UpdateBAR, request.RemoveBAR}}
 	}
 	for _, list := range lists {

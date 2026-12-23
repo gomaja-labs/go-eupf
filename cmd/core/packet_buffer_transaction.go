@@ -88,7 +88,7 @@ func (plan *packetBufferPlan) begin(conn *PfcpConnection, tx ebpf.RuleTransactio
 		plan.owner = nil
 		return nil
 	}
-	if owner.canceled || owner.released {
+	if owner.canceled && plan.kind != deleteSessionMutation || owner.released {
 		return errors.New("buffering lifetime is retiring")
 	}
 	if after.buffers.revision == math.MaxUint64 {
@@ -103,7 +103,7 @@ func (plan *packetBufferPlan) begin(conn *PfcpConnection, tx ebpf.RuleTransactio
 	barRemoved := plan.before != nil && plan.before.bar != nil && after.bar == nil
 	for farID, cycle := range plan.before.buffers.cycles {
 		far, exists := after.FARs[farID]
-		canceled := plan.drop || plan.kind == deleteSessionMutation || !exists || far.FarInfo.Action&6 == 0
+		canceled := cycle.discard || plan.drop || plan.kind == deleteSessionMutation || !exists || far.FarInfo.Action&6 == 0
 		if barRemoved && plan.before.FARs[farID].BARID != nil {
 			canceled = true
 		}
@@ -307,6 +307,7 @@ func (plan *packetBufferPlan) finish(conn *PfcpConnection, committed, terminal b
 		}
 		for _, cycle := range plan.hold {
 			cycle.draining, cycle.ready = false, false
+			cycle.sendFailedAt = time.Time{}
 			cycle.drainStarted = time.Time{}
 			cycle.drainReady = time.Time{}
 		}

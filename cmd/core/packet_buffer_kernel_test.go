@@ -257,6 +257,12 @@ func publishPacketBufferFixture(t *testing.T) (*ebpf.BpfObjects, *PacketBufferin
 func publishPacketBufferFixtureOptions(t *testing.T, options BufferingOptions) (*ebpf.BpfObjects, *PacketBuffering, *PfcpConnection, *NodeAssociation, *Session, *net.UDPConn) {
 	t.Helper()
 	plane, buffering, conn, assoc, session, peer := packetBufferFixtureOptions(t, options)
+	publishBufferSession(t, conn, assoc, session, net.IP{198, 51, 100, 2})
+	return plane, buffering, conn, assoc, session, peer
+}
+
+func publishBufferSession(t *testing.T, conn *PfcpConnection, assoc *NodeAssociation, session *Session, destination net.IP) {
+	t.Helper()
 	conn.stateMu.Lock()
 	defer conn.stateMu.Unlock()
 	if err := conn.ResourceManager.AdmitSession(session.LocalSEID); err != nil {
@@ -283,14 +289,14 @@ func publishPacketBufferFixtureOptions(t *testing.T, options BufferingOptions) (
 		t.Fatal(err)
 	}
 	farID := uint32(1)
-	session.PDRs[9] = SPDRInfo{FARID: &farID, PdrID: 9, Ipv4: net.IP{198, 51, 100, 2}, SourceInterface: 1, PdrInfo: ebpf.PdrInfo{SessionID: 11, PdrID: 9, NRFlag: true}}
+	session.PDRs[9] = SPDRInfo{FARID: &farID, PdrID: 9, Ipv4: destination, SourceInterface: 1, PdrInfo: ebpf.PdrInfo{SessionID: session.LocalSEID, PdrID: 9, NRFlag: true}}
 	if err := conn.rebindSessionRules(session); err != nil {
 		t.Fatal(err)
 	}
 	if err := finish(true); err != nil {
 		t.Fatal(err)
 	}
-	return plane, buffering, conn, assoc, session, peer
+	assoc.Sessions[session.LocalSEID] = session
 }
 
 func TestDownlinkDropResponseCancelsActualAdmittedPackets(t *testing.T) {
