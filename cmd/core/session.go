@@ -32,7 +32,7 @@ type Session struct {
 	urrGeneration         uint64
 	LocalSEID             uint64
 	RemoteSEID            uint64
-	CPFSEIDIPv4           net.IP // TS 29.244 V20.1.0 clause 4.3.2: session request destination.
+	CPFSEIDIPv4           net.IP // TS 29.244 V20.2.0 clause 4.3.2: session request destination.
 	CPFSEIDIPv6           net.IP
 	IMSI                  string
 	MSISDN                string
@@ -102,9 +102,9 @@ type SQerInfo struct {
 
 type SUrrInfo struct {
 	// generation identifies one Create URR lifetime, across counter-slot swaps.
-	// TS 29.244 V20.1.0 clause 5.2.2.3.1 retains dissociated URRs.
+	// TS 29.244 V20.2.0 clause 5.2.2.3.1 retains dissociated URRs.
 	generation uint64
-	// TS 29.244 V20.1.0 tables 7.5.8.3-1, 7.5.5.2-1 and 7.5.7.2-1:
+	// TS 29.244 V20.2.0 tables 7.5.8.3-1, 7.5.5.2-1 and 7.5.7.2-1:
 	// retain the measurement window and any earlier undelivered window.
 	windowStart, unreportedStart         time.Time
 	UnreportedUplink, UnreportedDownlink uint64
@@ -230,7 +230,7 @@ func (s *Session) IsSessionTraced() bool {
 	return s.Traced
 }
 
-// TS 29.244 V20.1.0 clause 6.3.3.3 removes rule references as well as rules.
+// TS 29.244 V20.2.0 clause 6.3.3.3 removes rule references as well as rules.
 func removeSessionRuleReferences(session *Session, kind string, ruleID, slot uint32) {
 	for id, pdr := range session.PDRs {
 		switch kind {

@@ -24,7 +24,7 @@ type bufferReportUpdate struct {
 // Parse and stage controls before completing the requesting procedure. Work
 // contains immutable values, never IEs borrowed from a receive buffer. The
 // completion callback can run under transport.mu and only queues this plan.
-// TS 29.244 V20.1.0 clauses 7.5.9.1 and 7.5.9.2.
+// TS 29.244 V20.2.0 clauses 7.5.9.1 and 7.5.9.2.
 func (conn *PfcpConnection) validateBufferReportResponseLocked(request *pendingRequest, response *message.SessionReportResponse) error {
 	drop := false
 	if response.PFCPSRRspFlags != nil && !isNullIE(response.PFCPSRRspFlags) {
@@ -60,7 +60,7 @@ func (conn *PfcpConnection) validateBufferReportResponseLocked(request *pendingR
 }
 
 // Internal rule generations and drain retirement do not represent a new CP
-// instruction. TS 29.244 V20.1.0 clauses 7.5.9.1/.2 and 8.2.32.
+// instruction. TS 29.244 V20.2.0 clauses 7.5.9.1/.2 and 8.2.32.
 func (conn *PfcpConnection) reportBufferContextMismatch(request *pendingRequest, session *Session) string {
 	if session == nil {
 		return "session removed"

@@ -135,7 +135,7 @@ func BenchmarkPFCPRequests(b *testing.B) {
 						inactivity = ie.NewUserPlaneInactivityTimer(24 * time.Hour)
 					}
 					return message.NewSessionEstablishmentRequest(0, 0, ie.NewNodeIDFQDN("bench.example"), ie.NewFSEID(uint64(index+1000), net.ParseIP("127.0.0.1"), nil),
-						ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(100), ie.NewPDI(ie.NewSourceInterface(0), ie.NewFTEID(5, 0, nil, nil, 0), ie.NewUEIPAddress(2, fmt.Sprintf("10.60.%d.%d", index/250, index%250+1), "", 0, 0)), ie.NewOuterHeaderRemoval(0, 0), ie.NewFARID(1)),
+						ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(100), ie.NewPDI(ie.NewSourceInterface(0), ie.NewFTEID(5, 0, nil, nil, 0), ie.NewUEIPAddress(2, fmt.Sprintf("10.60.%d.%d", index/250, index%250+1), "", 0, 0)), ie.NewOuterHeaderRemoval(0), ie.NewFARID(1)),
 						ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(2), ie.NewForwardingParameters(ie.NewDestinationInterface(1))), inactivity)
 				}
 				localSEIDs := make([]uint64, 16384)

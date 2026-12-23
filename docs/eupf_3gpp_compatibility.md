@@ -1,6 +1,6 @@
 # eUPF 3GPP compatibility
 
-The current implementation uses 3GPP TS 29.244 V20.1.0 for PFCP and
+The current implementation uses 3GPP TS 29.244 V20.2.0 for PFCP and
 TS 29.281 V19.2.0 for GTP-U. Support is limited to the documented procedures
 and rule fields; this is not a claim of complete conformance to either release.
 
@@ -25,9 +25,9 @@ select the E-RAB by QFI when it is present and apply the same insertion/deletion
 as G-PDUs. A container-less ordinary End Marker follows the first PDR matching
 the ingress interface, regardless of QFI lists; a present unmatched QFI is dropped.
 One frame leaves per received marker (TS 29.281 V19.2.0 clauses 5.2.2.7 and
-7.3.2.1; TS 29.244 V20.1.0 clause 5.17.3).
+7.3.2.1; TS 29.244 V20.2.0 clause 5.17.3).
 N19 and N19mb do not emit or relay End Markers
-(TS 29.244 V20.1.0 clause 5.3.2; TS 29.281 V19.2.0 clause 7.3.2).
+(TS 29.244 V20.2.0 clause 5.3.2; TS 29.281 V19.2.0 clause 7.3.2).
 
 BUFF, NOCP and bounded BAR control are supported as described in the capability
 table. Generic-XDP kernel continuations carry an authenticated private envelope
@@ -36,7 +36,7 @@ so released packets are counted and classified once.
 Local session release stops forwarding through the deletion transaction and
 reports final USAR/TEBUR or UISR, with PSDBU in the last request only when both
 functions negotiated EPFAR
-(TS 29.244 V20.1.0 clause 5.18.2 and table 7.5.8.1-1). EPFAR is advertised and negotiated preparation
+(TS 29.244 V20.2.0 clause 5.18.2 and table 7.5.8.1-1). EPFAR is advertised and negotiated preparation
 from either peer reports and deletes sessions before URSS. The local
 `inactivity_release_timeout` setting shares received-packet activity with the
 CP's session-level User Plane Inactivity Timer. The latter requests UPIR and
@@ -49,14 +49,14 @@ after startup, using the same period as automatic UE IPv4 restoration
 17.1b.1). See the [configuration reference](Configuration.md) for its bounds.
 
 PDU Session Container insertion on relayed G-PDUs and End Markers requires the
-FAR's 3GPP Interface Type to be N3 or N9 for data forwarding (TS 29.244 V20.1.0
+FAR's 3GPP Interface Type to be N3 or N9 for data forwarding (TS 29.244 V20.2.0
 clause 5.17.3). The UPF cannot otherwise identify an EPS-to-5GS forwarding tunnel.
 Ordinary N9 and N4-u relays preserve received extension headers; their QER QFI
 alone does not request insertion of a downlink container.
 
 FTUP is always advertised: new local tunnels require UP F-TEID allocation
 with CHOOSE; an existing UP allocation may be referenced, and RESTI permits
-restoration (TS 29.244 V20.1.0 clauses 5.5.1 and 5.5.3). This excludes current
+restoration (TS 29.244 V20.2.0 clauses 5.5.1 and 5.5.3). This excludes current
 free5GC SMFs that allocate the F-TEID in the CP; see
 [free5GC #509](https://github.com/free5gc/free5gc/issues/509).
 

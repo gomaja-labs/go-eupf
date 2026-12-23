@@ -14,7 +14,7 @@ import (
 
 // bufferingActionRule is replaced as a whole during session planning. Sharing an old
 // value with a rejected candidate therefore cannot change the active session.
-// TS 29.244 V20.1.0 clause 5.2.4.1 permits at most one BAR per session.
+// TS 29.244 V20.2.0 clause 5.2.4.1 permits at most one BAR per session.
 type bufferingActionRule struct {
 	id                   uint8
 	revision             uint64
@@ -40,7 +40,7 @@ func bufferingRuleID(value *ie.IE) (uint8, error) {
 }
 
 // BAR state is immutable after publication. Null optional IEs remove a
-// provisioned parameter; absence preserves it (TS 29.244 V20.1.0 clause 5.6.3).
+// provisioned parameter; absence preserves it (TS 29.244 V20.2.0 clause 5.6.3).
 func applyBARParameters(bar *bufferingActionRule, delay, count, duration, dlCount *ie.IE) error {
 	if delay != nil {
 		bar.notificationDelay = 0
@@ -78,7 +78,7 @@ func applyBARParameters(bar *bufferingActionRule, delay, count, duration, dlCoun
 		} else {
 			value, err := dlCount.DLBufferingSuggestedPacketCount()
 			if err != nil {
-				// TS 29.244 V20.1.0 clause 7.6.8 and tables 7.5.2.6-1,
+				// TS 29.244 V20.2.0 clause 7.6.8 and tables 7.5.2.6-1,
 				// 7.5.4.11-1, 7.5.9.2-1: this child is optional. Treat an
 				// incorrect value as absent, preserving any provisioned count.
 				log.Debug().Err(err).Uint8("bar", bar.id).Msg("Discard incorrect optional DL buffering suggested packet count")
@@ -113,7 +113,7 @@ func storeBAR(session *Session, bar *bufferingActionRule, durationUpdated bool) 
 }
 
 // stageSessionBAR applies BAR instructions to a private candidate only.
-// TS 29.244 V20.1.0 tables 7.5.2.6-1, 7.5.4.11-1, 7.5.4.12-1, 7.5.9.2-1.
+// TS 29.244 V20.2.0 tables 7.5.2.6-1, 7.5.4.11-1, 7.5.4.12-1, 7.5.9.2-1.
 func stageSessionBAR(session *Session, request any) error {
 	candidate := *session
 	var err error
@@ -195,7 +195,7 @@ func createBARWithExtendedParameters(session *Session, value *ie.IE, extended bo
 	}
 	// Table 7.5.2.6-1: BAR ID zero is a present, valid identifier.
 	bar := &bufferingActionRule{id: id}
-	// TS 29.244 V20.1.0 table 7.5.2.6-1: these two fields apply to
+	// TS 29.244 V20.2.0 table 7.5.2.6-1: these two fields apply to
 	// Create BAR in Modification only. Ignore them in Establishment (clause 7.6.9).
 	duration, dlCount := fields.DLBufferingDuration, fields.DLBufferingSuggestedPacketCount
 	if !extended {

@@ -13,7 +13,7 @@ import (
 	"github.com/gomaja-labs/go-pfcp/message"
 )
 
-// TS 29.244 V20.1.0 tables 7.5.2.6-1, 7.5.4.11-1 and clause 7.6.8.
+// TS 29.244 V20.2.0 tables 7.5.2.6-1, 7.5.4.11-1 and clause 7.6.8.
 func TestBARIncorrectOptionalCountKeepsRequestInstructions(t *testing.T) {
 	for _, kind := range []string{"establishment", "modification-create", "modification-update"} {
 		t.Run(kind, func(t *testing.T) {

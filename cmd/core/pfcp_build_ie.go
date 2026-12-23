@@ -15,13 +15,13 @@ func buildSessionReportUsageIEs(profile PfcpProfile, urrid, reportSeq uint32, up
 		ie.NewURRID(urrid),
 		profile.URSEQN(reportSeq),
 		ie.NewUsageReportTrigger(1<<1, 0, 0), //Volume Threshold
-		// TS 29.244 V20.1.0 table 7.5.8.3-1: VOLTH includes both times.
+		// TS 29.244 V20.2.0 table 7.5.8.3-1: VOLTH includes both times.
 		ie.NewStartTime(start),
 		ie.NewEndTime(end),
 		ie.NewVolumeMeasurement(0x7, uplink+downlink, uplink, downlink, 0, 0, 0),
 	}, profile.UsageReportSessionReportVendorIEs()...)
 	return []*ie.IE{
-		ie.NewReportType(0, 0, 1, 0),
+		ie.NewReportType(ie.ReportTypeUSAR),
 		ie.NewUsageReportWithinSessionReportRequest(usageReportIEs...),
 	}
 }
@@ -34,7 +34,7 @@ func buildSessionReportADCIEs(profile PfcpProfile, urrid, reportSeq uint32, sdfF
 		profile.URSEQN(reportSeq),
 	}, profile.UsageReportADCVendorIEs(sdfFilter)...)
 	return []*ie.IE{
-		ie.NewReportType(0, 0, 1, 0),
+		ie.NewReportType(ie.ReportTypeUSAR),
 		ie.NewUsageReportWithinSessionReportRequest(adcReportIEs...),
 	}
 }

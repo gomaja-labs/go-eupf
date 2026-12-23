@@ -55,7 +55,7 @@ func TestRetainedSessionInactivityDuringSampling(t *testing.T) {
 			current.activity.due = time.Now().Add(-time.Second)
 			conn.stateMu.Unlock()
 			t.Logf("%s: queued=%v dirty=%v heap_len=%d", name, queued, dirty, len(conn.activityQueue))
-			// TS 29.244 V20.1.0 clause 5.11.2: expiry remains within
+			// TS 29.244 V20.2.0 clause 5.11.2: expiry remains within
 			// the documented 2I + one worker tick after the deadline.
 			now := time.Now()
 			bound := 2*activityObservationInterval(current.inactivityTimer) + activityPollInterval

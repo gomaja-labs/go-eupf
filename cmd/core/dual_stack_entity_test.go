@@ -10,7 +10,7 @@ import (
 	"github.com/gomaja-labs/go-pfcp/message"
 )
 
-// One CP PFCP entity with a dual-stack CP F-SEID (TS 29.244 V20.1.0 clause
+// One CP PFCP entity with a dual-stack CP F-SEID (TS 29.244 V20.2.0 clause
 // 8.2.37) runs PFCP over IPv6. Its Heartbeat Request (source = its IPv6
 // address, TS 23.007 V19.2.0 clause 19A) announces a restart.
 func TestDualStackFSEIDRestartFromIPv6Heartbeat(t *testing.T) {

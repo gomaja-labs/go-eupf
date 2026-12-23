@@ -10,7 +10,7 @@ import (
 	"github.com/gomaja-labs/go-pfcp/message"
 )
 
-// TS 29.244 V20.1.0 table 7.5.2.1-1 and clause 7.6.8: the
+// TS 29.244 V20.2.0 table 7.5.2.1-1 and clause 7.6.8: the
 // establishment timer is optional; its consistent IE Length is not 7.6.7.
 func TestInactivityIncorrectOptionalEstablishmentTimerIsIgnored(t *testing.T) {
 	for _, local := range []time.Duration{0, time.Second} {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-// TS 29.244 V20.1.0 clauses 5.17.3 and 8.2.64: preserve the other
+// TS 29.244 V20.2.0 clauses 5.17.3 and 8.2.64: preserve the other
 // extension headers and signalling body while changing the PDU container.
 // Move only the prefix, never the potentially large user payload. Helpers
 // available on Linux 5.15 suffice; no shared per-CPU packet scratch is used.

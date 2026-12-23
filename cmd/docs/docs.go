@@ -1516,7 +1516,7 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "cpfseidipv4": {
-                    "description": "TS 29.244 V20.1.0 clause 4.3.2: session request destination.",
+                    "description": "TS 29.244 V20.2.0 clause 4.3.2: session request destination.",
                     "type": "array",
                     "items": {
                         "type": "integer"

@@ -179,7 +179,7 @@ func TestApplicationBufferReaderPreservesPacketsAndWaitsForCommit(t *testing.T) 
 	}
 }
 
-// TS 29.244 V20.1.0 clause 5.2.3.1: accepting BUFF does not reserve packets.
+// TS 29.244 V20.2.0 clause 5.2.3.1: accepting BUFF does not reserve packets.
 func TestPacketBufferSessionsDoNotReserveStorage(t *testing.T) {
 	_, buffering, conn, assoc, _, _ := packetBufferFixture(t)
 	conn.stateMu.Lock()

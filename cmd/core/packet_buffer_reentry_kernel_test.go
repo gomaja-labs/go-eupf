@@ -69,7 +69,7 @@ func TestRebufferBeforeDrainRetirementNotifies(t *testing.T) {
 		t.Fatalf("BUFF|NOCP after FORW rejected: %v", err)
 	}
 	// A new BUFF|NOCP instruction starts a new buffering period: its first
-	// downlink packet must be reported (TS 29.244 V20.1.0 clause 5.2.3.1).
+	// downlink packet must be reported (TS 29.244 V20.2.0 clause 5.2.3.1).
 	firstBufferReport(t, plane, conn, assoc, peer, 101)
 }
 

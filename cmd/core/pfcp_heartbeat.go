@@ -21,7 +21,7 @@ func HandlePfcpHeartbeatRequest(conn *PfcpConnection, msg message.Message, addr 
 		log.Debug().Msgf("Got Heartbeat Request with TS: %s, from: %s", ts, addr)
 	}
 
-	// TS 29.244 V20.1.0 clause 6.2.2.2: answer even unknown peers.
+	// TS 29.244 V20.2.0 clause 6.2.2.2: answer even unknown peers.
 	if !conn.observeEntityRecovery(addr, conn.incomingEntity(msg, addr), ts) {
 		return nil, true, nil
 	}

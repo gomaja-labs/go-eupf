@@ -12,7 +12,7 @@ import (
 	"github.com/gomaja-labs/go-pfcp/message"
 )
 
-// TS 29.244 V20.1.0 tables 7.5.8.3-1, 7.5.5.2-1 and 7.5.7.2-1.
+// TS 29.244 V20.2.0 tables 7.5.8.3-1, 7.5.5.2-1 and 7.5.7.2-1.
 func TestUsageReportsIncludeMeasurementStart(t *testing.T) {
 	for _, kind := range []string{"threshold", "remove URR", "last PDR", "delete session"} {
 		t.Run(kind, func(t *testing.T) {

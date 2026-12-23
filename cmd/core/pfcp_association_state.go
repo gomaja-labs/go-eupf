@@ -21,7 +21,7 @@ import (
 
 // replaceAssociation is called under stateMu. An association is identified by
 // Node ID, even when Setup arrives from a different PFCP entity/IP address.
-// TS 29.244 V20.1.0 clause 6.2.6.2.2 and Table 7.4.4.1-2.
+// TS 29.244 V20.2.0 clause 6.2.6.2.2 and Table 7.4.4.1-2.
 func (conn *PfcpConnection) replaceAssociation(id, addr string, retention, features *ie.IE) (bool, error) {
 	var retainedEntities []string
 	if retention != nil {
@@ -404,7 +404,7 @@ func sessionEntity(request *message.SessionEstablishmentRequest, fallback string
 // Internal entity keys contain one or two canonical IP addresses, separated by
 // a space (which cannot occur in an IP literal). The same key travels with a
 // session's replay outcomes and pending requests. Never compare a heartbeat's
-// single address directly with this address set. TS 29.244 V20.1.0 clause 8.2.37.
+// single address directly with this address set. TS 29.244 V20.2.0 clause 8.2.37.
 func entityAddresses(ipv4, ipv6 net.IP, fallback string) string {
 	var addresses []string
 	for _, ip := range []net.IP{ipv4, ipv6} {
@@ -481,7 +481,7 @@ func (conn *PfcpConnection) incomingEntity(msg message.Message, peer string) str
 }
 
 // associationForMessage resolves protocol identity before looking at the source.
-// TS 29.244 V20.1.0 clause 5.8.1: F-SEID entity addresses may differ from Node ID.
+// TS 29.244 V20.2.0 clause 5.8.1: F-SEID entity addresses may differ from Node ID.
 // The source allow-list is enforced once, before decoding, and applies equally
 // to Setup, additional CP addresses, responses and heartbeats.
 func (conn *PfcpConnection) associationForMessage(msg message.Message, peer string) *NodeAssociation {
@@ -546,7 +546,7 @@ func (conn *PfcpConnection) sessionAssociation(seid uint64) *NodeAssociation {
 }
 
 // controlIP chooses an advertised CP F-SEID family usable by the local socket.
-// Both addresses remain stored; TS 29.244 V20.1.0 clause 4.3.2.
+// Both addresses remain stored; TS 29.244 V20.2.0 clause 4.3.2.
 func (s *Session) controlIP(conn *PfcpConnection) net.IP {
 	if conn.nodeAddrV4.Addr().Is6() && s.CPFSEIDIPv6 != nil {
 		return s.CPFSEIDIPv6
@@ -558,7 +558,7 @@ func (s *Session) controlIP(conn *PfcpConnection) net.IP {
 }
 
 // responseSEID also resolves requests from a different admitted CP address.
-// TS 29.244 V20.1.0 clause 7.2.2.4.2: unknown session context uses zero.
+// TS 29.244 V20.2.0 clause 7.2.2.4.2: unknown session context uses zero.
 func (conn *PfcpConnection) responseSEID(request message.Message, peer string) uint64 {
 	if assoc := conn.associationForMessage(request, peer); assoc != nil {
 		return conn.peerSEID(request, assoc.ID)
@@ -575,7 +575,7 @@ func activeAssociation(assoc *NodeAssociation) *NodeAssociation {
 
 // Admission keeps the explicit Node ID/session context through reliable delivery;
 // several associations can share an IP, so the destination cannot recover it.
-// TS 29.244 V20.1.0 clauses 4.2.2, 4.3.2 and 5.8.1.
+// TS 29.244 V20.2.0 clauses 4.2.2, 4.3.2 and 5.8.1.
 func (conn *PfcpConnection) sendAssociationRequest(msg message.Message, id string, trace bool, localSEID uint64) error {
 	conn.stateMu.Lock()
 	assoc := activeAssociation(conn.GetAssociation(id))
@@ -589,7 +589,7 @@ func (conn *PfcpConnection) sendAssociationRequest(msg message.Message, id strin
 	}
 	entity := assoc.Addr
 	if localSEID != 0 {
-		// TS 29.244 V20.1.0 clauses 5.6.2, 5.22.2 and 4.3.2:
+		// TS 29.244 V20.2.0 clauses 5.6.2, 5.22.2 and 4.3.2:
 		// CP SEID values can collide between entities of the same SMF set.
 		session := assoc.Sessions[localSEID]
 		if session == nil || len(session.controlIP(conn)) == 0 {

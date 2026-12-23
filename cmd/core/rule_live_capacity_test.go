@@ -79,7 +79,7 @@ func capacityCreateRule(kind uint8, id uint32) *ie.IE {
 	case ie.RuleIDTypeQER:
 		return ie.NewCreateQER(ie.NewQERID(id), ie.NewGateStatus(0, 0))
 	default:
-		return ie.NewCreateURR(ie.NewURRID(id), ie.NewMeasurementMethod(0, 1, 0), ie.NewReportingTriggers(0x02, 0, 0), ie.NewVolumeThreshold(1, 1000000, 0, 0))
+		return ie.NewCreateURR(ie.NewURRID(id), ie.NewMeasurementMethod(false, true, false), ie.NewReportingTriggers(0x02, 0, 0), ie.NewVolumeThreshold(1, 1000000, 0, 0))
 	}
 }
 func capacityRemoveRule(kind uint8, id uint32) *ie.IE {

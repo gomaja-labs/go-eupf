@@ -15,7 +15,7 @@ const (
 	enhancedWaiting
 )
 
-// TS 29.244 V20.1.0 clauses 5.18.1, 6.2.7.3.1 and 8.2.120.
+// TS 29.244 V20.2.0 clauses 5.18.1, 6.2.7.3.1 and 8.2.120.
 // PARPS precedes local release; URSS follows all terminal session reports.
 func (conn *PfcpConnection) prepareEnhancedAssociationRequestLocked(assoc *NodeAssociation, preparing bool, now time.Time, trace bool) (*admittedRequest, error) {
 	if conn.ResourceManager.ShuttingDown() && assoc.enhancedDeadline.IsZero() {
@@ -27,7 +27,7 @@ func (conn *PfcpConnection) prepareEnhancedAssociationRequestLocked(assoc *NodeA
 	if preparing {
 		children = append(children, ie.NewPFCPAUReqFlags(1))
 	} else {
-		children = append(children, ie.NewPFCPAssociationReleaseRequest(0, 1))
+		children = append(children, ie.NewPFCPAssociationReleaseRequest(false, true))
 	}
 	request := message.NewAssociationUpdateRequest(0, children...)
 	endpoint := assoc.endpoint

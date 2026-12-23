@@ -269,7 +269,7 @@ func TestEverySessionOriginatorUsesLocalIdentity(t *testing.T) {
 			case "dldr":
 				SendDownlinkNotificationReport(conn, seid, 0, assoc.ID, 1, false)
 			case "queued":
-				conn.sendQueued([]queuedMessage{{msg: message.NewSessionReportRequest(77, 0, ie.NewReportType(0, 0, 0, 1)), association: assoc.ID, localSEID: seid}})
+				conn.sendQueued([]queuedMessage{{msg: message.NewSessionReportRequest(77, 0, ie.NewReportType(ie.ReportTypeDLDR)), association: assoc.ID, localSEID: seid}})
 			}
 			report := identityRead(t, second)
 			if report.MessageType() != message.MsgTypeSessionReportRequest || report.SEID() != 77 {

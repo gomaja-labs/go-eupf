@@ -63,7 +63,7 @@ func GetURRIDs(i *ie.IE) ([]uint32, error) {
 		if child.Type != ie.URRID {
 			continue
 		}
-		// TS 29.244 V20.1.0 clauses 5.6.3 and 8.1.2: a null URR ID removes the list.
+		// TS 29.244 V20.2.0 clauses 5.6.3 and 8.1.2: a null URR ID removes the list.
 		if isNullIE(child) {
 			return nil, nil
 		}
@@ -148,10 +148,10 @@ func (pdrContext *PDRCreationContext) extractPDR(pdr *ie.IE, spdrInfo *SPDRInfo)
 	if outerHeaderRemoval, err := removal.OuterHeaderRemovalDescription(); err == nil {
 		spdrInfo.PdrInfo.OuterHeaderRemovalPresent = true
 		spdrInfo.PdrInfo.OuterHeaderRemoval = outerHeaderRemoval
-		// TS 29.244 V20.1.0 clause 8.2.64: absent deletion octet
+		// TS 29.244 V20.2.0 clause 8.2.64: absent deletion octet
 		// preserves the container; spare bits are ignored.
 		spdrInfo.PdrInfo.GtpExtensionHeaderDeletion = 0
-		if deletion, err := removal.GTPUExtensionHeaderDeletion(); err == nil {
+		if deletion, err := removal.GTPExtensionHeaderDeletion(); err == nil {
 			spdrInfo.PdrInfo.GtpExtensionHeaderDeletion = deletion & 1
 		}
 	}
@@ -159,7 +159,7 @@ func (pdrContext *PDRCreationContext) extractPDR(pdr *ie.IE, spdrInfo *SPDRInfo)
 		spdrInfo.FARID = &farid
 		spdrInfo.PdrInfo.FarId = pdrContext.getFARID(farid)
 	}
-	// TS 29.244 V20.1.0 clause 5.6.3: one null occurrence removes every binding of that type.
+	// TS 29.244 V20.2.0 clause 5.6.3: one null occurrence removes every binding of that type.
 	removeQERs := false
 	for _, id := range qerIDs {
 		if isNullIE(id) {
@@ -207,7 +207,7 @@ func (pdrContext *PDRCreationContext) extractPDR(pdr *ie.IE, spdrInfo *SPDRInfo)
 		return nil
 	}
 
-	// TS 29.244 V20.1.0 clause 6.3.3.2: an included PDI replaces
+	// TS 29.244 V20.2.0 clause 6.3.3.2: an included PDI replaces
 	// the complete existing PDI, including fields absent from the new group.
 	spdrInfo.LocalFTEIDIPv4 = nil
 	spdrInfo.Teid, spdrInfo.Ipv4, spdrInfo.Ipv6 = 0, nil, nil
@@ -246,7 +246,7 @@ func (pdrContext *PDRCreationContext) extractPDR(pdr *ie.IE, spdrInfo *SPDRInfo)
 					if spdrInfo.PdrInfo.SdfFilter == nil {
 						spdrInfo.PdrInfo.SdfFilter = make([]ebpf.SdfFilter, 0, 2)
 					}
-					// TS 29.244 V20.1.0 clause 5.2.1A.2A: CP descriptions
+					// TS 29.244 V20.2.0 clause 5.2.1A.2A: CP descriptions
 					// assume downlink; Access PDRs reverse addresses and ports.
 					if spdrInfo.SDFUplink {
 						sdfFilterParsed.SrcAddress, sdfFilterParsed.DstAddress = sdfFilterParsed.DstAddress, sdfFilterParsed.SrcAddress
@@ -257,7 +257,7 @@ func (pdrContext *PDRCreationContext) extractPDR(pdr *ie.IE, spdrInfo *SPDRInfo)
 						return ebpf.ErrRuleCapacity
 					}
 				} else {
-					// TS 29.244 V20.1.0 clause 7.6.8 and Table 7.5.2.2-2:
+					// TS 29.244 V20.2.0 clause 7.6.8 and Table 7.5.2.2-2:
 					// a semantically incorrect optional SDF Filter is absent.
 					ignoreSDFFilter(spdrInfo, err)
 				}
@@ -272,11 +272,11 @@ func (pdrContext *PDRCreationContext) extractPDR(pdr *ie.IE, spdrInfo *SPDRInfo)
 		if err != nil {
 			return fmt.Errorf("F-TEID IE is missing")
 		}
-		// TS 29.244 V20.1.0 clauses 5.5.1, 8.2.3 and Table 7.5.2.1-1 note 4.
+		// TS 29.244 V20.2.0 clauses 5.5.1, 8.2.3 and Table 7.5.2.1-1 note 4.
 		if fteid.HasChID() && !fteid.HasCh() || fteid.Flags&3 == 0 || !fteid.HasCh() && !pdrContext.Restoration && !pdrContext.hasSessionFTEID(fteid.TEID, spdrInfo.SourceInterface, fteid.IPv4Address) {
 			return &requestIEError{ie.CauseInvalidFTEIDAllocationOption, ie.FTEID, fmt.Errorf("incompatible F-TEID allocation option")}
 		}
-		// TS 29.244 V20.1.0 clause 8.2.3: CHOOSE offers address
+		// TS 29.244 V20.2.0 clause 8.2.3: CHOOSE offers address
 		// families; an IPv4 tunnel interface may satisfy V4|V6 with V4.
 		if fteid.HasCh() && fteid.Flags&1 == 0 || !fteid.HasCh() && fteid.Flags&2 != 0 {
 			return unsupportedRuleIE(ie.FTEID)
@@ -477,7 +477,7 @@ func hasCHV4(flags uint8) bool {
 }
 
 // isNullIE distinguishes a present removal instruction from an absent field.
-// TS 29.244 V20.1.0 clauses 5.6.3 and 8.1.2.
+// TS 29.244 V20.2.0 clauses 5.6.3 and 8.1.2.
 func isNullIE(value *ie.IE) bool {
 	return value != nil && len(value.Payload) == 0 && len(value.ChildIEs) == 0
 }
@@ -611,7 +611,7 @@ func (pdrContext *PDRCreationContext) deleteReplacedPDR(old, current SPDRInfo, m
 
 // rebindSessionRules includes unchanged PDRs when a FAR/QER gets a fresh slot.
 // Return bindings are refreshed by bindSessionReplies after this step.
-// TS 29.244 V20.1.0 clauses 5.2.3 and 6.3.3.3.
+// TS 29.244 V20.2.0 clauses 5.2.3 and 6.3.3.3.
 func (conn *PfcpConnection) rebindSessionRules(session *Session) error {
 	for id, pdr := range session.PDRs {
 		oldActivity := pdr.PdrInfo.ActivitySlot
@@ -632,7 +632,7 @@ func (conn *PfcpConnection) rebindSessionRules(session *Session) error {
 }
 
 // orientPDRFilters applies the same UL/DL decision as packet QoS/accounting.
-// TS 29.244 V20.1.0 clauses 5.2.1A.2A and 5.4.4.
+// TS 29.244 V20.2.0 clauses 5.2.1A.2A and 5.4.4.
 func orientPDRFilters(pdr *SPDRInfo, session *Session) bool {
 	uplink := pdr.PdrInfo.SourceInterfacePresent && pdr.SourceInterface == ie.SrcInterfaceAccess
 	if pdr.SourceInterface == ie.SrcInterfaceCPFunction && pdr.FARID != nil {

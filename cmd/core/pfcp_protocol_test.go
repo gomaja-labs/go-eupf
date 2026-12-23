@@ -98,7 +98,7 @@ func TestProtocolDecodeErrors(t *testing.T) {
 		cause     uint8
 		offending ie.IEType
 	}{
-		// TS 29.244 V20.1.0 clauses 7.6.2, 7.6.3, 7.6.4, 7.6.6-7.6.8.
+		// TS 29.244 V20.2.0 clauses 7.6.2, 7.6.3, 7.6.4, 7.6.6-7.6.8.
 		{"unsupported-version", unsupported, message.MsgTypeVersionNotSupportedResponse, 0, 0},
 		{"one-octet-unsupported-version", []byte{0x40}, message.MsgTypeVersionNotSupportedResponse, 0, 0},
 		{"missing-heartbeat-timestamp", protocolWire(t, message.NewHeartbeatRequest(0x123456)), 0, 0, 0},
@@ -202,7 +202,7 @@ func TestProtocolNullRuleReferences(t *testing.T) {
 			case "null-removes-entire-list":
 				children = append(children, ie.New(ie.URRID, nil), ie.NewURRID(2))
 			}
-			// TS 29.244 V20.1.0 clauses 5.6.3 and 8.1.2: null removes, absence preserves.
+			// TS 29.244 V20.2.0 clauses 5.6.3 and 8.1.2: null removes, absence preserves.
 			reply := exchangeProtocolDatagram(t, conn, protocolWire(t, message.NewSessionModificationRequest(11, 81, ie.NewUpdatePDR(children...))))
 			response, ok := reply.(*message.SessionModificationResponse)
 			if !ok {
@@ -249,7 +249,7 @@ func TestProtocolFirstOccurrenceWins(t *testing.T) {
 		ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(1), ie.NewFARID(1), ie.NewFARID(99),
 			ie.NewPDI(ie.NewSourceInterface(ie.SrcInterfaceAccess), ie.NewSourceInterface(ie.SrcInterfaceCore), ie.NewFTEID(1, 10, net.IPv4(127, 0, 0, 1), nil, 0))),
 	)
-	// TS 29.244 V20.1.0 clause 7.6.10: extra singular occurrences stay ignored.
+	// TS 29.244 V20.2.0 clause 7.6.10: extra singular occurrences stay ignored.
 	reply = exchangeProtocolDatagram(t, conn, protocolWire(t, request))
 	response, ok := reply.(*message.SessionEstablishmentResponse)
 	if !ok {
@@ -303,7 +303,7 @@ func TestProtocolMandatoryRuleChildren(t *testing.T) {
 		{"remove-qer-id", ie.NewRemoveQER(), 66, ie.QERID},
 		{"create-urr-id", ie.NewCreateURR(), 66, ie.URRID},
 		{"create-urr-method", ie.NewCreateURR(ie.NewURRID(1)), 66, ie.MeasurementMethod},
-		{"create-urr-triggers", ie.NewCreateURR(ie.NewURRID(1), ie.NewMeasurementMethod(0, 1, 0)), 66, ie.ReportingTriggers},
+		{"create-urr-triggers", ie.NewCreateURR(ie.NewURRID(1), ie.NewMeasurementMethod(false, true, false)), 66, ie.ReportingTriggers},
 		{"update-urr-id", ie.NewUpdateURR(), 66, ie.URRID},
 		{"remove-urr-id", ie.NewRemoveURR(), 66, ie.URRID},
 		{"truncated-group-child", ie.New(ie.UpdatePDR, []byte{0, byte(ie.PDRID), 0, 2, 0}), 68, ie.PDRID},
@@ -513,7 +513,7 @@ func TestProtocolExtendablePDRID(t *testing.T) {
 	session.PutPDR(1, SPDRInfo{PdrID: 1, Teid: 10})
 	association.Sessions[11] = session
 	conn.NodeAssociations["127.0.0.1"] = association
-	// TS 29.244 V20.1.0 Table 8.1.2-1 marks PDR ID extendable: ignore trailing unknown octets.
+	// TS 29.244 V20.2.0 Table 8.1.2-1 marks PDR ID extendable: ignore trailing unknown octets.
 	request := message.NewSessionModificationRequest(11, 91, ie.NewUpdatePDR(ie.New(ie.PDRID, []byte{0, 1, 2})))
 	reply := exchangeProtocolDatagram(t, conn, protocolWire(t, request))
 	response, ok := reply.(*message.SessionModificationResponse)
@@ -536,7 +536,7 @@ func TestProtocolMalformedSessionUsesPeerSEID(t *testing.T) {
 	conn.NodeAssociations["127.0.0.1"] = association
 	wire := append(protocolWire(t, message.NewSessionModificationRequest(11, 94)), 0, byte(ie.UpdatePDR), 0, 8, 0)
 	wire[2], wire[3] = byte((len(wire)-4)>>8), byte(len(wire)-4)
-	// TS 29.244 V20.1.0 clauses 7.2.2.4.1 and 7.6.7: reject with the known peer endpoint identifier.
+	// TS 29.244 V20.2.0 clauses 7.2.2.4.1 and 7.6.7: reject with the known peer endpoint identifier.
 	reply := exchangeProtocolDatagram(t, conn, wire)
 	response, ok := reply.(*message.SessionModificationResponse)
 	if !ok {

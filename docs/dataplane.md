@@ -53,16 +53,16 @@ rule grace period; see [transmission limits](rule-capabilities.md#end-marker-tra
 A container-less ordinary marker uses the first PDR matching the ingress
 interface, even when the PDRs have QFI lists; a present unmatched QFI is dropped.
 Exactly one frame leaves per received marker (TS 29.281 V19.2.0 clauses 5.2.2.7
-and 7.3.2.1; TS 29.244 V20.1.0 clause 5.17.3).
+and 7.3.2.1; TS 29.244 V20.2.0 clause 5.17.3).
 Inter-system forwarding adds the PDR QER's QFI or removes the PDU Session
-Container as the PDR requests (TS 29.244 V20.1.0 clause 5.17.3). N19 and N19mb
+Container as the PDR requests (TS 29.244 V20.2.0 clause 5.17.3). N19 and N19mb
 suppress markers. Propagation of received Error Indications to the control
 plane remains required integration work.
 
 URR counters and QER rates use the validated IP PDU length, including its IP
 header and excluding GTP optional headers, outer IP/UDP headers, Ethernet and
 padding. Volume is counted after QER gate and bitrate enforcement (TS 29.244
-V20.1.0 clause 5.2.2.2.1). Kernel increments are atomic across CPUs. Updating a
+V20.2.0 clause 5.2.2.2.1). Kernel increments are atomic across CPUs. Updating a
 URR configuration preserves live counters. Session transactions serialize control-plane journals without touching a shared
 packet-admission counter. Dependencies are written before a PDR's complete
 replacement bucket is published; obsolete keys are removed afterwards. TEID and
@@ -80,7 +80,7 @@ since Linux 6.1. Old
 FAR/QER updates reserve and write fresh configuration slots, then rebind all
 referencing PDRs, including unchanged PDRs and generated-reply bindings. Old
 versions remain reserved until the batched kernel RCU grace period completes
-(TS 29.244 V20.1.0 clauses 5.2.3 and 6.3.3.3). A packet therefore reads one
+(TS 29.244 V20.2.0 clauses 5.2.3 and 6.3.3.3). A packet therefore reads one
 complete old or new configuration. QER versions share atomic policer timestamps
 in the initial QER slot: the anchor remains reserved across configuration
 updates and is released only after logical QER removal and its final grace.
@@ -98,7 +98,7 @@ backoff for three seconds. Affected slots remain reserved. Exhaustion notifies
 the supervisor and exits non-zero; restored rollback state reopens admission.
 
 PFCP responses wait asynchronously only when they need final URR usage. Removed
-URRs are reported in the Modification Response (TS 29.244 V20.1.0 clause
+URRs are reported in the Modification Response (TS 29.244 V20.2.0 clause
 5.2.2.3.1); Deletion includes every final URR report without depending on ARDR.
 No connection or journal lock crosses that wait. Work queued before a grace
 period starts shares that period; detachment arriving during a period uses the
@@ -107,7 +107,7 @@ are not executed again. FAR/QER slots, retired counter slots, lookup keys, TEIDs
 and UE leases remain unavailable for reuse until reclamation completes.
 
 Every bound QER applies in received binding order, up to four per PDR
-(TS 29.244 V20.1.0 clause 5.4.4). Each gate and bitrate is enforced; a later
+(TS 29.244 V20.2.0 clause 5.4.4). Each gate and bitrate is enforced; a later
 rejection may already have consumed an earlier QER's reservation. The first
 QER with a QFI IE supplies QFI/RQI marking, including QFI zero. The first
 nonzero QER DSCP in binding order applies, otherwise the FAR marking applies. QFI/RQI is emitted in a PDU Session Container only
@@ -139,7 +139,7 @@ destinations. Without a downlink binding the reply is dropped. Generated router
 control traffic does not increment user-plane URRs.
 
 Each local TEID or N6 UE IPv4/IPv6 prefix maps to one session and an ordered list
-of independently replaceable PDRs (TS 29.244 V20.1.0 clauses 5.2.1, 5.2.1A and
+of independently replaceable PDRs (TS 29.244 V20.2.0 clauses 5.2.1, 5.2.1A and
 8.2.11). Lower numeric Precedence wins; PDR ID breaks equal precedence. Source
 Interface, UE address constraint, QFI and SDF tuple constraints are conjunctive.
 Repeated SDF filters and repeated QFIs are alternatives within their own field.
@@ -152,7 +152,7 @@ and optional single ports or ranges. Names resolve to protocol numbers through
 `/etc/protocols` (RFC 6733 section 4.3.1). Options, `deny`, direction `in`,
 negation, lists, unknown protocol names and other departures are semantically
 incorrect. Their optional SDF Filter is logged and ignored under TS 29.244
-V20.1.0 clause 7.6.8; each increments `upf_ignored_sdf_filters_total` with
+V20.2.0 clause 7.6.8; each increments `upf_ignored_sdf_filters_total` with
 session/PDR context in the log. If all are ignored the PDR is unfiltered.
 Explicit ports require actual TCP, UDP or SCTP ports in the packet; a port
 predicate on another protocol matches no packet.
@@ -230,7 +230,7 @@ through the same journal. Cleanup failure retains ownership for retry. Setup
 timestamps remain ignored. Recovery history is bounded to 1024 entities per
 association; a new entity beyond the bound is rejected. RESTI accepts available
 explicit resources return restoration failure Cause 86 only when no session could use them, such as a local F-TEID address unavailable on the requested interface (TS 23.527 V20.0.0 clause 4.3.2 NOTE). CP-provisioned UE IPv4 addresses follow the same acceptance rules as new sessions, independently of the automatic UPF pool; an occupied resource returns Cause 73 with its Failed PDR ID, and session capacity always returns Cause 75
-(TS 29.244 V20.1.0 Table 7.5.2.1-1 note 4). Other unimplemented restoration or
+(TS 29.244 V20.2.0 Table 7.5.2.1-1 note 4). Other unimplemented restoration or
 charging flags are rejected. Native N6 PDIs support Core ingress and destination UE-IP lookup. Native
 source-address lookup, Access ingress without F-TEID, and forwarding without a
 return tunnel are rejected. GTP forwarding requires an Outer Header Removal IE.
@@ -263,7 +263,7 @@ the minimum also has a separate KVM boot and packet-test script. See
 individual host-kernel run does not establish minimum-kernel support.
 
 Packets on a CP-function local TEID use the CP-side ingress context (TS 29.244
-V20.1.0 clause 5.3.1). CP-originated downlink uses DL gates/rates/accounting and
+V20.2.0 clause 5.3.1). CP-originated downlink uses DL gates/rates/accounting and
 is re-encapsulated with the destination tunnel's QFI. UP-to-CP FARs use ordinary
 GTP-U forwarding. CP tunnels use the configured IPv4 N3 endpoint. CHOOSE offers
 of both V4 and V6 allocate IPv4 on the current IPv4-only tunnel interfaces;
@@ -273,7 +273,7 @@ independently of the outer tunnel family.
 
 CP-function packets use the Source Interface and retained FAR Destination
 Interface to choose UL versus DL, consistently for QoS, usage and SDF endpoint
-orientation (TS 29.244 V20.1.0 clause 5.4.4). UE-to-CP and CP-to-DN are UL;
+orientation (TS 29.244 V20.2.0 clause 5.4.4). UE-to-CP and CP-to-DN are UL;
 CP-to-UE and DN-to-CP are DL. N4-u shares the configured N3 IPv4 endpoint.
 See `rule-capabilities.md` for the clause 5.3.1 scenario matrix and limits.
 
@@ -305,15 +305,15 @@ and exactly-once delivery across mixed continuations. DROP, DROBU, FAR or BAR
 removal and deletion cancel only packets not yet handed over. Once the kernel has
 accepted a packet, its later transmission or drop is outside the UPF's control.
 The resumed first leg retains its prior policing and accounting, as required by
-TS 29.244 V20.1.0 clause 5.2.4.2.
+TS 29.244 V20.2.0 clause 5.2.4.2.
 
 Session-level PFCPSMReq-Flags DROBU is accepted in Session Modification Requests:
 it discards every packet still retained for the session before applying the
 request's FAR changes. BUFF|NOCP afterwards starts a fresh first-packet report
-period (TS 29.244 V20.1.0 clauses 5.2.4.3 and 8.2.31).
+period (TS 29.244 V20.2.0 clauses 5.2.4.3 and 8.2.31).
 
 PDU Session Container insertion on relayed G-PDUs and End Markers requires the
-FAR's 3GPP Interface Type to be N3 or N9 for data forwarding (TS 29.244 V20.1.0
+FAR's 3GPP Interface Type to be N3 or N9 for data forwarding (TS 29.244 V20.2.0
 clause 5.17.3). The UPF cannot otherwise identify an EPS-to-5GS forwarding tunnel.
 Ordinary N9 and N4-u relays preserve received extension headers; their QER QFI
 alone does not request insertion of a downlink container.

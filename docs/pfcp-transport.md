@@ -1,6 +1,6 @@
 # PFCP transport and peer liveness
 
-PFCP uses TS 29.244 V20.1.0. Each connection serializes association and session
+PFCP uses TS 29.244 V20.2.0. Each connection serializes association and session
 changes; REST and metrics readers take consistent snapshots. Heartbeat maintenance
 and retransmissions share the receive loop, with no goroutine per association.
 
@@ -104,7 +104,7 @@ For `M = pdr_map_size`, the PDR bucket array has `2*M + min(2*M, 128) + 1` slots
 
 At chart capacity this is 4,225 slots instead of 8,193; standalone defaults use 262,269 instead of 524,281. The current value is 3,808 bytes, including the activity binding and key tag; 3,744 bytes described an earlier layout. Isolated cgroup kernel creation deltas for the bucket array changed from 31,203,328 to 16,097,280 bytes at chart capacity and from 1,996,464,128 to 998,731,776 at standalone capacity: observed savings of 14.41 and 951.51 MiB. Allocator and cgroup accounting round these observations; multiplying value size alone is not a kernel-memory measurement.
 
-PDR, FAR, QER and URR slot allocation share a deadline one second after a transaction's first capacity shortage. The minimum kernel's non-expedited grace period can exceed 100 ms while making progress. Waiting uses one shared grace completion, including after callers time out; stalled readers cannot retain one barrier per rejected request. Exhaustion returns No resources available, Cause 75 (TS 29.244 V20.1.0 table 8.2.1-1), because safe publication capacity is temporarily unavailable. A recovery I/O failure remains a dataplane failure. The deadline bounds capacity waiting; scheduling, other transaction work and lock acquisition can add response delay.
+PDR, FAR, QER and URR slot allocation share a deadline one second after a transaction's first capacity shortage. The minimum kernel's non-expedited grace period can exceed 100 ms while making progress. Waiting uses one shared grace completion, including after callers time out; stalled readers cannot retain one barrier per rejected request. Exhaustion returns No resources available, Cause 75 (TS 29.244 V20.2.0 table 8.2.1-1), because safe publication capacity is temporarily unavailable. A recovery I/O failure remains a dataplane failure. The deadline bounds capacity waiting; scheduling, other transaction work and lock acquisition can add response delay.
 
 The configured FAR/QER/URR limits bound committed live rules; physical slots
 also include bounded replacement/retirement headroom and slot zero. QER versions
@@ -121,16 +121,26 @@ Expiry and association invalidation unlink entries from both indexes in O(1)
 per removed outcome. Every address of one peer Node ID on the same local connection uses the same share. Associations on different local N4/Sxa/Sxb endpoints have distinct shares, even for the same peer Node ID; all shares consume the single process budget.
 
 Bundling requires both UP and CP BUNDL bits from that association's own Setup
-or Update exchange, including UP-initiated Sxa/Sxb (TS 29.244 V20.1.0 clause
+or Update exchange, including UP-initiated Sxa/Sxb (TS 29.244 V20.2.0 clause
 6.5). Every valid session message in a negotiated bundle is processed as if it
-arrived alone, subject to the same replay admission. The UDP datagram bounds
-work; there is no additional message-count or 8192-byte cutoff. Admission
+arrived alone, subject to the same replay admission. Each UDP datagram can
+contain up to 256 frames and 8,192 IEs across all frames, including grouped
+children. Groups may nest up to eight levels deep. Exceeding any limit drops
+the entire datagram before dispatch, including any valid prefix. Admission
 retains the peer association across a bundle, including deletion of its last
 session; replay entries retain that identity for later retransmissions from an
 additional CP address. Unassociated or
 unnegotiated bundled frames are discarded. Node messages in a bundle are not
 processed: the codec reports invalid bundle framing, which is logged with the
-peer and frame position. No frame boundary is invented after invalid framing.
+peer and frame position. Each PFCP connection logs at most one parse warning
+per second and counts every affected datagram in
+`upf_pfcp_datagram_parse_errors_total`. No frame boundary is invented after
+invalid framing.
+
+On receipt, unrecognized Cause values 4–63 have the same meaning as Cause 1.
+Unrecognized rejection codes map to Cause 64 (TS 29.244 V20.2.0 Table 8.2.1-1,
+notes 1 and 2). Media Distribution Control Information is unsupported in
+Session Establishment and Modification requests.
 
 TS 23.527 V20.0.0 clauses 4.2, 4.4.2.1 and 4.4.3.1 require ignoring Association
 Setup recovery timestamps, detecting restarts from heartbeat timestamps, and
@@ -158,7 +168,7 @@ configured retry before declaring failure; it does not consume the entire
 budget merely because several timer intervals elapsed during local overload.
 
 Associations are indexed by the CP Node ID, independent of source addresses
-(TS 29.244 V20.1.0 clause 5.8.1). Establishment uses the request's Node ID;
+(TS 29.244 V20.2.0 clause 5.8.1). Establishment uses the request's Node ID;
 Modification and Deletion resolve the local SEID and its owning association.
 Different Node IDs may share an address. The source allow-list still applies
 before decoding, so every additional CP address must be admitted by that list.
@@ -273,7 +283,7 @@ One application reader consumes a bounded fixed-slot ring shared by N4, Sxa and 
 
 A successful send is recorded before kernel acknowledgement; an acknowledgement retry does not repeat transmission. Rule mutation waits for an active renderer/send operation, and canceled lifetimes retain their reservation until producer grace, consumed/completed records, I/O completion and a successful terminal transaction result. Grace callbacks signal completion without waiting for ring consumption. Completed drain guards are removed through fresh FAR publication and another grace period.
 
-The current renderer and AF_PACKET output use BPF test-run and `PACKET_QDISC_BYPASS` on Linux 6.18 and 5.15. Native IPv4/IPv6 inside IPv4 GTP-U is covered by focused comparisons, and the application sender has a receiver capture. Local-tunnel and kernel continuations resume the ordinary forwarding helpers. Outer Header Creation supports IPv4/UDP/GTP-U; inner IPv4 and IPv6 packets are supported. BUFF, NOCP and BAR are accepted; DDND, DLBD, UDBC and DBDM are advertised. Downlink Data Service Information includes the six-bit DSCP of the IPv4 or IPv6 packet that triggered the notification, including DSCP zero, independently of QFI availability (TS 29.244 V20.1.0 table 7.5.8.2-1). BUCP, DDDS and EDBNC are not implemented. The QER Paging Policy Indicator remains rejected. See [configuration](Configuration.md#packet-storage-settings) for limits.
+The current renderer and AF_PACKET output use BPF test-run and `PACKET_QDISC_BYPASS` on Linux 6.18 and 5.15. Native IPv4/IPv6 inside IPv4 GTP-U is covered by focused comparisons, and the application sender has a receiver capture. Local-tunnel and kernel continuations resume the ordinary forwarding helpers. Outer Header Creation supports IPv4/UDP/GTP-U; inner IPv4 and IPv6 packets are supported. BUFF, NOCP and BAR are accepted; DDND, DLBD, UDBC and DBDM are advertised. Downlink Data Service Information includes the six-bit DSCP of the IPv4 or IPv6 packet that triggered the notification, including DSCP zero, independently of QFI availability (TS 29.244 V20.2.0 table 7.5.8.2-1). BUCP, DDDS and EDBNC are not implemented. The QER Paging Policy Indicator remains rejected. See [configuration](Configuration.md#packet-storage-settings) for limits.
 
 Buffered output resumes the same forwarding helpers as ordinary XDP. A private
 program build captures the final action without adding instructions to ordinary
@@ -335,15 +345,15 @@ totals. Labels never contain session, peer or subscriber identifiers.
 
 ### Local session release
 
-Authenticated management DELETE `/api/v1/pfcp_sessions?id=<UP-SEID>` (or the existing subscriber selector) uses TS 29.244 V20.1.0 clause 5.18.2. A successful response contains `seid` and `epfar`; the latter identifies whether the association negotiated Enhanced PFCP Association Release. The UPF first commits the deletion transaction, stops forwarding and detaches the session from active lookup. It collects final counters after producer grace. Resource IDs and admission return only through successful reclamation. A failed deletion retains ownership and returns HTTP 503.
+Authenticated management DELETE `/api/v1/pfcp_sessions?id=<UP-SEID>` (or the existing subscriber selector) uses TS 29.244 V20.2.0 clause 5.18.2. A successful response contains `seid` and `epfar`; the latter identifies whether the association negotiated Enhanced PFCP Association Release. The UPF first commits the deletion transaction, stops forwarding and detaches the session from active lookup. It collects final counters after producer grace. Resource IDs and admission return only through successful reclamation. A failed deletion retains ownership and returns HTTP 503.
 
-Non-zero final usage is reported with USAR and TEBUR; a session with no non-zero usage uses UISR. The last request carries PSDBU only when both functions negotiated EPFAR (TS 29.244 V20.1.0 table 7.5.8.1-1 and clause 6.3.5.2). An EPFAR CP treats that as deletion (clause 6.3.5.3). Final USAR/TEBUR or UISR reports are sent to every CP. Other CPs can learn that the local context no longer exists from Cause 65 on their next session request. The UPF does not wait for a Session Deletion Request. Crossing Modification or Deletion requests find no live session. The remaining delivery context is kept only through the terminal outcome of the last report: acceptance, rejection, invalid response, exhausted N1, or cancellation by association replacement/restart/release or shutdown. Failed or unacknowledged octets are logged and counted in `upf_pfcp_undelivered_usage_octets_total`.
+Non-zero final usage is reported with USAR and TEBUR; a session with no non-zero usage uses UISR. The last request carries PSDBU only when both functions negotiated EPFAR (TS 29.244 V20.2.0 table 7.5.8.1-1 and clause 6.3.5.2). An EPFAR CP treats that as deletion (clause 6.3.5.3). Final USAR/TEBUR or UISR reports are sent to every CP. Other CPs can learn that the local context no longer exists from Cause 65 on their next session request. The UPF does not wait for a Session Deletion Request. Crossing Modification or Deletion requests find no live session. The remaining delivery context is kept only through the terminal outcome of the last report: acceptance, rejection, invalid response, exhausted N1, or cancellation by association replacement/restart/release or shutdown. Failed or unacknowledged octets are logged and counted in `upf_pfcp_undelivered_usage_octets_total`.
 
 Already admitted usage retains its original transaction until completion. Accepted earlier windows are excluded from the final report; explicitly rejected windows are merged only into the same URR lifetime. A timeout or invalid response cannot establish whether the CP processed the earlier window. During a crossing local release its unacknowledged octets are counted and logged, and are not issued again with a new UR-SEQN. Retransmissions of the original transaction retain identical bytes. Prior failure debt already restored into a live URR follows the existing ordinary-report policy described above.
 
 Each endpoint retains at most 128 local-release contexts, additionally bounded by its originated-request count and an accounting ceiling `R = max(16 MiB, 2048 * (urr_map_size + 128))` bytes. A single session owning every configured URR fits this ceiling; smaller configurations keep the 16 MiB floor. Admission reserves 2 KiB plus 2 KiB per URR before deletion. Each session has at most one final report outstanding, with a 16,000-octet message budget. Report-context admission pressure leaves the live session intact for retry. The memory plan reserves these contexts independently of originated request payloads on N4, Sxa and Sxb. Current-CP context-not-found cleanup uses this same local-release transaction. Unrecoverable rule-journal failures still require process restart; a poisoned data plane cannot safely commit a new per-session deletion.
 
-Enhanced PFCP Association Release is advertised as EPFAR (TS 29.244 V20.1.0 clauses 5.18.1 and 6.2.7.3.1). It is used only when the CP also advertises EPFAR. A CP's PARPS is acknowledged and stops new session admission. A local association release first sends PARPS. After its terminal response outcome, local policy proceeds with preparation even if the CP rejected it or exhausted N1; it never waits indefinitely for that request. Each session then uses the same local deletion and final-report procedure described above. URSS is sent only after all session reports reach terminal outcomes, including accounted delivery failures. The CP's Association Release Request completes the procedure; otherwise the existing T1/N1 window plus the exactly encoded release period bounds the final wait. Heartbeat failure cannot bypass preparation.
+Enhanced PFCP Association Release is advertised as EPFAR (TS 29.244 V20.2.0 clauses 5.18.1 and 6.2.7.3.1). It is used only when the CP also advertises EPFAR. A CP's PARPS is acknowledged and stops new session admission. A local association release first sends PARPS. After its terminal response outcome, local policy proceeds with preparation even if the CP rejected it or exhausted N1; it never waits indefinitely for that request. Each session then uses the same local deletion and final-report procedure described above. URSS is sent only after all session reports reach terminal outcomes, including accounted delivery failures. The CP's Association Release Request completes the procedure; otherwise the existing T1/N1 window plus the exactly encoded release period bounds the final wait. Heartbeat failure cannot bypass preparation.
 
 An early CP Association Release is accepted and starts asynchronous reclamation. Reports that can no longer be delivered are canceled and their outstanding octets counted. The API/session reclamation bound in the synthetic release fixture applies before testing absence of forwarding, including EPFAR. Shutdown uses one overall T1/N1-plus-release-period bound for each enhanced association. If safe deletion has not finished by that deadline, shutdown reports failure and retains unreclaimed ownership. Non-EPFAR shutdown keeps the existing asynchronous local deletion without inventing an enhanced exchange with that CP.
 
@@ -366,7 +376,7 @@ QER can retain its stable initial policer anchor alongside its current
 configuration. Committed live-ID accounting prevents new rules from consuming
 this reserve. Later retired batches wait for reclamation within the existing
 one-second transaction capacity budget; exhaustion returns Cause 75 (TS 29.244
-V20.1.0 table 8.2.1-1). Buffer bindings use the physical FAR capacity; buffer
+V20.2.0 table 8.2.1-1). Buffer bindings use the physical FAR capacity; buffer
 states use twice that capacity for overlapping lifetimes. At the chart sizes,
 FAR/QER/URR each use 2,177 physical slots; standalone defaults each use 131,199.
 

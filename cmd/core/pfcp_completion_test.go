@@ -33,7 +33,7 @@ func TestOriginatingProceduresReceiveOneTerminalResult(t *testing.T) {
 					assoc.heartbeatInFlight = true
 					request = message.NewHeartbeatRequest(0, ie.NewRecoveryTimeStamp(conn.RecoveryTimestamp))
 				case "report":
-					request = message.NewSessionReportRequest(77, 0, ie.NewReportType(0, 0, 0, 1))
+					request = message.NewSessionReportRequest(77, 0, ie.NewReportType(ie.ReportTypeDLDR))
 				case "setup", "sxa_setup", "sxb_setup":
 					delete(conn.NodeAssociations, assoc.ID)
 					ies := buildDefaultSetupRequestIEs(conn.profile, conn.nodeId, conn.RecoveryTimestamp, conn.featuresOctets)
@@ -49,7 +49,7 @@ func TestOriginatingProceduresReceiveOneTerminalResult(t *testing.T) {
 					}
 					request = message.NewAssociationSetupRequest(0, ies...)
 				case "update":
-					request = message.NewAssociationUpdateRequest(0, ie.NewNodeIDFQDN(conn.nodeId), ie.NewPFCPAssociationReleaseRequest(1, 0))
+					request = message.NewAssociationUpdateRequest(0, ie.NewNodeIDFQDN(conn.nodeId), ie.NewPFCPAssociationReleaseRequest(true, false))
 				}
 				send := func() error {
 					if procedure == "report" {

@@ -141,7 +141,7 @@ func UpdateDataPlaneAddresses(
 		return ErrNilGtpPathManager
 	}
 	gtpPathManager.UpdateLocalAddress(next.N3Address + GTPPortStr)
-	// TS 29.244 V20.1.0 clause 5.5.3: new UP-allocated F-TEIDs use
+	// TS 29.244 V20.2.0 clause 5.5.3: new UP-allocated F-TEIDs use
 	// the advertised address selected for the interface.
 	if n4 := pfcpSrv[N4PFCPKeyName]; n4 != nil {
 		n4.UpdateN3Address(net.ParseIP(next.N3AdvertisedAddress))

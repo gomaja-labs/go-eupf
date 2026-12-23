@@ -14,7 +14,7 @@ import (
 	"github.com/gomaja-labs/go-pfcp/message"
 )
 
-// TS 29.244 V20.1.0 clause 5.2.3.1: NOCP observes the first DL packet.
+// TS 29.244 V20.2.0 clause 5.2.3.1: NOCP observes the first DL packet.
 // This private fixture bypasses capability admission to isolate packet credits.
 func TestDownlinkNotificationWithZeroPacketCount(t *testing.T) {
 	for _, count := range []uint8{1, 0} {

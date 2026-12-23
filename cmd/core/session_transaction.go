@@ -53,7 +53,7 @@ func (conn *PfcpConnection) prepareSessionMutation(session *Session, kind sessio
 		}
 		// Use the complete plan, not reservation order: replacements consume
 		// no extra live capacity. Reject before buffer publication, rule writes
-		// or reservation commit. TS 29.244 V20.1.0 clauses 6.3.2.3, 6.3.3.3
+		// or reservation commit. TS 29.244 V20.2.0 clauses 6.3.2.3, 6.3.3.3
 		// and table 8.2.1-1 (Cause 75), with clause 8.2.80 Failed Rule ID.
 		change := ebpf.RuleCounts{FAR: planned.FAR - previous.FAR, QER: planned.QER - previous.QER, URR: planned.URR - previous.URR}
 		if family, err := tx.CheckRuleCapacity(change); err != nil {

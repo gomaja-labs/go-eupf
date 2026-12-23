@@ -83,7 +83,7 @@ func TestForwardingEstablishmentsFromCommonSMFShapes(t *testing.T) {
 				action = 12
 			}
 			rules := []*ie.IE{
-				ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(100), ie.NewPDI(ie.NewSourceInterface(0), uplink, ie.NewNetworkInstanceFQDN("internet"), ie.NewUEIPAddress(2, "192.0.2.10", "", 0, 0), ie.NewTGPPInterfaceType(ie.TGPPInterfaceTypeN33GPPAccess)), ie.NewOuterHeaderRemoval(6, 0), ie.NewFARID(1), ie.NewQERID(1)),
+				ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(100), ie.NewPDI(ie.NewSourceInterface(0), uplink, ie.NewNetworkInstanceFQDN("internet"), ie.NewUEIPAddress(2, "192.0.2.10", "", 0, 0), ie.NewTGPPInterfaceType(ie.TGPPInterfaceTypeN33GPPAccess)), ie.NewOuterHeaderRemoval(6), ie.NewFARID(1), ie.NewQERID(1)),
 				ie.NewCreatePDR(ie.NewPDRID(2), ie.NewPrecedence(100), ie.NewPDI(ie.NewSourceInterface(1), ie.NewNetworkInstanceFQDN("internet"), ie.NewUEIPAddress(6, "192.0.2.10", "", 0, 0), ie.NewTGPPInterfaceType(ie.TGPPInterfaceTypeN6)), ie.NewFARID(2), ie.NewQERID(1)),
 				ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(2), ie.NewForwardingParameters(ie.NewDestinationInterface(1), ie.NewNetworkInstanceFQDN("internet"))),
 				ie.NewCreateQER(ie.NewQERID(1), ie.NewGateStatus(0, 0), ie.NewMBR(1000, 1000), ie.NewQFI(9)),
@@ -96,8 +96,8 @@ func TestForwardingEstablishmentsFromCommonSMFShapes(t *testing.T) {
 			rules = append(rules, ie.NewCreateFAR(dl...))
 			if shape != "free5GC" {
 				rules = append(rules,
-					ie.NewCreatePDR(ie.NewPDRID(3), ie.NewPrecedence(20), ie.NewPDI(ie.NewSourceInterface(ie.SrcInterfaceCPFunction), ie.NewFTEID(7, 0, nil, nil, 0)), ie.NewOuterHeaderRemoval(6, 0), ie.NewFARID(2), ie.NewQERID(1)),
-					ie.NewCreatePDR(ie.NewPDRID(4), ie.NewPrecedence(10), ie.NewPDI(ie.NewSourceInterface(0), ie.NewFTEID(15, 0, nil, nil, 0), ie.NewNetworkInstanceFQDN("internet"), ie.NewSDFFilter("permit out 58 from ff02::2/128 to assigned", nil, nil, nil, 0)), ie.NewOuterHeaderRemoval(6, 0), ie.NewFARID(3)),
+					ie.NewCreatePDR(ie.NewPDRID(3), ie.NewPrecedence(20), ie.NewPDI(ie.NewSourceInterface(ie.SrcInterfaceCPFunction), ie.NewFTEID(7, 0, nil, nil, 0)), ie.NewOuterHeaderRemoval(6), ie.NewFARID(2), ie.NewQERID(1)),
+					ie.NewCreatePDR(ie.NewPDRID(4), ie.NewPrecedence(10), ie.NewPDI(ie.NewSourceInterface(0), ie.NewFTEID(15, 0, nil, nil, 0), ie.NewNetworkInstanceFQDN("internet"), ie.NewSDFFilter("permit out 58 from ff02::2/128 to assigned", nil, nil, nil, 0)), ie.NewOuterHeaderRemoval(6), ie.NewFARID(3)),
 					ie.NewCreateFAR(ie.NewFARID(3), ie.NewApplyAction(2), ie.NewForwardingParameters(ie.NewDestinationInterface(ie.DstInterfaceCPFunction), ie.NewOuterHeaderCreation(0x100, 300, "192.0.2.40", "", 0, 0, 0))))
 			}
 			request := message.NewSessionEstablishmentRequest(0, 1, append([]*ie.IE{ie.NewNodeIDFQDN("test"), ie.NewFSEID(42, net.ParseIP(peer), nil)}, rules...)...)

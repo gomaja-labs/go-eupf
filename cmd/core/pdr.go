@@ -32,7 +32,7 @@ func applyPDR(info SPDRInfo, maps ebpf.ForwardingPlaneController) error {
 	return nil
 }
 
-// TS 29.244 V20.1.0 Tables 7.5.3.2-1 and 7.5.5.5-1 require every
+// TS 29.244 V20.2.0 Tables 7.5.3.2-1 and 7.5.5.5-1 require every
 // newly allocated resource, including simultaneous F-TEID and UE-IP choices.
 func allocatedPDRChildren(pdr SPDRInfo, n3, n9 net.IP) []*ie.IE {
 	children := []*ie.IE{ie.NewPDRID(uint16(pdr.PdrID))}

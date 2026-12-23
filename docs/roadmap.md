@@ -24,7 +24,7 @@ and a defined policy for existing sessions when mappings change. Update
 [`cmd/core/pfcp_session_handlers.go`](../cmd/core/pfcp_session_handlers.go) and
 [`cmd/core/pdr.go`](../cmd/core/pdr.go), including response selection and
 local-tunnel validation. Test both receive and advertised paths, concurrent
-updates and return routing. TS 29.244 V20.1.0 clause 5.5.3 and clause 8.2.3
+updates and return routing. TS 29.244 V20.2.0 clause 5.5.3 and clause 8.2.3
 govern allocated F-TEIDs; TS 29.281 V19.2.0 clauses 3.1 and 4.2.1 cover tunnel endpoint
 identification. A prefix policy must preserve those endpoint identities.
 
@@ -70,7 +70,7 @@ resource ceilings, session deletion and observability. A possible design uses
 bounded forward/reverse flow maps in the XDP path and reconciles their lifetime
 with [`session state`](../cmd/core/session.go), configuration and restart
 handling. It needs checksum, reverse-path, collision and exhaustion captures,
-not just map tests. TS 29.244 V20.1.0 clause 5.4.8 describes traffic steering
+not just map tests. TS 29.244 V20.2.0 clause 5.4.8 describes traffic steering
 to service functions including NAT; it does not specify a complete embedded
 NAT implementation. Translation-specific standards and their current status
 must be selected once the NAT scope is defined.
@@ -88,7 +88,7 @@ Implementation needs node-level PFD Management Request/Response handling in
 shared across sessions and controlling CPs, Application ID matching in the
 rule model and XDP path, and a declared supported subset of PFD Contents.
 Define replacement/deletion, rollback, association interactions and application
-start/stop reporting before advertising support. TS 29.244 V20.1.0 clause
+start/stop reporting before advertising support. TS 29.244 V20.2.0 clause
 6.2.5 makes PFD management optional and defines its node-wide scope and atomic
 failure behaviour; Tables 7.4.3.1-1 through 7.4.3.1-3 and 7.4.3.2-1 define the
 messages. Clause 8.2.6 defines Application ID and clause 8.2.39 defines PFD
@@ -125,7 +125,7 @@ Add a pinned lab under `docs/deployments` and a repeatable harness alongside
 session-establishment success, forwarding and sustained throughput results;
 collect PFCP/GTP-U captures and resource measurements. Distinct ports on a
 shared gNB IP must not collapse tunnel identity. TS 29.281 V19.2.0 clauses 3.1 and 4.2.1
-and TS 29.244 V20.1.0 clause 5.6.2 provide tunnel/session identity checks.
+and TS 29.244 V20.2.0 clause 5.6.2 provide tunnel/session identity checks.
 These tests would not by themselves establish commercial capacity.
 
 ## One UE and three gNBs with UERANSIM
@@ -143,7 +143,7 @@ the chosen UERANSIM version's capabilities, then add a pinned lab under
 tunnel changes and GTP-U continuity, loss and End Marker handling; relevant
 UPF code is [`pfcp_session_handlers.go`](../cmd/core/pfcp_session_handlers.go)
 and the [XDP entrypoint](../cmd/ebpf/xdp/n3n6_entrypoint.c).
-TS 29.244 V20.1.0 clause 5.6.3 governs rule modification; TS 29.281 V19.2.0
+TS 29.244 V20.2.0 clause 5.6.3 governs rule modification; TS 29.281 V19.2.0
 clause 7.3.2 governs End Markers. These are UPF checks, not a specification of
 radio mobility or simulated RSSI. Select current radio/core procedure documents
 after defining the lab's mobility scenario.
@@ -161,7 +161,7 @@ a tunnel or a gateway, and design prefix ownership, overlap rejection,
 permissions, readiness, failover and route removal. Add manifests and lifecycle
 checks under `.deploy/helm/eupf`, `docs/deployments` and `scripts`; test return
 traffic, pod rescheduling and stale-route cleanup. Keep deployment routing
-separate from PFCP session admission. TS 29.244 V20.1.0 clause 5.2.1 describes
+separate from PFCP session admission. TS 29.244 V20.2.0 clause 5.2.1 describes
 packet detection and forwarding rules; it does not require BGP or define a
 Kubernetes route controller. Prefix aggregation needs deployment evidence that
 the entire prefix has the same reachable UPF next hop.
@@ -175,7 +175,7 @@ model and a repeatable service-chain lab are available. The current
 Forwarding Policy IE with Cause 70 (Invalid Forwarding Policy); it does not
 interpret the opaque policy identifier as an NSH header or service-path ID.
 
-TS 29.244 V20.1.0 clauses 5.4.8 and 8.2.23 and Table 7.5.2.3-2 define steering
+TS 29.244 V20.2.0 clauses 5.4.8 and 8.2.23 and Table 7.5.2.3-2 define steering
 through a policy configured locally in the UPF. The encapsulation and the
 forwarding between service functions are deployment choices outside PFCP.
 

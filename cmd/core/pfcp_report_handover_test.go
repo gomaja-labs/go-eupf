@@ -11,7 +11,7 @@ import (
 	"github.com/gomaja-labs/go-pfcp/message"
 )
 
-// TS 29.244 V20.1.0 table 7.5.4.1-1 and clause 6.3.5.3: failure
+// TS 29.244 V20.2.0 table 7.5.4.1-1 and clause 6.3.5.3: failure
 // at a superseded CP F-SEID says nothing about the current session context.
 func TestFailedReportFollowsCurrentCPFSEID(t *testing.T) {
 	for _, origin := range []string{"usage", "adc", "dldr", "queued", "threshold"} {
@@ -39,7 +39,7 @@ func TestFailedReportFollowsCurrentCPFSEID(t *testing.T) {
 						case "dldr":
 							SendDownlinkNotificationReport(conn, 11, 0, assoc.ID, 1, false)
 						case "queued":
-							conn.sendQueued([]queuedMessage{{msg: message.NewSessionReportRequest(77, 0, ie.NewReportType(0, 0, 0, 1)), association: assoc.ID, localSEID: 11}})
+							conn.sendQueued([]queuedMessage{{msg: message.NewSessionReportRequest(77, 0, ie.NewReportType(ie.ReportTypeDLDR)), association: assoc.ID, localSEID: 11}})
 						case "threshold":
 							conn.SendReports()
 						}

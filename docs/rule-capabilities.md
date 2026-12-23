@@ -1,7 +1,7 @@
 # Rule capability audit
 
 This table covers every direct child IE in the Create/Update PDR, PDI, FAR,
-Forwarding Parameters, QER, URR and BAR tables of **TS 29.244 V20.1.0**.
+Forwarding Parameters, QER, URR and BAR tables of **TS 29.244 V20.2.0**.
 Each source cell names the actual table. An implemented group supports only its
 listed children. A rejected grouped feature includes its nested children.
 Unknown/unexpected IEs and excess singular occurrences are ignored under
@@ -16,12 +16,12 @@ mandatory fields retain the procedural causes specified in clauses 7.5–7.6.
 The old FAR-trigger polling path is removed; usage polling never reads or mutates
 published FARs. BUFF/NOCP and BAR control the bounded application packet pool.
 DDND, DLBD, UDBC and DBDM advertise the implemented buffering parameters
-(TS 29.244 V20.1.0 table 8.2.25-1). These tables do not claim compatibility
+(TS 29.244 V20.2.0 table 8.2.25-1). These tables do not claim compatibility
 with every SMF feature.
 
 ## PDR
 
-| IE | Treatment | Reason / supported subset | TS 29.244 V20.1.0 table |
+| IE | Treatment | Reason / supported subset | TS 29.244 V20.2.0 table |
 |---|---|---|---|
 | PDR ID | Implemented | Session-local identity. | 7.5.2.2-1, 7.5.4.2-1 |
 | Precedence | Implemented | Lower numeric value wins. | 7.5.2.2-1, 7.5.4.2-1 |
@@ -44,7 +44,7 @@ with every SMF feature.
 
 ## PDI
 
-| IE | Treatment | Reason / supported subset | TS 29.244 V20.1.0 table |
+| IE | Treatment | Reason / supported subset | TS 29.244 V20.2.0 table |
 |---|---|---|---|
 | Source Interface | Implemented | Access, Core or CP-function; Core GTP needs a distinct N9 address. | 7.5.2.2-2 |
 | Local F-TEID | Implemented | UP allocation with CHOOSE; an existing UP-allocated tunnel may be referenced. RESTI permits restoration. | 7.5.2.2-2 |
@@ -74,7 +74,7 @@ with every SMF feature.
 
 ## FAR
 
-| IE | Treatment | Reason / supported subset | TS 29.244 V20.1.0 table |
+| IE | Treatment | Reason / supported subset | TS 29.244 V20.2.0 table |
 |---|---|---|---|
 | FAR ID | Implemented | Session-local identity. | 7.5.2.3-1, 7.5.4.3-1 |
 | Apply Action | Implemented | Exactly one of FORW, DROP or BUFF; NOCP only with BUFF. Other actions are rejected. | 7.5.2.3-1, 7.5.4.3-1 |
@@ -90,7 +90,7 @@ with every SMF feature.
 
 ## Forwarding Parameters
 
-| IE | Treatment | Reason / supported subset | TS 29.244 V20.1.0 table |
+| IE | Treatment | Reason / supported subset | TS 29.244 V20.2.0 table |
 |---|---|---|---|
 | Destination Interface | Implemented | Access, Core, SGi/N6 or CP-function; actual output follows the supplied GTP-U tunnel and kernel FIB. | 7.5.2.3-2, 7.5.4.3-2 |
 | Network Instance | Implemented | Admission-policy alias of the sole routing domain. | 7.5.2.3-2, 7.5.4.3-2 |
@@ -114,7 +114,7 @@ with every SMF feature.
 
 ## QER
 
-| IE | Treatment | Reason / supported subset | TS 29.244 V20.1.0 table |
+| IE | Treatment | Reason / supported subset | TS 29.244 V20.2.0 table |
 |---|---|---|---|
 | QER ID | Implemented | Session-local identity. | 7.5.2.5-1, 7.5.4.5-1 |
 | QER Correlation ID | Rejected | Cross-session APN rate correlation is not implemented. | 7.5.2.5-1, 7.5.4.5-1 |
@@ -135,7 +135,7 @@ with every SMF feature.
 
 ## URR
 
-| IE | Treatment | Reason / supported subset | TS 29.244 V20.1.0 table |
+| IE | Treatment | Reason / supported subset | TS 29.244 V20.2.0 table |
 |---|---|---|---|
 | URR ID | Implemented | Session-local identity. | 7.5.2.4-1, 7.5.4.4-1 |
 | Measurement Method | Implemented | Post-QoS octet volume only. | 7.5.2.4-1, 7.5.4.4-1 |
@@ -172,7 +172,7 @@ with every SMF feature.
 
 ## BAR
 
-| IE | Treatment | Reason / supported subset | TS 29.244 V20.1.0 table |
+| IE | Treatment | Reason / supported subset | TS 29.244 V20.2.0 table |
 |---|---|---|---|
 | BAR ID | Implemented | One session-local BAR, including ID zero; create, update, remove and Report Response updates. | 7.5.2.6-1, 7.5.4.11-1, 7.5.9.2-1 |
 | Downlink Data Notification Delay | Implemented | EPC notification delay; ignored for 5GC notification timing (clauses 5.2.4.2, 5.2.2.3.1). | 7.5.2.6-1, 7.5.4.11-1, 7.5.9.2-1 |
@@ -239,7 +239,7 @@ There is one supported IPv4 address and one supported IPv6 prefix in this set;
 ambiguous multiple addresses are rejected rather than widening the filter.
 Access filters reverse a downlink description's endpoints and ports. A missing
 assigned address remains a rejection. Malformed optional Flow Descriptions are
-absent under TS 29.244 V20.1.0 clause 7.6.8. The grammar is:
+absent under TS 29.244 V20.2.0 clause 7.6.8. The grammar is:
 
 `permit out <decimal-protocol|ip|protocol-name> from <address[/mask]|any> [port[-port]] to <address[/mask]|assigned> [port[-port]]`
 
@@ -252,13 +252,13 @@ Protocol names resolve to their numbers through `/etc/protocols`. An explicit
 port predicate on a protocol without visible ports matches no packet; it
 does not reject the request.
 
-FTUP is always advertised. TS 29.244 V20.1.0 clause 5.5.1 requires UP F-TEID
+FTUP is always advertised. TS 29.244 V20.2.0 clause 5.5.1 requires UP F-TEID
 allocation in EPC/5GC. New CP-allocated tunnels are rejected with Cause 71;
 RESTI allows an available existing tunnel during restoration. Referencing an
 already UP-allocated F-TEID in the same session does not allocate a new CP tunnel.
 
 Source and Destination Interface CP-function values are supported for GTP-U
-N4-u/Sx-u forwarding (TS 29.244 V20.1.0 clause 5.3.1). Local tunnel addresses
+N4-u/Sx-u forwarding (TS 29.244 V20.2.0 clause 5.3.1). Local tunnel addresses
 remain IPv4-only: an F-TEID CHOOSE offering both families receives V4 only;
 a V6-only choice returns Cause 76. Numeric SDF protocol values cover 0-255,
 with a separate `ip` wildcard. TCP, UDP and SCTP port ranges are supported;
@@ -268,7 +268,7 @@ counted by `upf_ignored_sdf_filters_total`.
 
 ## CP-function traffic directions
 
-TS 29.244 V20.1.0 clauses 5.3.1 and 5.4.4 govern the following IPv4
+TS 29.244 V20.2.0 clauses 5.3.1 and 5.4.4 govern the following IPv4
 GTP-U forwarding forms. Destination Interface is retained by both Create FAR
 and Update FAR; an omitted update preserves it.
 
@@ -296,11 +296,11 @@ every overlapping ordinary FORW rule reject. UP-constructed ordinary N3/N9/EPC E
 
 N3, N9 and N4-u outer tunnel endpoints remain IPv4. N4-u uses the configured N3
 IPv4 address. CHOOSE offering V4 and V6 receives V4 only; a V6-only offer returns
-Cause 76 (TS 29.244 V20.1.0 clause 8.2.3).
+Cause 76 (TS 29.244 V20.2.0 clause 8.2.3).
 
 ## End Marker transmission
 
-TS 29.244 V20.1.0 clause 5.3.2, table 7.5.4.3-1 and clause 8.2.31
+TS 29.244 V20.2.0 clause 5.3.2, table 7.5.4.3-1 and clause 8.2.31
 control UP-constructed End Markers. SNDEM applies to its enclosing updated FAR.
 It is not supported as a top-level Session Modification flag. EMPU is set in
 UP Function Features (table 8.2.25-1, octet 6 bit 1).
@@ -333,7 +333,7 @@ as for G-PDUs, because their content must be removed before relay
 direction, a QER with a QFI inserts the DL container. Markers do not apply QER
 gates or rates, charge URRs, or trigger a downlink-data notification.
 G-PDUs use the same container insertion/deletion instruction (TS 29.244
-V20.1.0 clause 5.17.3 and table 8.2.64-2; TS 38.415 V19.1.0 clause 5.5.2.1).
+V20.2.0 clause 5.17.3 and table 8.2.64-2; TS 38.415 V19.1.0 clause 5.5.2.1).
 
 Generated markers on labeled N3/N9 data-forwarding tunnels include one QFI
 selected in PDR-ID and QER-binding order from the old rules. A deletion
@@ -364,24 +364,24 @@ wire FIFO applies to packets using the same continuation; mixed continuations
 can overtake after hand-over. DROP, DROBU, FAR/BAR removal and session deletion
 cancel packets not yet handed over. A packet already handed to the kernel is
 outside the UPF's control, just as on the ordinary fast path. Buffering does not
-charge the original QER/URR processing a second time (TS 29.244 V20.1.0 clause
+charge the original QER/URR processing a second time (TS 29.244 V20.2.0 clause
 5.2.4.2).
 
 A Session Modification Request with PFCPSMReq-Flags DROBU discards all packets
 retained before that request, then applies its FAR changes. If BUFF|NOCP remains
 in force, the next downlink packet starts a new notification period (TS 29.244
-V20.1.0 clauses 5.2.4.3 and 8.2.31). Packets already handed over remain outside
+V20.2.0 clauses 5.2.4.3 and 8.2.31). Packets already handed over remain outside
 the retained queue.
 
 PDU Session Container insertion on relayed G-PDUs and End Markers requires the
-FAR's 3GPP Interface Type to be N3 or N9 for data forwarding (TS 29.244 V20.1.0
+FAR's 3GPP Interface Type to be N3 or N9 for data forwarding (TS 29.244 V20.2.0
 clause 5.17.3). The UPF cannot otherwise identify an EPS-to-5GS forwarding tunnel.
 Ordinary N9 and N4-u relays preserve received extension headers; their QER QFI
 alone does not request insertion of a downlink container.
 
 ## Session and association procedures
 
-| IE / procedure | Treatment | Behavior | TS 29.244 V20.1.0 source |
+| IE / procedure | Treatment | Behavior | TS 29.244 V20.2.0 source |
 |---|---|---|---|
 | Session-level User Plane Inactivity Timer | Implemented | Establishment and Modification; zero/null disables, updates preserve inactivity age, UPIR disarms reporting until updated. | 5.11.2, 8.2.83, 7.5.2.1-1, 7.5.4.1-1 |
 | UP-initiated session release | Implemented | Local deletion precedes final USAR/TEBUR or UISR; PSDBU in the last report only when both functions negotiated EPFAR; terminal failure is counted. REST returns the CP's EPFAR negotiation state. | 5.18.2, 6.3.5.2–3, 7.5.8.1-1, 8.2.119 |

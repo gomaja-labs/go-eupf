@@ -30,7 +30,7 @@ func TestURRReplacementAtLiveLimit(t *testing.T) {
 		{"remove_and_create_urr", func(seid uint64) *message.SessionModificationRequest {
 			return message.NewSessionModificationRequest(seid, 2,
 				ie.NewRemoveURR(ie.NewURRID(1)),
-				ie.NewCreateURR(ie.NewURRID(3), ie.NewMeasurementMethod(0, 1, 0), ie.NewReportingTriggers(0x02, 0, 0), ie.NewVolumeThreshold(1, 1000000, 0, 0)),
+				ie.NewCreateURR(ie.NewURRID(3), ie.NewMeasurementMethod(false, true, false), ie.NewReportingTriggers(0x02, 0, 0), ie.NewVolumeThreshold(1, 1000000, 0, 0)),
 				ie.NewUpdatePDR(ie.NewPDRID(1), ie.NewURRID(3)))
 		}},
 		{"stopped_usage_dissociation", func(seid uint64) *message.SessionModificationRequest {
@@ -49,8 +49,8 @@ func TestURRReplacementAtLiveLimit(t *testing.T) {
 			conn.ResourceManager, _ = service.NewResourceManager("", 0)
 			req := message.NewSessionEstablishmentRequest(0, 1, ie.NewNodeIDFQDN("test"), ie.NewFSEID(42, net.ParseIP(peer), nil),
 				ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(1)),
-				ie.NewCreateURR(ie.NewURRID(1), ie.NewMeasurementMethod(0, 1, 0), ie.NewReportingTriggers(0x02, 0, 0), ie.NewVolumeThreshold(1, 1000000, 0, 0)),
-				ie.NewCreateURR(ie.NewURRID(2), ie.NewMeasurementMethod(0, 1, 0), ie.NewReportingTriggers(0x02, 0, 0), ie.NewVolumeThreshold(1, 1000000, 0, 0)),
+				ie.NewCreateURR(ie.NewURRID(1), ie.NewMeasurementMethod(false, true, false), ie.NewReportingTriggers(0x02, 0, 0), ie.NewVolumeThreshold(1, 1000000, 0, 0)),
+				ie.NewCreateURR(ie.NewURRID(2), ie.NewMeasurementMethod(false, true, false), ie.NewReportingTriggers(0x02, 0, 0), ie.NewVolumeThreshold(1, 1000000, 0, 0)),
 				ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(100), ie.NewPDI(ie.NewSourceInterface(1), ie.NewUEIPAddress(6, "192.0.2.10", "", 0, 0)), ie.NewFARID(1), ie.NewURRID(1)),
 				ie.NewCreatePDR(ie.NewPDRID(2), ie.NewPrecedence(100), ie.NewPDI(ie.NewSourceInterface(1), ie.NewUEIPAddress(6, "192.0.2.11", "", 0, 0)), ie.NewFARID(1), ie.NewURRID(2)))
 			reply, _, err := HandlePfcpSessionEstablishmentRequest(conn, req, peer)
@@ -132,7 +132,7 @@ func TestSessionDeletionReturnsLiveURRCapacityBeforeReclamation(t *testing.T) {
 		t.Helper()
 		reply, _, err := HandlePfcpSessionEstablishmentRequest(conn, message.NewSessionEstablishmentRequest(0, uint32(seid),
 			ie.NewNodeIDFQDN("test"), ie.NewFSEID(seid, net.ParseIP(peer), nil),
-			ie.NewCreateURR(ie.NewURRID(1), ie.NewMeasurementMethod(0, 1, 0))), peer)
+			ie.NewCreateURR(ie.NewURRID(1), ie.NewMeasurementMethod(false, true, false))), peer)
 		if err != nil {
 			t.Fatal(err)
 		}

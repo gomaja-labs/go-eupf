@@ -21,7 +21,7 @@ type reportCleanup struct {
 }
 
 // bindReportUsageLocked retains the octets admitted to reliable delivery. A
-// failed transfer returns them to that URR's next report (TS 29.244 V20.1.0
+// failed transfer returns them to that URR's next report (TS 29.244 V20.2.0
 // clauses 6.3.5.2 and 6.4), independently of subsequent counter resets.
 func (conn *PfcpConnection) bindReportUsageLocked(msg message.Message, assoc *NodeAssociation, seid uint64) {
 	report, ok := msg.(*message.SessionReportRequest)
@@ -114,7 +114,7 @@ func (conn *PfcpConnection) serviceReportCleanupLocked(now time.Time) {
 		if conn.associationByID(assoc.ID) != assoc || session == nil {
 			// A preceding item in this detached queue may already have
 			// deleted the session. Preserve each rejected window exactly once
-			// (TS 29.244 V20.1.0 clauses 6.3.5.2 and 6.4).
+			// (TS 29.244 V20.2.0 clauses 6.3.5.2 and 6.4).
 			if release := conn.localReleases[req.localSEID]; release != nil && release.association == assoc {
 				release.retainFailedUsage(req, req.completedOutcome)
 			} else {

@@ -2,7 +2,7 @@
 
 Current free5GC SMFs are incompatible with this release because they allocate
 new F-TEIDs in the CP without CHOOSE. eUPF rejects those requests with Cause 71
-(TS 29.244 V20.1.0 clause 5.5.1); see
+(TS 29.244 V20.2.0 clause 5.5.1); see
 [free5GC #509](https://github.com/free5gc/free5gc/issues/509). The free5GC
 commands and historical logs below are topology references only.
 

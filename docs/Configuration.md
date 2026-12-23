@@ -305,7 +305,7 @@ These settings take effect at startup and are shared by all PFCP endpoints. BUFF
 
 Accepting a BAR or BUFF/NOCP FAR never reserves packet storage or reduces session capacity. Compact metadata is sized to `max_sessions` and the FAR pool. Storage is taken per packet and shared across all endpoints, bounded by the global pool and the per-session limit. Fixed ring slots carry at most 2048 Ethernet-frame bytes; oversized frames, exhausted packet credit and a full ring drop the packet and increment `upf_buffer_discarded_packets_total{reason="overflow"}`. Retained expiry and cancellation are counted separately with reasons `expiry` and `cancellation`; `upf_buffer_retained_packets` includes admitted ring records as well as application storage. Notification observations use separate durable state, so every first eligible downlink packet can notify even when it cannot be stored.
 
-BAR-associated FARs share their total and downlink-only suggested packet counts. Lowering a suggested count applies to later arrivals: existing packets stay until forwarding, discard or expiry (TS 29.244 V20.1.0 clauses 8.2.30 and 8.2.100). Extended DL duration replaces ordinary DL retention. A valid retained packet receives a bounded output window after producer grace permits forwarding. Size the pool using the memory plan and validate retention and forwarding load for the deployment.
+BAR-associated FARs share their total and downlink-only suggested packet counts. Lowering a suggested count applies to later arrivals: existing packets stay until forwarding, discard or expiry (TS 29.244 V20.2.0 clauses 8.2.30 and 8.2.100). Extended DL duration replaces ordinary DL retention. A valid retained packet receives a bounded output window after producer grace permits forwarding. Size the pool using the memory plan and validate retention and forwarding load for the deployment.
 
 Signalling captures use the PFCP socket's bound local address and the datagram's
 peer address, with IPv4-mapped IPv6 addresses recorded as IPv4. IPv6 peers use
@@ -319,7 +319,7 @@ a capture limitation, not a Node ID or a guessed tunnel address.
 `inactivity_release_timeout` controls local inactivity release as described in
 the startup table. When enabled, expiry deletes a session
 through the same transaction and final-report procedure as REST release
-(TS 29.244 V20.1.0 clause 5.18.2). Helm exposes the environment variable and the
+(TS 29.244 V20.2.0 clause 5.18.2). Helm exposes the environment variable and the
 configuration-file example, and the CLI configuration schema carries the key.
 The common configuration validation checks its bound for every source.
 
@@ -352,7 +352,7 @@ QER can retain its stable initial policer anchor alongside its current
 configuration. Committed live-ID accounting prevents new rules from consuming
 this reserve. Later retired batches wait for reclamation within the existing
 one-second transaction capacity budget; exhaustion returns Cause 75 (TS 29.244
-V20.1.0 table 8.2.1-1). Buffer bindings use the physical FAR capacity; buffer
+V20.2.0 table 8.2.1-1). Buffer bindings use the physical FAR capacity; buffer
 states use twice that capacity for overlapping lifetimes. At the default derived sizes, FAR/QER/URR each use 2,177 physical slots for
 1,024 sessions and 131,199 for 65,535 sessions. These equal counts depend on
 the default QER live limit being half the FAR/URR live limits.

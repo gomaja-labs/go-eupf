@@ -8,7 +8,7 @@ import (
 	"github.com/gomaja-labs/go-pfcp/message"
 )
 
-// TS 29.244 V20.1.0 table 7.5.4.1-1 and clause 5.2.4.3.
+// TS 29.244 V20.2.0 table 7.5.4.1-1 and clause 5.2.4.3.
 func TestModificationDROBUIsAccepted(t *testing.T) {
 	request := message.NewSessionModificationRequest(11, 1, ie.NewPFCPSMReqFlags(1))
 	if err := validateSessionCapability(request); err != nil {
@@ -28,7 +28,7 @@ func TestModificationSessionFlagsKeepUnsupportedFlagsRejected(t *testing.T) {
 
 func TestModificationFlagsIgnoreSpareBits(t *testing.T) {
 	for _, flags := range []uint8{0, 1, 128, 129} {
-		if err := validateSessionCapability(message.NewSessionModificationRequest(11, 1, ie.NewPFCPSMReqFlags(flags))); err != nil {
+		if err := validateSessionCapability(message.NewSessionModificationRequest(11, 1, ie.New(ie.PFCPSMReqFlags, []byte{flags}))); err != nil {
 			t.Fatalf("flags=%d: %v", flags, err)
 		}
 	}

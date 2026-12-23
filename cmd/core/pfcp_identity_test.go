@@ -40,7 +40,7 @@ func identitySetup(t *testing.T, conn *PfcpConnection, peer *net.UDPConn, node s
 }
 
 // identityConnection returns a protocol connection with a TEID pool, so that the
-// UP function can allocate the F-TEIDs it must allocate (TS 29.244 V20.1.0 clause 5.5.1).
+// UP function can allocate the F-TEIDs it must allocate (TS 29.244 V20.2.0 clause 5.5.1).
 func identityConnection(t *testing.T) *PfcpConnection {
 	t.Helper()
 	conn := newProtocolConnection(t)
@@ -56,7 +56,7 @@ func identityEstablish(t *testing.T, conn *PfcpConnection, peer *net.UDPConn, no
 	t.Helper()
 	request := message.NewSessionEstablishmentRequest(0, 2,
 		newIeNodeID(node), ie.NewFSEID(77, net.ParseIP(entity).To4(), nil),
-		ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(1), ie.NewPDI(ie.NewSourceInterface(ie.SrcInterfaceAccess), ie.NewFTEID(5, 0, nil, nil, 0)), ie.NewFARID(1)), // TS 29.244 V20.1.0 clause 5.5.1: the UP function allocates the F-TEID.
+		ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(1), ie.NewPDI(ie.NewSourceInterface(ie.SrcInterfaceAccess), ie.NewFTEID(5, 0, nil, nil, 0)), ie.NewFARID(1)), // TS 29.244 V20.2.0 clause 5.5.1: the UP function allocates the F-TEID.
 		ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(1)))
 	conn.Handle(protocolWire(t, request), peer.LocalAddr().(*net.UDPAddr))
 	response := identityRead(t, peer).(*message.SessionEstablishmentResponse)

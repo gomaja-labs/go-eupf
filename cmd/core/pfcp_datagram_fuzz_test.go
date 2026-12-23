@@ -24,7 +24,7 @@ func FuzzPFCPDatagram(f *testing.F) {
 		}
 		f.Add(wire)
 	}
-	// TS 29.244 V20.1.0 clauses 6.5 and 7.2.1A: exercise framing only
+	// TS 29.244 V20.2.0 clauses 6.5 and 7.2.1A: exercise framing only
 	// after both features have been negotiated, with work bounded by the UDP datagram.
 	for _, count := range []int{2, 32, 33} {
 		messages := make([]message.Message, count)

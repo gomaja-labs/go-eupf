@@ -22,7 +22,7 @@ func (manager *ResourceManager) SetSessionCapacity(maximum uint32) error {
 
 // AdmitSession reserves one context across every endpoint and association.
 // The reservation lasts through rule retirement, including rejected requests
-// that published temporary rules. TS 29.244 V20.1.0 table 8.2.1-1 specifies
+// that published temporary rules. TS 29.244 V20.2.0 table 8.2.1-1 specifies
 // Cause 75 when the UP function lacks resources for another PFCP session.
 func (manager *ResourceManager) AdmitSession(id uint64) error {
 	if manager == nil {

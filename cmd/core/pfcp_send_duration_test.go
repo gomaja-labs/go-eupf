@@ -10,7 +10,7 @@ import (
 
 func TestAssociationReleaseSendDurationIsExactlyRepresentable(t *testing.T) {
 	// The only duration IE currently encoded by the UPF is Graceful Release
-	// Period. TS 29.244 V20.1.0 clause 8.2.78 requires whole two-second units.
+	// Period. TS 29.244 V20.2.0 clause 8.2.78 requires whole two-second units.
 	for _, seconds := range []uint32{0, 1, 2, 3, 4, 5, 59, 60} {
 		for _, retries := range []uint32{0, 1, 3, 10} {
 			conn := &PfcpConnection{requestTimeout: time.Duration(seconds) * time.Second, requestRetries: retries}

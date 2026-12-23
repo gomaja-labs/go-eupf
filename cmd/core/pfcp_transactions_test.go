@@ -224,7 +224,7 @@ func TestMalformedMatchedReportResponseDoesNotReachApplication(t *testing.T) {
 		called = true
 		return nil, false, nil
 	}}
-	request := message.NewSessionReportRequest(1, 0, ie.NewReportType(0, 0, 1, 0))
+	request := message.NewSessionReportRequest(1, 0, ie.NewReportType(ie.ReportTypeUSAR))
 	conn.stateMu.Lock()
 	wire, err := conn.prepareRequestContext(request, peer.LocalAddr().(*net.UDPAddr), false, conn.socket(), "", nil, 1)
 	conn.stateMu.Unlock()

@@ -19,7 +19,7 @@ const activityMaxInterval = 5 * time.Second
 
 // Two observations can contribute rounding delay. A 1/40 interval bounds
 // that delay to 5% of the timer, with a 200 ms floor and ten-second ceiling,
-// plus the worker tick and scheduling/I/O delay (TS 29.244 V20.1.0 clause 5.11.2).
+// plus the worker tick and scheduling/I/O delay (TS 29.244 V20.2.0 clause 5.11.2).
 func activityObservationInterval(timer time.Duration) time.Duration {
 	if timer <= 0 {
 		return 0
@@ -80,7 +80,7 @@ func (activity *sessionActivity) afterReadings(release func()) {
 	release()
 }
 
-// TS 29.244 V20.1.0 clauses 5.11.2 and 8.2.83: a zero or null timer
+// TS 29.244 V20.2.0 clauses 5.11.2 and 8.2.83: a zero or null timer
 // disables reporting; an updated nonzero timer rearms it without resetting age.
 func (conn *PfcpConnection) stageSessionActivity(session *Session, timer *ie.IE, timerOptional bool) error {
 	if timer != nil {
@@ -232,7 +232,7 @@ func (conn *PfcpConnection) runInactivity() {
 	}
 }
 
-// TS 29.244 V20.1.0 clauses 5.11.2 and 5.18.2 share the received-packet
+// TS 29.244 V20.2.0 clauses 5.11.2 and 5.18.2 share the received-packet
 // activity source. Sampling rounds activity time upwards, never expiring early.
 func (conn *PfcpConnection) serviceInactivity(now time.Time) bool {
 	return conn.sampleInactivity(now, true, 0)
@@ -242,7 +242,7 @@ func (conn *PfcpConnection) serviceInactivityUpdates(now time.Time, seid uint64)
 	conn.sampleInactivity(now, false, seid)
 }
 
-// TS 29.244 V20.1.0 clause 5.11.2: a timer instruction rearms reporting
+// TS 29.244 V20.2.0 clause 5.11.2: a timer instruction rearms reporting
 // without resetting packet age. Other requests use the background sweep;
 // unrelated FAR changes must not add an activity read to every request.
 func (conn *PfcpConnection) serviceInactivityRequest(request message.Message) {
@@ -339,7 +339,7 @@ func (conn *PfcpConnection) sampleInactivity(now time.Time, periodic bool, prior
 	// overtaking a still-unapplied positive observation.
 	for i := range batch[:n] {
 		item := &batch[i]
-		// TS 29.244 V20.1.0 clause 5.11.2: an empty observation may expire
+		// TS 29.244 V20.2.0 clause 5.11.2: an empty observation may expire
 		// only as of the read's beginning:
 		// a packet can arrive after the empty value was copied. A positive
 		// observation covers every packet up to its completed clear instead.
@@ -359,7 +359,7 @@ func (conn *PfcpConnection) sampleInactivity(now time.Time, periodic bool, prior
 		activity.sampling = false
 		// Setup may retain the session under a new association while the map
 		// read is in flight. Resolve its current owner under stateMu, including
-		// removal by release or CP restart (TS 29.244 V20.1.0 clause 5.11.2).
+		// removal by release or CP restart (TS 29.244 V20.2.0 clause 5.11.2).
 		assoc := conn.activitySessions[seid]
 		if assoc == nil {
 			continue
@@ -391,7 +391,7 @@ func (conn *PfcpConnection) sampleInactivity(now time.Time, periodic bool, prior
 		if !session.inactivityArmed || elapsed < session.inactivityTimer {
 			continue
 		}
-		request := message.NewSessionReportRequest(session.RemoteSEID, 0, ie.NewReportType(1, 0, 0, 0))
+		request := message.NewSessionReportRequest(session.RemoteSEID, 0, ie.NewReportType(ie.ReportTypeUPIR))
 		peer := session.reportPeer(conn)
 		if peer == nil {
 			PfcpReportFailures.WithLabelValues("missing_address").Inc()

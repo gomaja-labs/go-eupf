@@ -34,7 +34,7 @@ type replayUsage struct{ entries, bytes int }
 // Reserve admits a maximum-size response before executing a new request. Fair
 // shares identify associations by local endpoint and peer Node ID across
 // N4/Sxa/Sxb. Retained outcomes are
-// never evicted to admit another request (TS 29.244 V20.1.0 clause 6.4).
+// never evicted to admit another request (TS 29.244 V20.2.0 clause 6.4).
 func (budget *ReplayBudget) Reserve(owner ReplayOwner, cost, entryLimit, byteLimit int) bool {
 	budget.mu.Lock()
 	defer budget.mu.Unlock()

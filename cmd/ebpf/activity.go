@@ -47,7 +47,7 @@ func (b *BpfObjects) NewSessionActivity() (uint32, error) {
 // ConsumeSessionActivity clears only an observed set bit. Packet CPUs only
 // store one, so a late writer cannot erase a newer observation. The caller must
 // timestamp activity after this call: even a packet whose store races with the
-// clear is then included in that observation (TS 29.244 V20.1.0 clause 5.11.2).
+// clear is then included in that observation (TS 29.244 V20.2.0 clause 5.11.2).
 // A zero observation is never cleared; a concurrent late store reaches the next
 // poll. Serialize consumers and slot reuse with activityMutex.
 func (b *BpfObjects) ConsumeSessionActivity(slot uint32) (bool, error) {

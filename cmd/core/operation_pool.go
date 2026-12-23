@@ -35,7 +35,7 @@ func (pool *OperationPool) Commit() error {
 			}
 		}
 	}
-	// TS 29.244 V20.1.0 clauses 6.3.2.3 and 6.3.3.3: the final
+	// TS 29.244 V20.2.0 clauses 6.3.2.3 and 6.3.3.3: the final
 	// outcome is atomic. Make before break keeps unrelated traffic flowing.
 	for phase := 0; phase < 3; phase++ {
 		if phase == 2 && pool.Publish != nil {

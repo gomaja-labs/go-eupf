@@ -35,7 +35,7 @@ def report_response(sock, request, seid, cause=1):
 
 
 def terminal_report(packet, octets, epfar=False):
-    # TS 29.244 V20.1.0 tables 7.5.8.1-1/7.5.8.3-1 and clauses 5.18.2/8.2.119.
+    # TS 29.244 V20.2.0 tables 7.5.8.1-1/7.5.8.3-1 and clauses 5.18.2/8.2.119.
     assert packet.message_type == 56
     assert field(packet, 39) == (b"\x02" if octets else b"\x40")
     if epfar:
@@ -118,7 +118,7 @@ def test_authenticated_rest_release_is_locally_final(server, usage, cause):
 
 @pytest.mark.parametrize("up_initiated", [False, True])
 def test_enhanced_release_from_both_initiators(server, up_initiated):
-    # TS 29.244 V20.1.0 clauses 5.18.1 and 6.2.7.3.1.
+    # TS 29.244 V20.2.0 clauses 5.18.1 and 6.2.7.3.1.
     remote = Peer(server(("--pfcp-request-timeout", "1")))
     node = entity_socket(remote.address)
     entity = entity_socket()
@@ -205,7 +205,7 @@ def test_local_inactivity_uses_received_activity(server):
 
 
 def test_upir_timer_update_preserves_age_and_leaves_forwarding(server):
-    # TS 29.244 V20.1.0 clause 5.11.2; wire timer is an unsigned count of
+    # TS 29.244 V20.2.0 clause 5.11.2; wire timer is an unsigned count of
     # seconds (8.2.83), constructed directly rather than through Scapy timers.
     remote = Peer(server())
     entity = entity_socket()

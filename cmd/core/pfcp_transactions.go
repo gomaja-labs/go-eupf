@@ -22,7 +22,7 @@ var errTransactionCapacity = errors.New("PFCP transaction capacity exhausted")
 
 // transportState owns reliable-delivery state under mu. No network I/O occurs
 // under mu. The connection receive loop calls serviceTransactions; it does not
-// create a goroutine or timer for each request. TS 29.244 V20.1.0 clause 6.4.
+// create a goroutine or timer for each request. TS 29.244 V20.2.0 clause 6.4.
 type transportState struct {
 	replay          *service.ReplayBudget
 	replayEndpoint  uint64
@@ -235,7 +235,7 @@ func (conn *PfcpConnection) requestFailed(req *pendingRequest) {
 
 // requestResult is the one terminal notification contract for every originator.
 // Callbacks execute exactly once under stateMu and may neither wait nor perform
-// network I/O or acquire transport.mu. TS 29.244 V20.1.0 clauses 6.4, 7.6.1,
+// network I/O or acquire transport.mu. TS 29.244 V20.2.0 clauses 6.4, 7.6.1,
 // 7.6.3 and 7.6.6.
 type requestOutcome string
 
@@ -306,7 +306,7 @@ func (conn *PfcpConnection) originatorCompletion(req *pendingRequest) func(reque
 			conn.finishProbeLocked(req)
 		case message.MsgTypeSessionReportRequest:
 			// Bind completion to the original UP session. Its CP F-SEID can
-			// change while delivery is pending (TS 29.244 V20.1.0 clauses
+			// change while delivery is pending (TS 29.244 V20.2.0 clauses
 			// 6.3.3.3 and 6.3.5); that does not remove its URRs or usage debt.
 			session := assoc.Sessions[req.localSEID]
 			if session == nil {
@@ -322,7 +322,7 @@ func (conn *PfcpConnection) originatorCompletion(req *pendingRequest) func(reque
 				assoc.releaseRequestSent = false
 				assoc.cleanupNext = time.Time{}
 			}
-			// TS 29.244 V20.1.0 clauses 6.2.7.3.2 and 6.4: an identical
+			// TS 29.244 V20.2.0 clauses 6.2.7.3.2 and 6.4: an identical
 			// retransmission grants the CP the full period from reception.
 			if req.releasePeriod > 0 && !assoc.cleaning {
 				start := req.lastSent
@@ -355,13 +355,13 @@ func responseResult(msg message.Message, err error) requestResult {
 	case *message.SessionReportResponse:
 		cause = value.Cause
 	}
-	if value, e := cause.Cause(); e == nil && value != ie.CauseRequestAccepted {
+	if value, e := normalizedResponseCause(cause); e == nil && value != ie.CauseRequestAccepted {
 		result.outcome = requestRejected
 	}
 	return result
 }
 
-// TS 29.244 V20.1.0 clause 6.4: every outcome remains protected for
+// TS 29.244 V20.2.0 clause 6.4: every outcome remains protected for
 // the entire operator-configured peer retransmission window.
 const responseMetadataBytes = 640
 const responseReservation = 65535 + responseMetadataBytes + 512
@@ -644,7 +644,6 @@ func (conn *PfcpConnection) failResponse(typ uint8, seq uint32, peer *net.UDPAdd
 	conn.stateMu.Lock()
 	conn.completeRequestLocked(req, requestResult{outcome: requestInvalid, err: err})
 	conn.stateMu.Unlock()
-	log.Warn().Err(err).Str("peer", peer.String()).Str("message", message.MessageTypeName(typ)).Msg("Invalid matched PFCP response")
 }
 
 func (req *pendingRequest) associationID() string {

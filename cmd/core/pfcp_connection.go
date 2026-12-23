@@ -74,6 +74,7 @@ type PfcpConnection struct {
 	replayMemoryMiB       uint32
 	maxAssociations       uint32
 	allowedPeers          []netip.Prefix
+	nextParseWarning      atomic.Int64
 	allowOffLoopback      bool
 	heartbeatEvery        time.Duration
 	setupEvery            time.Duration
@@ -162,15 +163,15 @@ func NewPfcpConnection(
 
 	log.Info().Msgf("Starting PFCP connection: %v with Node ID: %v, N3 address: %v, N9 address: %v", udpAddr, nodeId, n3Addr, n9Addr)
 
-	// TS 29.244 V20.1.0 table 8.2.25-1: DDND (Sxa), DLBD and
+	// TS 29.244 V20.2.0 table 8.2.25-1: DDND (Sxa), DLBD and
 	// DBDM (Sxa/N4), and UDBC (Sxb/Sxc/N4). BUCP, DDDS and EDBNC
 	// are not implemented.
-	featuresOctets := []uint8{0x06, 0x04, 0x40, 0, 0, 0, 0, 0x02} // BUNDL: IE octet 7 (payload byte 2), TS 29.244 V20.1.0 table 8.2.25-1
-	// TS 29.244 V20.1.0 table 8.2.25-1: EMPU is payload byte 1, bit 1.
+	featuresOctets := []uint8{0x06, 0x04, 0x40, 0, 0, 0, 0, 0x02} // BUNDL: IE octet 7 (payload byte 2), TS 29.244 V20.2.0 table 8.2.25-1
+	// TS 29.244 V20.2.0 table 8.2.25-1: EMPU is payload byte 1, bit 1.
 	featuresOctets[1] |= 1
-	// TS 29.244 V20.1.0 clauses 5.18.1/8.2.25: Enhanced Association Release.
+	// TS 29.244 V20.2.0 clauses 5.18.1/8.2.25: Enhanced Association Release.
 	featuresOctets[1] |= 0x80
-	// TS 29.244 V20.1.0 clause 5.5.1: EPC and 5GC require UP allocation.
+	// TS 29.244 V20.2.0 clause 5.5.1: EPC and 5GC require UP allocation.
 	featuresOctets[0] = setBit(featuresOctets[0], 4)
 	if config.Conf.FeatureUEIP {
 		featuresOctets[2] = setBit(featuresOctets[2], 2)
@@ -358,7 +359,7 @@ func (connection *PfcpConnection) GetAssociation(identity string) *NodeAssociati
 		return assoc
 	}
 	var match *NodeAssociation
-	// TS 29.244 V20.1.0 clause 6.2.6.3: a matching UP-initiated Setup
+	// TS 29.244 V20.2.0 clause 6.2.6.3: a matching UP-initiated Setup
 	// Response can confirm another address without replacing the association.
 	if nodeID := connection.connectorNodes[identity]; nodeID != "" {
 		match = connection.NodeAssociations[nodeID]
@@ -606,6 +607,16 @@ func (connection *PfcpConnection) handleDatagram(b []byte, addr *net.UDPAddr, lo
 	}
 
 	if err := connection.pfcpHandlerMap.Handle(connection, b, addr, local); err != nil {
+		var failures message.DatagramErrors
+		if errors.As(err, &failures) {
+			// Share one warning per second across all peers on this socket.
+			next := connection.nextParseWarning.Load()
+			now := time.Now()
+			if now.UnixNano() >= next && connection.nextParseWarning.CompareAndSwap(next, now.Add(time.Second).UnixNano()) {
+				log.Warn().Err(err).Str("peer", addr.String()).Msg("Invalid PFCP datagram")
+			}
+			return
+		}
 		log.Warn().Msgf("Error handling PFCP message: %s", err.Error())
 	}
 }
@@ -644,7 +655,7 @@ func (connection *PfcpConnection) SendMessageWithTrace(msg message.Message, addr
 	err := connection.sendMessageWithTrace(msg, addr, trace)
 	var encode *ie.EncodeError
 	if errors.As(err, &encode) && !msg.IsRequest() {
-		// TS 29.244 V20.1.0 clause 8.2.1: an unencodable response is a system failure.
+		// TS 29.244 V20.2.0 clause 8.2.1: an unencodable response is a system failure.
 		log.Error().Err(err).Str("peer", addr.String()).Str("message", msg.MessageTypeName()).Msg("Cannot encode PFCP response")
 		fallback := connection.errorResponse(msg.MessageType(), msg.SEID(), msg.Sequence(), ie.CauseSystemFailure, nil)
 		if fallback != nil {
@@ -762,7 +773,7 @@ func (connection *PfcpConnection) deleteAssociation(addr string) {
 
 // DeleteSession removes a session through the same quiesced map journal as
 // PFCP deletion. The caller holds stateMu and retains ownership on failure.
-// TS 29.244 V20.1.0 clauses 6.2.8.3 and 6.3.4.
+// TS 29.244 V20.2.0 clauses 6.2.8.3 and 6.3.4.
 func (connection *PfcpConnection) DeleteSession(session *Session) (err error) {
 	_, err = connection.deleteSessionWithUsage(session)
 	return err
@@ -857,7 +868,7 @@ func (connection *PfcpConnection) SendReports() {
 				uplink := newReport.UplinkVolume - urr.UrrInfo.UplinkVolume + urr.UnreportedUplink
 				downlink := newReport.DownlinkVolume - urr.UrrInfo.DownlinkVolume + urr.UnreportedDownlink
 
-				// TS 29.244 V20.1.0 clause 5.2.2.3.1: every VOLTH report
+				// TS 29.244 V20.2.0 clause 5.2.2.3.1: every VOLTH report
 				// starts another window using the provisioned threshold. Failed
 				// delivery restores the admitted octets (clause 6.3.5.2).
 				if urr.UrrInfo.VolumeTrigger && urr.UrrInfo.VolumeThreshold > 0 && uplink+downlink >= urr.UrrInfo.VolumeThreshold {
@@ -1090,7 +1101,7 @@ func SendDownlinkNotificationReport(
 	vendorSpecificIEs ...*ie.IE,
 ) {
 	additionalIEs := []*ie.IE{
-		ie.NewReportType(0, 0, 0, 1),
+		ie.NewReportType(ie.ReportTypeDLDR),
 		ie.NewDownlinkDataReport(
 			ie.NewPDRID(pdrID),
 		),

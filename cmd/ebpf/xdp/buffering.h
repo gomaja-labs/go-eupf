@@ -59,7 +59,7 @@ static __always_inline void buffer_maybe_forward(struct buffer_far *far) {
 }
 
 // One lock shares the BAR packet bound across all FARs/QoS flows of a session.
-// TS 29.244 V20.1.0 clauses 5.2.4.1 and 8.2.30.
+// TS 29.244 V20.2.0 clauses 5.2.4.1 and 8.2.30.
 struct buffer_anchor {
     struct bpf_spin_lock lock;
     __u32 outstanding;
@@ -160,7 +160,7 @@ struct buffer_command {
 };
 
 // Used only by a notification-period journal reset/undo. Counters and packet
-// ownership remain in the original lane. TS 29.244 V20.1.0 clause 5.2.3.1.
+// ownership remain in the original lane. TS 29.244 V20.2.0 clause 5.2.3.1.
 struct buffer_notice_snapshot {
     __u64 seen,pending;
     __u32 absent_seen,absent_pending;
@@ -400,7 +400,7 @@ static __noinline int buffer_admit(struct packet_context *ctx, const struct pdr 
         direct=state->mode==BUFFER_FORWARD;
         canceled=state->mode!=BUFFER_HOLD && state->mode!=BUFFER_DRAIN;
         // NOCP observes arrival independently of every packet-storage bound.
-        // TS 29.244 V20.1.0 clause 5.2.3.1.
+        // TS 29.244 V20.2.0 clause 5.2.3.1.
         if ((far->action&FAR_NOCP) && !uplink && pdr_id<=0xffff && state->mode==BUFFER_HOLD) {
             __u32 flow=64;
             if (ctx->nr_flag && ((marking&0x80) || ctx->qfi_present)) flow=(marking&0x80) ? marking&0x3f : ctx->qfi&0x3f;
@@ -462,7 +462,7 @@ static __always_inline void buffer_prepare_failed(struct buffer_anchor *anchor, 
 
 // Fixed slots are copied before sequence assignment. Reservation/copy failures
 // cannot strand a sequence. No helper runs while the admission lock is held.
-// TS 29.244 V20.1.0 clauses 5.2.3.1 and 5.2.4.2.
+// TS 29.244 V20.2.0 clauses 5.2.3.1 and 5.2.4.2.
 #if defined(BUFFER_ADMISSION) || defined(BUFFER_CONTINUATION)
 SEC("xdp/upf_buffer_admission")
 int upf_buffer_admission_func(struct xdp_md *ctx) {

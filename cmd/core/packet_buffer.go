@@ -339,7 +339,7 @@ func (conn *PfcpConnection) reservePacketBuffers(association *NodeAssociation, s
 			return nil, err
 		}
 	} else {
-		// TS 29.244 V20.1.0 clause 5.2.4.2 permits BUFF at any time.
+		// TS 29.244 V20.2.0 clause 5.2.4.2 permits BUFF at any time.
 		// Keep old canceled lanes and their credits until normal reclamation;
 		// resume the same anchor rather than reserving another session slot.
 		owner.canceled, owner.terminal, owner.graced = false, false, false
@@ -776,7 +776,7 @@ func (buffering *PacketBuffering) Close() error {
 	return buffering.closeError
 }
 
-// TS 29.244 V20.1.0 clause 5.2.4.2: extended DL duration replaces
+// TS 29.244 V20.2.0 clause 5.2.4.2: extended DL duration replaces
 // ordinary retention. A valid retained packet gets a bounded output window when
 // a new forwarding instruction ends buffering; it is not policed/accounted again.
 func (buffering *PacketBuffering) packetExpired(owner *bufferOwner, cycle *bufferCycle, packet *bufferedPacket, now time.Time) bool {
@@ -802,7 +802,7 @@ func (buffering *PacketBuffering) packetExpired(owner *bufferOwner, cycle *buffe
 		}
 		// Producer grace is a prerequisite for output, not part of its retry
 		// budget. Newer packets must also wait behind this same drain barrier.
-		// TS 29.244 V20.1.0 clause 5.2.4.2: forwarding uses the earlier processing.
+		// TS 29.244 V20.2.0 clause 5.2.4.2: forwarding uses the earlier processing.
 		if cycle.drainReady.IsZero() {
 			return false
 		}
@@ -949,7 +949,7 @@ func (buffering *PacketBuffering) schedule(owner *bufferOwner) {
 
 // Initialize before accepting any BUFF state. Packet storage is untouched on
 // failure: no such lifetime has been published and no packet can be retained.
-// TS 29.244 V20.1.0 clause 7.5.3, table 8.2.1-1: System failure (77).
+// TS 29.244 V20.2.0 clause 7.5.3, table 8.2.1-1: System failure (77).
 func (buffering *PacketBuffering) prepareOutput(seid uint64) error {
 	started := time.Now()
 	select {

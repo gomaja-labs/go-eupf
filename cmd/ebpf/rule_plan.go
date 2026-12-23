@@ -32,7 +32,7 @@ type plannedPDRKey[K comparable] struct {
 
 // CheckPDRPlan validates ownership, prefix intersections and every key bound
 // before slot reservation or map writes. The caller holds the rule transaction.
-// TS 29.244 V20.1.0 clauses 5.2.1 and 6.3.3.3.
+// TS 29.244 V20.2.0 clauses 5.2.1 and 6.3.3.3.
 func (b *BpfObjects) CheckPDRPlan(sessionID uint64, keys []PDRKey) error {
 	keys = slices.Clone(keys)
 	slices.SortFunc(keys, func(a, c PDRKey) int {

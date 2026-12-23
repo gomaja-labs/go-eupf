@@ -358,7 +358,7 @@ func (h HuaweiProfile) UsageReportADCVendorIEs(sdfFilter string) []*ie.IE {
 }
 
 // validateLocalNodeID rejects configuration that cannot identify this node in a response.
-// TS 29.244 V20.1.0 clause 8.2.38 and Tables 7.4.4.2/4/6-1.
+// TS 29.244 V20.2.0 clause 8.2.38 and Tables 7.4.4.2/4/6-1.
 func validateLocalNodeID(profile PfcpProfile, nodeID string) error {
 	value := profile.NodeID(nodeID)
 	if value == nil {

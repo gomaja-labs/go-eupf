@@ -41,7 +41,7 @@ func associationEPFAR(assoc *NodeAssociation) bool {
 	return assoc != nil && ie.NewCPFunctionFeatures(assoc.CPFeatures...).HasEPFAR() && ie.NewUPFunctionFeatures(assoc.UPFeatures...).HasEPFAR()
 }
 
-// TS 29.244 V20.1.0 clauses 5.18.2 and 8.2.119: PSDBU follows local
+// TS 29.244 V20.2.0 clauses 5.18.2 and 8.2.119: PSDBU follows local
 // deletion for an EPFAR association. Final counts follow producer grace.
 // The caller owns stateMu; no network I/O happens inside this transaction.
 func (conn *PfcpConnection) beginLocalSessionReleaseLocked(assoc *NodeAssociation, session *Session) (SessionReleaseResult, error) {
@@ -318,13 +318,13 @@ func (conn *PfcpConnection) serviceLocalSessionReleases() {
 			continue
 		}
 		last := end == len(release.reports)
-		kind := uint8(2)
+		kind := ie.ReportTypeUSAR
 		if len(release.reports) == 0 {
-			kind = 0x40
+			kind = ie.ReportTypeUISR
 		}
-		ies := []*ie.IE{ie.New(ie.ReportType, []byte{kind})}
+		ies := []*ie.IE{ie.NewReportType(kind)}
 		ies = append(ies, release.reports[release.next:end]...)
-		// TS 29.244 V20.1.0 table 7.5.8.1-1 and clause 6.3.5.2:
+		// TS 29.244 V20.2.0 table 7.5.8.1-1 and clause 6.3.5.2:
 		// locally initiated PSDBU requires EPFAR at both functions.
 		if last && associationEPFAR(release.association) {
 			ies = append(ies, ie.NewPFCPSRReqFlags(1))
@@ -373,7 +373,7 @@ func (conn *PfcpConnection) failLocalReleaseLocked(release *localSessionRelease,
 // A detached session is no longer a live context, but its CP entity still owns
 // pending report delivery. Keep that address attributable until completion so
 // restart observations invalidate even reports waiting for final counter grace.
-// TS 29.244 V20.1.0 clause 5.8.1; TS 23.007 V19.2.0 clause 19A.
+// TS 29.244 V20.2.0 clause 5.8.1; TS 23.007 V19.2.0 clause 19A.
 func (conn *PfcpConnection) indexLocalRelease(release *localSessionRelease, delta int) {
 	conn.addressReference(release.association, release.session.CPFSEIDIPv4.String(), delta)
 	conn.addressReference(release.association, release.session.CPFSEIDIPv6.String(), delta)

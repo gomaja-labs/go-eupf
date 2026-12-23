@@ -72,7 +72,7 @@ __u64 qer_credit_finish(__u64 start, __u64 now, __u64 tx_time) {
 enum xdp_action limit_rate_sliding_window(const __u64 packet_size, volatile __u64 *windows_start, const __u64 rate) {
     if (!windows_start || packet_size>65575) return XDP_DROP;
     if (!rate) return XDP_PASS;
-    // TS 29.244 V20.1.0 clauses 5.4.4 and 8.2.8: charge IP octets
+    // TS 29.244 V20.2.0 clauses 5.4.4 and 8.2.8: charge IP octets
     // against a shared 5ms burst budget, with rates expressed in bits/s.
     __u64 tx_time=packet_tx_time_ns(packet_size,rate);
     __u64 now=bpf_ktime_get_ns();

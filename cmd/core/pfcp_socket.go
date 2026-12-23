@@ -7,7 +7,7 @@ import (
 
 // listenPFCP leaves room for bursts while final-usage replies complete in
 // batches. The OS may clamp this request to its configured receive-buffer limit;
-// reliable PFCP delivery still relies on retransmission (TS 29.244 V20.1.0 6.4).
+// reliable PFCP delivery still relies on retransmission (TS 29.244 V20.2.0 6.4).
 func listenPFCP(address *net.UDPAddr) (*net.UDPConn, error) {
 	socket, err := net.ListenUDP("udp", address)
 	if err != nil {

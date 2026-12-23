@@ -32,7 +32,7 @@ func TestBARCreateParametersFollowMessageContext(t *testing.T) {
 			if bar == nil || bar.id != 0 || !bar.packetCountPresent || bar.packetCount != 8 || bar.notificationDelay != 200*time.Millisecond {
 				t.Fatalf("common Create BAR parameters: %+v", bar)
 			}
-			// TS 29.244 V20.1.0 table 7.5.2.6-1: extended parameters
+			// TS 29.244 V20.2.0 table 7.5.2.6-1: extended parameters
 			// belong to Modification; Establishment ignores them (7.6.10).
 			if establishment {
 				if bar.durationPresent || bar.dlPacketCountPresent || bar.durationRevision != 0 {

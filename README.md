@@ -15,7 +15,7 @@ data networks, with deployment examples for edge computing and local breakout.
 eUPF includes deployment examples for Open5GS and OpenAirInterface. Current
 free5GC SMFs are incompatible: they allocate local F-TEIDs in the CP instead of
 requesting UP allocation with CHOOSE. eUPF rejects new CP-allocated F-TEIDs with
-Cause 71, as required by TS 29.244 V20.1.0 clause 5.5.1. See
+Cause 71, as required by TS 29.244 V20.2.0 clause 5.5.1. See
 [free5GC #509](https://github.com/free5gc/free5gc/issues/509) and the
 [rule capabilities](docs/rule-capabilities.md). The free5GC examples remain
 topology references, not working integration instructions for current releases.

@@ -60,7 +60,7 @@ func readRuleChange(value *ie.IE) (ruleChange, error) {
 }
 
 // validateSessionRuleIDs is a read-only preflight. Rule IDs are scoped to a
-// session and a rule type, never to global map slots. TS 29.244 V20.1.0 clauses
+// session and a rule type, never to global map slots. TS 29.244 V20.2.0 clauses
 // 5.2.1 and 6.3.3.2-6.3.3.3 prohibit duplicates and updates of unknown rules.
 func validateSessionRuleIDs(session *Session, views *ruleViews, lists ...[]*ie.IE) error {
 	known := make(map[ruleKey]bool)
@@ -128,7 +128,7 @@ func validateSessionRuleIDs(session *Session, views *ruleViews, lists ...[]*ie.I
 			var kind uint8
 			switch child.Type {
 			case ie.FARID:
-				// TS 29.244 V20.1.0 clause 7.6.10: singular fields
+				// TS 29.244 V20.2.0 clause 7.6.10: singular fields
 				// use the first occurrence, including in the preflight.
 				if farSeen {
 					continue

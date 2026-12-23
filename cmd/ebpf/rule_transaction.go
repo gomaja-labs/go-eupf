@@ -48,7 +48,7 @@ type ruleTransaction struct {
 }
 
 // BeginRuleTransaction serializes control-plane journals without stopping packet
-// processing. TS 29.244 V20.1.0 clauses 6.3.2.3 and 6.3.3.3 require a final
+// processing. TS 29.244 V20.2.0 clauses 6.3.2.3 and 6.3.3.3 require a final
 // all-or-nothing outcome; they do not require packet-level atomicity across keys.
 func (b *BpfObjects) BeginRuleTransaction(sessionID uint64) (RuleTransaction, error) {
 	b.ruleMutex.Lock()

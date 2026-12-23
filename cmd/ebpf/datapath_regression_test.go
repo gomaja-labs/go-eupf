@@ -290,7 +290,7 @@ func anyDatapathFilter(proto uint16) SdfFilter {
 }
 
 func TestDatapathICMPSdfSelection(t *testing.T) {
-	// TS 29.244 V20.1.0 clauses 5.2.1A and 8.2.5: match the protocol in
+	// TS 29.244 V20.2.0 clauses 5.2.1A and 8.2.5: match the protocol in
 	// the provisioned SDF filter before applying its FAR.
 	b := loadDatapath(t)
 	if err := b.PutPdrUplink(10, PdrInfo{FarId: 2, QerIDs: []uint32{1}, SdfFilter: []SdfFilter{anyDatapathFilter(1)}}); err != nil {
@@ -341,7 +341,7 @@ func TestDatapathIPv6SubnetSdfSelection(t *testing.T) {
 }
 
 func TestDatapathQerRateAboveGigabit(t *testing.T) {
-	// TS 29.244 V20.1.0 clause 5.4.4: a nonzero MBR must be enforced.
+	// TS 29.244 V20.2.0 clause 5.4.4: a nonzero MBR must be enforced.
 	b := loadDatapath(t)
 	q := IpEntrypointQerInfo{UlMaximumBitrate: 2_000_000_000}
 	putDatapath(t, b.QerMap.Put, uint32(1), &q)
@@ -396,7 +396,7 @@ func TestDatapathIDZeroRemainsReserved(t *testing.T) {
 }
 
 func TestDatapathUrrCountsTPDU(t *testing.T) {
-	// TS 29.244 V20.1.0 clause 8.2.44 measures user traffic volume;
+	// TS 29.244 V20.2.0 clause 8.2.44 measures user traffic volume;
 	// TS 32.255 V19.7.0 clause 5.2.1.4 counts user plane payload at the UPF.
 	// GTP sequence/extension words and Ethernet padding are not T-PDU data.
 	for _, tc := range []struct {
@@ -600,7 +600,7 @@ func TestDatapathOuterFragmentIsNotGTPHeader(t *testing.T) {
 }
 
 func TestDatapathGateDirections(t *testing.T) {
-	// TS 29.244 V20.1.0 clause 5.4.3 requires independent UL/DL gating.
+	// TS 29.244 V20.2.0 clause 5.4.3 requires independent UL/DL gating.
 	for _, downlink := range []bool{false, true} {
 		t.Run(map[bool]string{false: "uplink", true: "downlink"}[downlink], func(t *testing.T) {
 			b := loadDatapath(t)
@@ -628,7 +628,7 @@ func TestDatapathGateDirections(t *testing.T) {
 }
 
 func TestDatapathConcurrentUrrCounts(t *testing.T) {
-	// TS 29.244 V20.1.0 clauses 5.2.2.2.1 and 8.2.44 require a shared
+	// TS 29.244 V20.2.0 clauses 5.2.2.2.1 and 8.2.44 require a shared
 	// URR's volume to include packets arriving on every processing CPU.
 	b := loadDatapath(t)
 	putDatapath(t, b.FarMap.Put, uint32(1), &IpEntrypointFarInfo{
