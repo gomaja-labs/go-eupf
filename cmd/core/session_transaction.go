@@ -11,6 +11,16 @@ import (
 	"github.com/gomaja-labs/go-pfcp/ie"
 )
 
+// errMutationRollbackFailed marks a mutation failure whose rollback also failed.
+var errMutationRollbackFailed = errors.New("session mutation rollback failed")
+
+func joinRollbackError(cause, rollbackErr error) error {
+	if rollbackErr == nil {
+		return cause
+	}
+	return errors.Join(cause, errMutationRollbackFailed, rollbackErr)
+}
+
 // sessionMapProxy lets a validated plan bind to its journal only when applying.
 type sessionMapProxy struct{ ebpf.ForwardingPlaneController }
 
@@ -95,7 +105,8 @@ func (conn *PfcpConnection) prepareSessionMutation(session *Session, kind sessio
 			release := kind == createSessionMutation && !committing || kind == deleteSessionMutation && committing
 			activity := session.activity
 			releaseActivity := activity != nil && (kind == deleteSessionMutation && committing || !committing && session.activityReserved)
-			if !release && !releaseActivity {
+			releaseBufferOwner := !committing && session.bufferPlan != nil && session.bufferPlan.created && session.bufferPlan.owner != nil
+			if !release && !releaseActivity && !releaseBufferOwner {
 				return reclaim, func() {}
 			}
 			releaseResources := func() {
@@ -117,6 +128,8 @@ func (conn *PfcpConnection) prepareSessionMutation(session *Session, kind sessio
 			if release && session.buffers != nil && session.bufferPlan != nil && session.bufferPlan.owner != nil {
 				packetOwner = session.buffers.owner
 				packetOwner.retirement = completion
+			} else if releaseBufferOwner {
+				packetOwner = session.bufferPlan.owner
 			}
 			resourcesDone := make(chan struct{})
 			var resourceCompletion sync.Once
@@ -126,10 +139,23 @@ func (conn *PfcpConnection) prepareSessionMutation(session *Session, kind sessio
 			return func() error {
 				err := reclaimReservations(reclaim)
 				if err == nil {
-					if packetOwner == nil {
+					if !release {
+						if releaseActivity {
+							completion.retired()
+						}
+						if packetOwner != nil {
+							resourceCompletion.Do(func() { close(resourcesDone) })
+							if conn.packetBuffers != nil {
+								conn.packetBuffers.signal()
+							}
+						}
+					} else if packetOwner == nil {
 						completion.retired()
 					} else {
 						resourceCompletion.Do(func() { close(resourcesDone) })
+						if conn.packetBuffers != nil {
+							conn.packetBuffers.signal()
+						}
 					}
 				}
 				return err
@@ -172,12 +198,12 @@ func (conn *PfcpConnection) prepareSessionMutation(session *Session, kind sessio
 		}
 		if !deferred && journal.Releases() {
 			if err := tx.SynchronizeRules(); err != nil {
-				return errors.Join(err, rollback())
+				return joinRollbackError(err, rollback())
 			}
 		}
 		if session.bufferPlan != nil {
 			if err := session.bufferPlan.publish(conn, tx); err != nil {
-				return errors.Join(err, rollback())
+				return joinRollbackError(err, rollback())
 			}
 		}
 		reclaim, allow := retirement(journal.Commit(), true)
@@ -185,7 +211,7 @@ func (conn *PfcpConnection) prepareSessionMutation(session *Session, kind sessio
 			async.RetireResources(reclaim)
 		}
 		if err := tx.Commit(); err != nil {
-			return errors.Join(err, rollback())
+			return joinRollbackError(err, rollback())
 		}
 		if session.bufferPlan != nil {
 			session.bufferPlan.finish(conn, true, true)

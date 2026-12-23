@@ -73,7 +73,7 @@ func (conn *PfcpConnection) replaceAssociation(id, addr string, retention, featu
 			continue
 		}
 		conn.indexAssociation(old, -1)
-		for seid, session := range old.Sessions {
+		for seid := range old.Sessions {
 			entity := old.sessionEntities[seid]
 			if entity == "" {
 				entity = old.Addr
@@ -84,9 +84,8 @@ func (conn *PfcpConnection) replaceAssociation(id, addr string, retention, featu
 					keep = true
 				}
 			}
-			if keep {
-				fresh.Sessions[seid] = session
-				conn.rebindSessionBuffersLocked(old, fresh, session)
+			if keep && !old.cleaning {
+				conn.moveSessionLocked(old, fresh, seid, false)
 				for address := range strings.SplitSeq(entity, " ") {
 					if stamp := old.recoveries[address]; !stamp.IsZero() {
 						fresh.recoveries[address] = stamp
@@ -95,10 +94,9 @@ func (conn *PfcpConnection) replaceAssociation(id, addr string, retention, featu
 				if entityContains(entity, addr) {
 					fresh.RecoveryTimestamp = old.RecoveryTimestamp
 				}
-				fresh.sessionEntities[seid] = entity
-				delete(old.Sessions, seid)
-				delete(old.sessionEntities, seid)
 				retained = true
+			} else {
+				conn.moveSessionLocked(old, old, seid, true)
 			}
 		}
 		conn.retireAssociationLocked(old)
@@ -150,7 +148,7 @@ func (conn *PfcpConnection) observeEntityRecovery(addr, entity string, stamp tim
 	}
 	if !previous.IsZero() && stamp.After(previous) {
 		retired := NewNodeAssociation(assoc.ID, assoc.Addr)
-		for seid, session := range assoc.Sessions {
+		for seid := range assoc.Sessions {
 			origin := assoc.sessionEntities[seid]
 			if origin == "" {
 				origin = assoc.Addr
@@ -158,9 +156,7 @@ func (conn *PfcpConnection) observeEntityRecovery(addr, entity string, stamp tim
 			if !entityContains(origin, entity) {
 				continue
 			}
-			retired.Sessions[seid] = session
-			retired.sessionEntities[seid] = origin
-			conn.forgetSession(assoc, seid)
+			conn.moveSessionLocked(assoc, retired, seid, true)
 		}
 		conn.retireAssociationLocked(retired)
 		conn.forgetEntityTransactions(assoc.ID, entity)
@@ -246,7 +242,7 @@ func (conn *PfcpConnection) forgetPeerTransactions(id string, keepSetup bool, en
 	// Cancellation also covers final reports not admitted yet because their
 	// deletion transaction is still collecting the grace-period snapshot.
 	for _, release := range conn.localReleases {
-		if release.association.ID == id && (entity == "" || entityContains(release.entity, entity)) {
+		if release.binding.association.ID == id && (entity == "" || entityContains(release.entity, entity)) {
 			release.canceled = true
 		}
 	}
@@ -254,12 +250,13 @@ func (conn *PfcpConnection) forgetPeerTransactions(id string, keepSetup bool, en
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	for seq, request := range state.pending {
-		if request.associationID() == id && (entity == "" || entityContains(request.entity, entity)) {
-			// Clause 6.2.6.2.2 retains the whole session. Cancellation must
-			// return pending usage to its retained URR, not discard it merely
-			// because the enclosing association object has been replaced.
-			if replacement != nil && request.typ == message.MsgTypeSessionReportRequest && replacement.Sessions[request.localSEID] != nil {
-				request.association = replacement
+		// A report may predate a CP F-SEID change. Invalidation of its
+		// current lifetime also cancels delivery to the former entity.
+		if request.associationID() == id && (entity == "" || entityContains(request.entity, entity) || request.retiredSession()) {
+			// A retained report keeps its original wire, sequence and retry
+			// budget. Its terminal outcome still belongs to this lifetime.
+			if replacement != nil && request.binding.current() != nil && request.binding.association == replacement {
+				continue
 			}
 			conn.completeRequestLocked(request, requestResult{outcome: requestCanceled, err: errors.New("PFCP association context invalidated")})
 			state.deletePending(seq)
@@ -269,7 +266,11 @@ func (conn *PfcpConnection) forgetPeerTransactions(id string, keepSetup bool, en
 		removed, bytes := 0, 0
 		for element := budget.entries.Front(); element != nil; {
 			next := element.ownerNext
-			if (!keepSetup || element.key.typ != message.MsgTypeAssociationSetupRequest) && (entity == "" || entityContains(element.entity, entity)) {
+			keep := keepSetup && element.key.typ == message.MsgTypeAssociationSetupRequest
+			if pending := element.pending; pending != nil && replacement != nil {
+				keep = pending.binding.current() != nil && pending.binding.association == replacement
+			}
+			if !keep && (entity == "" || entityContains(element.entity, entity)) {
 				removed++
 				bytes += element.size
 				state.unlinkResponse(element)
@@ -502,17 +503,15 @@ func (conn *PfcpConnection) associationForMessage(msg message.Message, peer stri
 			if assoc := conn.sessionAssociation(msg.SEID()); assoc != nil {
 				return activeAssociation(assoc)
 			}
-			if release := conn.localReleases[msg.SEID()]; release != nil && conn.associationByID(release.association.ID) == release.association {
-				return activeAssociation(release.association)
+			if release := conn.localReleases[msg.SEID()]; release != nil && conn.associationByID(release.binding.association.ID) == release.binding.association {
+				return activeAssociation(release.binding.association)
 			}
 
 			// An invalidated CP context remains attributable until reclamation.
 			// The active registry has no such session, so its handler answers
 			// Cause 65, including requests from a former CP entity address.
-			for _, retired := range conn.retiredAssociations {
-				if retired.Sessions[msg.SEID()] != nil {
-					return activeAssociation(conn.associationByID(retired.ID))
-				}
+			if b := conn.sessionBindings[msg.SEID()]; b != nil && b.retired {
+				return activeAssociation(conn.associationByID(b.association.ID))
 			}
 		}
 		return activeAssociation(conn.GetAssociation(peer))
@@ -537,6 +536,13 @@ func (conn *PfcpConnection) associationByID(id string) *NodeAssociation {
 }
 
 func (conn *PfcpConnection) sessionAssociation(seid uint64) *NodeAssociation {
+	if b := conn.sessionBindings[seid]; b != nil {
+		if b.current() != nil {
+			return b.association
+		}
+		return nil
+	}
+	// Directly populated associations may not have been indexed yet.
 	for _, assoc := range conn.NodeAssociations {
 		if assoc.Sessions[seid] != nil {
 			return assoc

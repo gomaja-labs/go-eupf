@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestRuleJournalRestoresEveryFailureStep(t *testing.T) {
@@ -299,5 +300,84 @@ func TestDetachedURRFromEarlierTransactionStillWaits(t *testing.T) {
 	}
 	if err := next.Commit(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Queue the synchronization behind a failed undo while the previous reader
+// still holds the barrier. Shutdown must drain both before closing the maps.
+func TestRollbackGraceConcurrentSyncAndShutdown(t *testing.T) {
+	b := NewBpfObjects()
+	if err := IncreaseResourceLimits(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Load(); err != nil {
+		t.Fatal(err)
+	}
+	g := b.grace
+	entered, resume := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(resume) })
+	defer unblock()
+	original := g.synchronize
+	signal := sync.OnceFunc(func() { close(entered) })
+	g.synchronize = func() error { signal(); <-resume; return original() }
+	g.enqueue(graceWork{})
+	<-entered
+	controller, err := b.BeginRuleTransaction(11)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx := controller.(*ruleTransaction)
+	if _, err := tx.NewFar(FarInfo{Action: 4, BufferSessionID: 11, BufferCookie: 7}); err != nil {
+		t.Fatal(err)
+	}
+	var attempts atomic.Int32
+	injected := errors.New("transient undo failure")
+	tx.undo = append(tx.undo, func() error {
+		if attempts.Add(1) == 1 {
+			return injected
+		}
+		return nil
+	})
+	retired := tx.BufferGrace()
+	if err := tx.Rollback(); !errors.Is(err, injected) {
+		t.Fatalf("rollback: %v", err)
+	}
+	b.bindingMutex.Lock()
+	defer b.bindingMutex.Unlock()
+	synced := make(chan error, 1)
+	go func() { synced <- b.SynchronizeRules() }()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		g.mu.Lock()
+		queued := len(g.pending) > 0 && g.pending[len(g.pending)-1].done != nil
+		g.mu.Unlock()
+		if queued {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("synchronization did not queue behind rollback")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- b.Close() }()
+	unblock()
+	for _, done := range []chan error{synced, closed} {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("rollback blocked concurrent synchronization and shutdown")
+		}
+	}
+	select {
+	case <-retired:
+		if attempts.Load() != 2 || b.rulePoison != nil {
+			t.Fatal("rollback was not repaired exactly once")
+		}
+	default:
+		t.Fatal("shutdown returned before rollback retirement")
 	}
 }

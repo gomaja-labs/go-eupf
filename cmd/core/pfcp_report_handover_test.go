@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -214,14 +215,18 @@ func TestAssociationRetentionPreservesPendingUsageDebt(t *testing.T) {
 	s.NewUrr(9, 1, ebpf.UrrInfo{VolumeTrigger: true, VolumeThreshold: 10})
 	conn.associationByID("retention.example").Sessions[11] = s
 	conn.SendReports()
-	_ = identityRead(t, entity)
+	first := identityRead(t, entity).(*message.SessionReportRequest)
 	conn.Handle(protocolWire(t, message.NewAssociationSetupRequest(900, ie.NewNodeIDFQDN("retention.example"), ie.NewRecoveryTimeStamp(time.Now()), ie.NewPFCPSessionRetentionInformation())), cp.LocalAddr().(*net.UDPAddr))
 	response := identityRead(t, cp).(*message.AssociationSetupResponse)
 	if !response.PFCPASRspFlags.HasPSREI() {
 		t.Fatal("requested sessions were not retained")
 	}
 	current := conn.associationByID("retention.example").Sessions[11]
-	if current != s || current.URRs[9].UnreportedUplink != 20 {
+	if current != s || current.URRs[9].UnreportedUplink != 0 || conn.transport.pending[first.Sequence()] == nil {
+		t.Fatal("retention canceled a pending report or counted its octets twice")
+	}
+	conn.Handle(protocolWire(t, message.NewSessionReportResponse(11, first.Sequence(), ie.NewCause(ie.CauseSystemFailure))), entity.LocalAddr().(*net.UDPAddr))
+	if current.URRs[9].UnreportedUplink != 20 || len(conn.transport.pending) != 0 {
 		t.Fatal("association replacement discarded pending octets of a retained URR")
 	}
 	conn.SendReports()
@@ -233,5 +238,79 @@ func TestAssociationRetentionPreservesPendingUsageDebt(t *testing.T) {
 	volume, err := fields.VolumeMeasurement.VolumeMeasurement()
 	if err != nil || volume.UplinkVolume != 20 {
 		t.Fatalf("retained usage %v: %v", volume, err)
+	}
+}
+
+// TS 29.244 §6.4 and §6.3.5.2. A retry carries the same measurement window.
+// Restart and a late answer compete for its single terminal disposition.
+func TestPendingUsageConcurrentRestartRetryAndResponse(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		t.Run(map[bool]string{false: "racing", true: "after_restart"}[late], func(t *testing.T) {
+			conn := newProtocolConnection(t)
+			conn.requestRetries = 2
+			conn.mapOperations = &MapOperationsMock{urr: ebpf.UrrInfo{UplinkVolume: 20, DownlinkVolume: 7}}
+			cp := identityPeer(t, "127.0.0.26", 8805)
+			addr := cp.LocalAddr().(*net.UDPAddr)
+			identitySetup(t, conn, cp, "usage.example")
+			assoc := conn.associationByID("usage.example")
+			s := NewSession(11, 77, "", "", false)
+			s.CPFSEIDIPv4 = addr.IP
+			s.NewUrr(9, 1, ebpf.UrrInfo{VolumeTrigger: true, VolumeThreshold: 10})
+			assoc.sessionEntities[11] = addr.IP.String()
+			conn.indexSession(assoc, s, 1)
+			conn.SendReports()
+			first := identityRead(t, cp)
+			req := conn.transport.pending[first.Sequence()]
+			if req == nil || len(req.usage) != 1 || req.usage[0].uplink != 20 || req.usage[0].downlink != 7 {
+				t.Fatal("original measurement window was not admitted")
+			}
+			fresh := retainSessions(t, conn, assoc)
+			conn.serviceTransactions(req.retryAt)
+			if retry := identityRead(t, cp); !bytes.Equal(protocolWire(t, first), protocolWire(t, retry)) {
+				t.Fatal("retry changed the sequence or measurement window")
+			}
+			stamp := time.Unix(1700000000, 0)
+			conn.stateMu.Lock()
+			conn.observeEntityRecovery(fresh.ID, addr.IP.String(), stamp)
+			conn.stateMu.Unlock()
+			initial := counterValue(t, PfcpUndeliveredUsage)
+			response := protocolWire(t, message.NewSessionReportResponse(11, first.Sequence(), ie.NewCause(ie.CauseRequestAccepted)))
+			start, restarted := make(chan struct{}), make(chan struct{})
+			var workers sync.WaitGroup
+			retryAt := req.retryAt
+			workers.Go(func() { <-start; conn.serviceTransactions(retryAt) })
+			workers.Go(func() {
+				<-start
+				conn.stateMu.Lock()
+				conn.observeEntityRecovery(fresh.ID, addr.IP.String(), stamp.Add(time.Second))
+				conn.stateMu.Unlock()
+				close(restarted)
+			})
+			workers.Go(func() {
+				<-start
+				if late {
+					<-restarted
+				}
+				conn.Handle(response, addr)
+			})
+			close(start)
+			workers.Wait()
+			// A second, conflicting answer after retirement cannot restore debt.
+			conn.Handle(protocolWire(t, message.NewSessionReportResponse(11, first.Sequence(), ie.NewCause(ie.CauseSystemFailure))), addr)
+			conn.serviceTransactions(retryAt.Add(time.Minute))
+			if !req.completed || !req.binding.retired || len(conn.transport.pending) != 0 || len(conn.reportRetries) != 0 || len(conn.reportCleanup) != 0 {
+				t.Fatal("retired report remained pending or was re-originated")
+			}
+			want := float64(27)
+			if !late && req.completedOutcome == requestAccepted {
+				want = 0
+			} else if req.completedOutcome != requestCanceled {
+				t.Fatalf("unexpected report outcome %s", req.completedOutcome)
+			}
+			urr := s.URRs[9]
+			if lost := counterValue(t, PfcpUndeliveredUsage) - initial; lost != want || urr.UnreportedUplink != 0 || urr.UnreportedDownlink != 0 || urr.ReportSeqNumber != 1 {
+				t.Fatalf("outcome=%s undelivered=%g debt=%d/%d windows=%d", req.completedOutcome, lost, urr.UnreportedUplink, urr.UnreportedDownlink, urr.ReportSeqNumber)
+			}
+		})
 	}
 }

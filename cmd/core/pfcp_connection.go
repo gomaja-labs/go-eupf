@@ -47,12 +47,13 @@ var pfcpHandlers = PfcpHandlerMap{
 }
 
 type PfcpConnection struct {
-	activitySessions, activityDirty map[uint64]*NodeAssociation
+	sessionBindings                 map[uint64]*sessionBinding
+	activitySessions, activityDirty map[uint64]*sessionBinding
 	activityQueue                   activityQueue
 	activityCount                   atomic.Int64
 	inactivityReleaseTimeout        time.Duration
 	packetBuffers                   *PacketBuffering
-	downlinkSessions                map[uint64]*NodeAssociation
+	downlinkSessions                map[uint64]*sessionBinding
 	localReleases                   map[uint64]*localSessionRelease
 	localReleaseBytes               int64
 	localReleaseLimit               int64
@@ -61,8 +62,12 @@ type PfcpConnection struct {
 	closeOnce                       sync.Once
 	done                            chan struct{}
 
-	stateMu               sync.RWMutex // Owns all associations, sessions and their indexes.
-	nextSessionID         uint64       // UPF-wide SEID allocator, also owned by stateMu.
+	// stateMu owns associations, session bindings and their indexes. Acquire
+	// it before reservations -> rule journal -> render/binding locks, before
+	// transport.mu -> socketMu, and before the shared packet registry lock.
+	// Grace notifications must not take any of these locks.
+	stateMu               sync.RWMutex
+	nextSessionID         uint64 // UPF-wide SEID allocator, also owned by stateMu.
 	transport             transportState
 	requestTimeout        time.Duration
 	requestRetries        uint32
@@ -796,7 +801,7 @@ func (connection *PfcpConnection) deleteSessionWithUsage(session *Session) (_ *d
 		return nil, err
 	}
 	if draft.buffers != nil {
-		connection.stagePacketBuffering(draft.buffers.owner.association, session, draft, deleteSessionMutation, false)
+		connection.stagePacketBuffering(draft.buffers.owner.binding.association, session, draft, deleteSessionMutation, false)
 	}
 	if err = pool.Commit(); err != nil {
 		return nil, err
@@ -857,6 +862,9 @@ func (connection *PfcpConnection) SendReports() {
 	}()
 
 	for _, association := range connection.NodeAssociations {
+		if association.cleaning {
+			continue
+		}
 		for seid, session := range association.Sessions {
 			for urrid, urr := range session.URRs {
 
@@ -923,13 +931,20 @@ func (connection *PfcpConnection) handleSDFNotification(notification ebpf.SdfFlo
 }
 
 func (connection *PfcpConnection) ReleaseSessionByID(seid uint64) (SessionReleaseResult, error) {
+	return connection.releaseMatchingSession(func() uint64 { return seid })
+}
+
+// Keep selection and deletion under the same lock. The report sender runs
+// after unlocking and owns only the detached release binding.
+func (connection *PfcpConnection) releaseMatchingSession(selectSEID func() uint64) (SessionReleaseResult, error) {
 	connection.stateMu.Lock()
 	if connection.isClosed() {
 		connection.stateMu.Unlock()
 		return SessionReleaseResult{}, net.ErrClosed
 	}
+	seid := selectSEID()
 	assoc := connection.sessionAssociation(seid)
-	if activeAssociation(assoc) == nil {
+	if seid == 0 || activeAssociation(assoc) == nil {
 		connection.stateMu.Unlock()
 		return SessionReleaseResult{}, ErrSessionNotFound
 	}
@@ -940,24 +955,19 @@ func (connection *PfcpConnection) ReleaseSessionByID(seid uint64) (SessionReleas
 }
 
 func (connection *PfcpConnection) ReleaseSessionByUserID(imsi, msisdn string) (SessionReleaseResult, error) {
-	connection.stateMu.RLock()
-	var seid uint64
-	for _, assoc := range connection.NodeAssociations {
-		for id, session := range assoc.Sessions {
-			if imsi != "" && session.IMSI == imsi || msisdn != "" && session.MSISDN == msisdn {
-				seid = id
-				break
+	return connection.releaseMatchingSession(func() uint64 {
+		for _, assoc := range connection.NodeAssociations {
+			if assoc.cleaning {
+				continue
+			}
+			for id, session := range assoc.Sessions {
+				if imsi != "" && session.IMSI == imsi || msisdn != "" && session.MSISDN == msisdn {
+					return id
+				}
 			}
 		}
-		if seid != 0 {
-			break
-		}
-	}
-	connection.stateMu.RUnlock()
-	if seid == 0 {
-		return SessionReleaseResult{}, ErrSessionNotFound
-	}
-	return connection.ReleaseSessionByID(seid)
+		return 0
+	})
 }
 
 func (connection *PfcpConnection) GetConnAddr() string {

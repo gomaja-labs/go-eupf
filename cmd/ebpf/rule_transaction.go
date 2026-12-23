@@ -164,19 +164,6 @@ func (tx *ruleTransaction) Rollback() error {
 		return result
 	}
 	result := undo()
-	var prepare func() error
-	if result != nil {
-		b.rulePoison = result
-		prepare = func() error {
-			b.ruleMutex.Lock()
-			defer b.ruleMutex.Unlock()
-			err := undo()
-			if err == nil {
-				b.rulePoison = nil
-			}
-			return err
-		}
-	}
 	release := func() error {
 		// New versions can still be held by an invocation that saw a publication
 		// later rolled back. Clear them only here, after unpublication and grace.
@@ -186,7 +173,7 @@ func (tx *ruleTransaction) Rollback() error {
 			return err
 		}
 		for _, id := range tx.allocatedFAR {
-			if err := b.clearBufferBinding(id); err != nil {
+			if err := b.clearRetiredBufferBinding(id); err != nil {
 				return err
 			}
 		}
@@ -216,12 +203,30 @@ func (tx *ruleTransaction) Rollback() error {
 		}
 		return tx.finishBufferGrace()
 	}
-	if len(tx.undo) > 0 || len(tx.allocatedFAR)+len(tx.allocatedQER)+len(tx.allocatedURR) > 0 || result != nil || tx.bufferGrace != nil {
-		b.grace.enqueue(graceWork{sessionID: tx.sessionID, prepare: prepare, reclaim: release})
+	tx.finished = true
+	work := graceWork{sessionID: tx.sessionID, reclaim: release}
+	if result != nil {
+		// Transfer the journal lock to recovery. No barrier or shutdown can
+		// overtake the undo, and the grace worker never needs the journal.
+		b.rulePoison = result
+		go func() {
+			defer b.ruleMutex.Unlock()
+			for err := undo(); err != nil; err = undo() {
+				if !b.grace.retryWork(&work, err) {
+					return
+				}
+				time.Sleep(work.delay)
+			}
+			b.rulePoison = nil
+			b.grace.enqueue(work)
+		}()
+		return result
+	}
+	if len(tx.undo) > 0 || len(tx.allocatedFAR)+len(tx.allocatedQER)+len(tx.allocatedURR) > 0 || tx.bufferGrace != nil {
+		b.grace.enqueue(work)
 	} else {
 		_ = release()
 	}
-	tx.finished = true
 	b.ruleMutex.Unlock()
 	return result
 }
@@ -417,7 +422,7 @@ func (tx *ruleTransaction) DeleteFar(id uint32) error {
 	// value before publishing a reference. Its unreachable old bytes need no
 	// clearing write; mutable binding identities still need explicit removal.
 	tx.retired = append(tx.retired, func() error {
-		if err := tx.objects.clearBufferBinding(id); err != nil {
+		if err := tx.objects.clearRetiredBufferBinding(id); err != nil {
 			return err
 		}
 		tx.objects.ReleaseFAR(id)

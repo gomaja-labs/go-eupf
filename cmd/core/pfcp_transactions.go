@@ -55,7 +55,8 @@ type pendingRequest struct {
 	remaining              uint32
 	trace                  bool
 	entity                 string
-	association            *NodeAssociation
+	nodeAssociation        *NodeAssociation // Node procedures only.
+	binding                *sessionBinding
 	socket                 *net.UDPConn
 	upFeatures             []byte
 	remoteSEID             uint64
@@ -131,7 +132,7 @@ func (conn *PfcpConnection) prepareRequestContext(msg message.Message, peer *net
 	interval, retries := conn.requestPolicy(msg.MessageType())
 	copied := *peer
 	copied.IP = append(net.IP(nil), peer.IP...)
-	state.pending[state.next] = &pendingRequest{wire: wire, peer: &copied, typ: msg.MessageType(), lastSent: time.Now(), retryAt: time.Now().Add(interval), interval: interval, remaining: retries, trace: trace, entity: entity, association: association, socket: socket}
+	state.pending[state.next] = &pendingRequest{wire: wire, peer: &copied, typ: msg.MessageType(), lastSent: time.Now(), retryAt: time.Now().Add(interval), interval: interval, remaining: retries, trace: trace, entity: entity, socket: socket}
 	if setup, ok := msg.(*message.AssociationSetupRequest); ok {
 		if features, err := setup.UPFunctionFeatures.UPFunctionFeatures(); err == nil {
 			state.pending[state.next].upFeatures = append([]byte(nil), features...)
@@ -140,13 +141,18 @@ func (conn *PfcpConnection) prepareRequestContext(msg message.Message, peer *net
 	request := state.pending[state.next]
 	request.remoteSEID = msg.SEID()
 	request.localSEID = localSEID
-	if association != nil && msg.MessageType() == message.MsgTypeSessionReportRequest {
+	if request.typ != message.MsgTypeSessionReportRequest {
+		request.nodeAssociation = association
+	} else if association != nil {
 		if session := association.Sessions[localSEID]; session != nil {
+			request.binding = conn.bindSessionLocked(association, session)
 			request.reportBufferState = session.downlink
 			request.reportBufferRevision = session.bufferControlRevision
 			if session.downlink != nil {
 				request.reportBufferGeneration = session.downlink.generation
 			}
+		} else if release := conn.localReleases[localSEID]; release != nil {
+			request.binding = release.binding
 		}
 	}
 	request.onComplete = conn.originatorCompletion(request)
@@ -188,18 +194,35 @@ func (conn *PfcpConnection) takeResponse(typ uint8, seq uint32, peer *net.UDPAdd
 	state.deletePending(seq)
 	return req
 }
+
+func (req *pendingRequest) retiredSession() bool {
+	return req.binding != nil && req.binding.retired && req.localRelease == nil
+}
+
 func (conn *PfcpConnection) serviceTransactions(now time.Time) {
+	conn.stateMu.Lock()
 	state := &conn.transport
 	state.mu.Lock()
 	var resend []*pendingRequest
 	var failed []*pendingRequest
 	for seq, req := range state.pending {
+		if req.retiredSession() {
+			state.deletePending(seq)
+			conn.completeRequestLocked(req, requestResult{outcome: requestCanceled, err: ErrSessionNotFound})
+			continue
+		}
 		if now.Before(req.retryAt) {
 			continue
 		}
 		if req.remaining == 0 {
 			state.deletePending(seq)
-			failed = append(failed, req)
+			if req.binding != nil {
+				// Local release must see the pending report or its final
+				// outcome, even when it races the last retry.
+				conn.timeoutRequestLocked(req)
+			} else {
+				failed = append(failed, req)
+			}
 			continue
 		}
 		req.remaining--
@@ -209,6 +232,7 @@ func (conn *PfcpConnection) serviceTransactions(now time.Time) {
 	}
 	conn.expireResponsesLocked(now)
 	state.mu.Unlock()
+	conn.stateMu.Unlock()
 	for _, req := range resend {
 		PfcpRequestRetransmissions.WithLabelValues(message.MessageTypeName(req.typ)).Inc()
 		if err := conn.sendEncodedAtSocket(req.wire, req.typ, req.peer, req.trace, req.socket); err != nil {
@@ -223,13 +247,17 @@ func (conn *PfcpConnection) serviceTransactions(now time.Time) {
 	}
 	conn.flushReportRetries()
 }
-func (conn *PfcpConnection) requestFailed(req *pendingRequest) {
+func (conn *PfcpConnection) timeoutRequestLocked(req *pendingRequest) {
 	PfcpRequestTimeouts.WithLabelValues(message.MessageTypeName(req.typ)).Inc()
-	conn.stateMu.Lock()
 	conn.completeRequestLocked(req, requestResult{outcome: requestTimeout, err: errRequestTimeout})
+}
+
+func (conn *PfcpConnection) requestFailed(req *pendingRequest) {
+	conn.stateMu.Lock()
+	conn.timeoutRequestLocked(req)
 	conn.stateMu.Unlock()
 	if req.typ == message.MsgTypeHeartbeatRequest {
-		conn.heartbeatFailed(req.associationID(), req.association)
+		conn.heartbeatFailed(req.associationID(), req.nodeAssociation)
 	}
 }
 
@@ -295,7 +323,7 @@ func (conn *PfcpConnection) originatorCompletion(req *pendingRequest) func(reque
 			return
 		}
 		assoc := conn.associationByID(req.associationID())
-		if assoc == nil || assoc != req.association {
+		if assoc == nil || assoc != req.boundAssociation() {
 			if failedReport {
 				recordUndeliveredUsage(req, "association removed or replaced")
 			}
@@ -308,7 +336,7 @@ func (conn *PfcpConnection) originatorCompletion(req *pendingRequest) func(reque
 			// Bind completion to the original UP session. Its CP F-SEID can
 			// change while delivery is pending (TS 29.244 V20.2.0 clauses
 			// 6.3.3.3 and 6.3.5); that does not remove its URRs or usage debt.
-			session := assoc.Sessions[req.localSEID]
+			session := req.binding.current()
 			if session == nil {
 				if failedReport {
 					recordUndeliveredUsage(req, "session removed or replaced")
@@ -374,6 +402,7 @@ type responseBudget struct {
 type responseIndex struct {
 	key                        requestKey
 	wire                       []byte
+	pending                    *usageResponse
 	entity                     string
 	created, expires           time.Time
 	budget                     *responseBudget
@@ -448,7 +477,9 @@ func (state *transportState) removeResponse(e *responseIndex) {
 func (state *transportState) unlinkResponse(e *responseIndex) {
 	state.bytes -= e.size
 	delete(state.responses, e.key)
-	state.responseExpiry.remove(e, true)
+	if e.pending == nil {
+		state.responseExpiry.remove(e, true)
+	}
 	e.budget.entries.remove(e, false)
 	e.budget.bytes -= e.size
 	if e.budget.entries.Len() == 0 {
@@ -500,6 +531,38 @@ func (conn *PfcpConnection) cachedReplyAt(key requestKey, digest [32]byte, now t
 	return nil, false, nil
 }
 
+// The retransmission window starts when final usage is ready (TS 29.244
+// §6.4). Keep the original charge and duplicate lookup live during the wait.
+func (conn *PfcpConnection) deferReply(key requestKey, entity string, response *usageResponse) {
+	state := &conn.transport
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	entry := state.responses[key]
+	if entry == nil || entry.pending != nil || entry.wire != nil || entry.budget.host != response.binding.association.ID {
+		return
+	}
+	state.responseExpiry.remove(entry, true)
+	entry.pending, entry.entity = response, entity
+}
+
+// A restart or socket change can invalidate this transaction and admit the
+// same key again. Only the original waiter may consume its reservation.
+func (conn *PfcpConnection) completeDeferredReply(key requestKey, response *usageResponse, wire []byte) bool {
+	state := &conn.transport
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	entry := state.responses[key]
+	if entry == nil || entry.pending != response {
+		return false
+	}
+	if wire == nil {
+		state.removeResponse(entry)
+		return false
+	}
+	conn.cacheReplyLocked(key, wire, entry.entity, entry.budget.host, false)
+	return true
+}
+
 // The caller holds stateMu across admission, execution and insertion. Reserve
 // the largest possible encoded reply before executing a request. Unknown peers
 // never insert; successful initial Setup is charged to its new association.
@@ -543,7 +606,10 @@ func (conn *PfcpConnection) cacheReplyLocked(key requestKey, wire []byte, entity
 		state.bytes += delta
 		old.budget.bytes += delta
 		old.wire, old.entity, old.created, old.expires, old.size = wire, entity, now, now.Add(ttl), cost
-		state.responseExpiry.remove(old, true)
+		if old.pending == nil {
+			state.responseExpiry.remove(old, true)
+		}
+		old.pending = nil
 		state.responseExpiry.append(old, true)
 		return
 	}
@@ -630,25 +696,31 @@ func (conn *PfcpConnection) finishProbeLocked(req *pendingRequest) {
 		return
 	}
 	assoc := conn.GetAssociation(req.associationID())
-	if assoc == nil || assoc != req.association {
+	if assoc == nil || assoc != req.nodeAssociation {
 		return
 	}
 	assoc.heartbeatInFlight = false
 	assoc.nextHeartbeat = time.Now().Add(conn.heartbeatInterval())
 }
 func (conn *PfcpConnection) failResponse(typ uint8, seq uint32, peer *net.UDPAddr, err error) {
-	req := conn.takeResponse(typ, seq, peer)
-	if req == nil {
-		return
-	}
 	conn.stateMu.Lock()
+	req := conn.takeResponse(typ, seq, peer)
 	conn.completeRequestLocked(req, requestResult{outcome: requestInvalid, err: err})
 	conn.stateMu.Unlock()
 }
 
+// Session procedures resolve their current association under stateMu.
+// Heartbeats and node procedures keep the exact association they probed.
+func (req *pendingRequest) boundAssociation() *NodeAssociation {
+	if req.binding != nil {
+		return req.binding.association
+	}
+	return req.nodeAssociation
+}
+
 func (req *pendingRequest) associationID() string {
-	if req.association != nil {
-		return req.association.ID
+	if assoc := req.boundAssociation(); assoc != nil {
+		return assoc.ID
 	}
 	return req.peer.IP.String()
 }

@@ -150,7 +150,6 @@ func HandlePfcpSessionEstablishmentRequest(conn *PfcpConnection, msg message.Mes
 		return message.NewSessionEstablishmentResponse(session.RemoteSEID, req.Sequence(), ie.NewCause(ie.CauseSystemFailure)), isTraced, nil
 	}
 
-	association.Sessions[localSEID] = session
 	conn.indexSession(association, session, 1)
 
 	additionalIEs := []*ie.IE{
@@ -245,12 +244,13 @@ func HandlePfcpSessionDeletionRequest(conn *PfcpConnection, msg message.Message,
 	}
 
 	logger.Debug().Msgf("Deleting session: %d", req.SEID())
+	binding := conn.bindSessionLocked(association, before)
 	conn.forgetSession(association, req.SEID())
 
 	PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(ie.CauseRequestAccepted)).Inc()
 	delResp := message.NewSessionDeletionResponse(session.RemoteSEID, req.Sequence(), additionalIEs...)
 
-	return conn.deferredUsageResponse(delResp, func() { delResp.UsageReport = deletedURRs }), traced, nil
+	return conn.deferredUsageResponse(binding, delResp, func() { delResp.UsageReport = deletedURRs }), traced, nil
 }
 
 func HandlePfcpSessionModificationRequest(conn *PfcpConnection, msg message.Message, addr string) (result message.Message, tracedResult bool, handlerErr error) {
@@ -397,9 +397,9 @@ func HandlePfcpSessionModificationRequest(conn *PfcpConnection, msg message.Mess
 		session.RemoteSEID = newFSEID.SEID
 		session.CPFSEIDIPv4, session.CPFSEIDIPv6 = slices.Clone(newFSEID.IPv4Address), slices.Clone(newFSEID.IPv6Address)
 	}
-	conn.indexSession(association, association.Sessions[req.SEID()], -1)
-	association.Sessions[req.SEID()] = session
+	conn.indexSession(association, previousSession, -1)
 	conn.indexSession(association, session, 1)
+	binding := conn.sessionBindings[session.LocalSEID]
 	association.sessionEntities[req.SEID()] = entityAddresses(session.CPFSEIDIPv4, session.CPFSEIDIPv6, association.Addr)
 
 	additionalIEs := []*ie.IE{
@@ -417,7 +417,7 @@ func HandlePfcpSessionModificationRequest(conn *PfcpConnection, msg message.Mess
 	modResp := message.NewSessionModificationResponse(session.RemoteSEID, req.Sequence(), additionalIEs...)
 	PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(ie.CauseRequestAccepted)).Inc()
 
-	return conn.deferredUsageResponse(modResp, func() { modResp.UsageReport = removedURRs }), traced, nil
+	return conn.deferredUsageResponse(binding, modResp, func() { modResp.UsageReport = removedURRs }), traced, nil
 }
 
 // ruleFailure identifies a rule that could not be stored or applied.

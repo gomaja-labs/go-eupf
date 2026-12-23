@@ -69,7 +69,7 @@ func (release *AssociationRelease) Done() bool {
 			return false
 		}
 		for _, session := range release.conn.localReleases {
-			if session.association == assoc {
+			if session.binding.association == assoc {
 				return false
 			}
 		}
@@ -212,6 +212,9 @@ func (conn *PfcpConnection) beginAssociationCleanupLocked(assoc *NodeAssociation
 	}
 	assoc.cleaning = true // Admission stops before the Release Response.
 	assoc.cleanupNext = now
+	for id := range assoc.Sessions {
+		conn.moveSessionLocked(assoc, assoc, id, true)
+	}
 	if conn.ResourceManager.ShuttingDown() && assoc.enhancedRelease == 0 || len(assoc.Sessions) == 0 {
 		conn.finishAssociationCleanupLocked(assoc)
 	}
@@ -228,9 +231,10 @@ func (conn *PfcpConnection) finishAssociationCleanupLocked(assoc *NodeAssociatio
 		}
 		return
 	}
-	if !conn.ResourceManager.ShuttingDown() {
-		conn.indexAssociation(assoc, -1)
+	for id := range assoc.Sessions {
+		conn.forgetSession(assoc, id)
 	}
+	conn.indexAssociation(assoc, -1)
 	for key, current := range conn.NodeAssociations {
 		if current == assoc {
 			delete(conn.NodeAssociations, key)
@@ -250,9 +254,6 @@ func (conn *PfcpConnection) retireAssociationLocked(assoc *NodeAssociation) {
 		return
 	}
 	assoc.retired, assoc.cleaning = true, true
-	for _, session := range assoc.Sessions {
-		conn.retireSessionBuffersLocked(session)
-	}
 	assoc.cleanupNext = time.Time{}
 	conn.retiredAssociations = append(conn.retiredAssociations, assoc)
 	PfcpCleanupPending.Add(float64(len(assoc.Sessions)))

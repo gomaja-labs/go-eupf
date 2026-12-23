@@ -37,7 +37,6 @@ type graceWork struct {
 	reclaim   func() error
 	done      chan error
 	graced    bool
-	prepare   func() error
 	sessionID uint64
 	failedAt  time.Time
 	delay     time.Duration
@@ -151,39 +150,33 @@ const ruleRecoveryWindow = 3 * time.Second
 // capacity wait budget; the barrier still precedes every reclamation.
 const ruleGraceBatchWindow = time.Millisecond
 
-func (g *ruleGrace) drain() {
+func (g *ruleGrace) reclaimBatch(barrier func() error) {
 	g.mu.Lock()
 	work := g.pending
 	g.pending = nil
 	g.mu.Unlock()
 	for len(work) > 0 {
-		var ready, retry []graceWork
-		for _, item := range work {
-			if item.prepare != nil {
-				if err := item.prepare(); err != nil {
-					g.retryWork(item, err, &retry)
-					continue
-				}
-				item.prepare = nil
-			}
-			ready = append(ready, item)
-		}
+		var retry []graceWork
 		var graceErr error
-		for _, item := range ready {
+		for _, item := range work {
 			if !item.graced {
-				graceErr = g.synchronize()
+				graceErr = barrier()
 				break
 			}
 		}
-		for _, item := range ready {
+		for _, item := range work {
 			if graceErr != nil {
-				g.retryWork(item, graceErr, &retry)
+				if g.retryWork(&item, graceErr) {
+					retry = append(retry, item)
+				}
 				continue
 			}
 			item.graced = true
 			if item.reclaim != nil {
 				if err := item.reclaim(); err != nil {
-					g.retryWork(item, err, &retry)
+					if g.retryWork(&item, err) {
+						retry = append(retry, item)
+					}
 					continue
 				}
 			}
@@ -205,7 +198,7 @@ func (g *ruleGrace) drain() {
 		g.mu.Unlock()
 	}
 }
-func (g *ruleGrace) retryWork(item graceWork, err error, retry *[]graceWork) {
+func (g *ruleGrace) retryWork(item *graceWork, err error) bool {
 	now := time.Now()
 	if item.failedAt.IsZero() {
 		item.failedAt = now
@@ -225,17 +218,34 @@ func (g *ruleGrace) retryWork(item graceWork, err error, retry *[]graceWork) {
 		if item.done != nil {
 			item.done <- fatal
 		}
-		return
+		return false
 	}
 	if item.delay == 0 {
 		item.delay = 100 * time.Millisecond
 	} else {
 		item.delay = min(500*time.Millisecond, item.delay*2)
 	}
-	*retry = append(*retry, item)
+	return true
 }
+
+// The kernel grace worker only signals completion. The ordered reclaimer
+// owns callbacks and drains all outstanding work before map shutdown.
 func (g *ruleGrace) run() {
 	defer close(g.done)
+	requests := make(chan chan error)
+	go g.runReclaimer(requests)
+	for completed := range requests {
+		completed <- g.synchronize()
+	}
+}
+
+func (g *ruleGrace) runReclaimer(requests chan<- chan error) {
+	defer close(requests)
+	completed := make(chan error)
+	barrier := func() error {
+		requests <- completed
+		return <-completed
+	}
 	for {
 		select {
 		case <-g.wake:
@@ -244,12 +254,12 @@ func (g *ruleGrace) run() {
 			case <-timer.C:
 			case <-g.stop:
 				timer.Stop()
-				g.drain()
+				g.reclaimBatch(barrier)
 				return
 			}
-			g.drain()
+			g.reclaimBatch(barrier)
 		case <-g.stop:
-			g.drain()
+			g.reclaimBatch(barrier)
 			return
 		}
 	}

@@ -18,7 +18,7 @@ type bufferJournal interface {
 }
 
 type packetBufferPlan struct {
-	association                *NodeAssociation
+	binding                    *sessionBinding
 	before, after              *Session
 	kind                       sessionMutationKind
 	drop                       bool
@@ -50,7 +50,12 @@ func (conn *PfcpConnection) stagePacketBuffering(association *NodeAssociation, b
 			notify[id] = true
 		}
 	}
-	after.bufferPlan = &packetBufferPlan{association: association, before: before, after: after, kind: kind, drop: drop, notify: notify}
+	binding := conn.sessionBindings[after.LocalSEID]
+	if binding == nil {
+		// An unpublished creation owns a private binding until commit.
+		binding = &sessionBinding{association: association, session: after}
+	}
+	after.bufferPlan = &packetBufferPlan{binding: binding, before: before, after: after, kind: kind, drop: drop, notify: notify}
 }
 
 func (plan *packetBufferPlan) begin(conn *PfcpConnection, tx ebpf.RuleTransaction) error {
@@ -69,7 +74,7 @@ func (plan *packetBufferPlan) begin(conn *PfcpConnection, tx ebpf.RuleTransactio
 		after.bar = &bar
 	}
 	if after.buffers == nil {
-		owner, err := conn.reservePacketBuffers(plan.association, after)
+		owner, err := conn.reserveBoundPacketBuffers(plan.binding, after)
 		if err != nil {
 			return err
 		}
@@ -238,7 +243,7 @@ func (plan *packetBufferPlan) publish(conn *PfcpConnection, tx ebpf.RuleTransact
 }
 
 func (buffering *PacketBuffering) reserveCycle(owner *bufferOwner, farID uint32) (*bufferCycle, error) {
-	if err := buffering.prepareOutput(owner.session.LocalSEID); err != nil {
+	if err := buffering.prepareOutput(owner.binding.session.LocalSEID); err != nil {
 		return nil, err
 	}
 	if owner.nextCookie == math.MaxUint64 {
@@ -250,7 +255,7 @@ func (buffering *PacketBuffering) reserveCycle(owner *bufferOwner, farID uint32)
 		}
 		owner.nextCookie++
 		cycle := &bufferCycle{farID: farID, lane: lane, cookie: owner.nextCookie, head: noBufferedPacket}
-		if _, err := buffering.plane.BufferControl(ebpf.BufferCommand{SessionID: owner.session.LocalSEID, Cookie: cycle.cookie, Lane: cycle.lane, Operation: 5, Mode: ebpf.BufferHold}); err != nil {
+		if _, err := buffering.plane.BufferControl(ebpf.BufferCommand{SessionID: owner.binding.session.LocalSEID, Cookie: cycle.cookie, Lane: cycle.lane, Operation: 5, Mode: ebpf.BufferHold}); err != nil {
 			return nil, fmt.Errorf("reserve buffering lane: %w", err)
 		}
 		owner.cycles[lane] = cycle
@@ -266,7 +271,12 @@ func (plan *packetBufferPlan) finish(conn *PfcpConnection, committed, terminal b
 	plan.finished = true
 	owner := plan.owner
 	if committed {
-		owner.session = plan.after
+		if plan.kind != deleteSessionMutation {
+			owner.binding.session = plan.after
+			if plan.created {
+				conn.registerBindingLocked(owner.binding)
+			}
+		}
 		if state := plan.after.downlink; state != nil {
 			for id := range plan.notify {
 				flow, exists := state.fars[id]
@@ -313,8 +323,8 @@ func (plan *packetBufferPlan) finish(conn *PfcpConnection, committed, terminal b
 		}
 		if plan.kind == deleteSessionMutation || plan.after.bar == nil && len(plan.after.buffers.cycles) == 0 {
 			owner.canceled, owner.terminal, owner.grace = true, terminal, plan.grace
-			delete(conn.downlinkSessions, owner.session.LocalSEID)
-			if state := owner.session.downlink; state != nil {
+			delete(conn.downlinkSessions, plan.after.LocalSEID)
+			if state := plan.after.downlink; state != nil {
 				state.stopped = true
 				clear(state.pending)
 				state.pending = state.pending[:0]
@@ -331,7 +341,7 @@ func (plan *packetBufferPlan) finish(conn *PfcpConnection, committed, terminal b
 		}
 	} else {
 		for _, cycle := range plan.fresh {
-			_, err := conn.packetBuffers.plane.BufferControl(ebpf.BufferCommand{SessionID: owner.session.LocalSEID, Cookie: cycle.cookie, Lane: cycle.lane, Operation: 1, Mode: ebpf.BufferDiscard})
+			_, err := conn.packetBuffers.plane.BufferControl(ebpf.BufferCommand{SessionID: plan.after.LocalSEID, Cookie: cycle.cookie, Lane: cycle.lane, Operation: 1, Mode: ebpf.BufferDiscard})
 			cycle.canceled, cycle.terminal, cycle.grace = true, terminal && err == nil, plan.grace
 			if err != nil {
 				conn.packetBuffers.fail(err)
@@ -341,7 +351,7 @@ func (plan *packetBufferPlan) finish(conn *PfcpConnection, committed, terminal b
 			owner.canceled, owner.terminal, owner.grace = true, terminal, plan.grace
 		}
 	}
-	if !committed || len(plan.cancel) > 0 || len(plan.drain) > 0 || plan.kind == deleteSessionMutation {
+	if !committed || owner.canceled || len(plan.cancel) > 0 || len(plan.drain) > 0 {
 		conn.packetBuffers.schedule(owner)
 	}
 	conn.packetBuffers.signal()

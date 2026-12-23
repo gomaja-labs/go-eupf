@@ -63,6 +63,7 @@ type bufferCycle struct {
 	received, completed                                     uint64
 	canceled                                                bool
 	draining, terminal                                      bool
+	detachRetryAt                                           time.Time
 	grace                                                   <-chan struct{}
 	ready                                                   bool
 	ioDone                                                  <-chan struct{}
@@ -71,6 +72,16 @@ type bufferCycle struct {
 	drainStarted, drainReady, bufferedUntil, bufferedCutoff time.Time
 	bufferedBAR, bufferedInfinite                           bool
 }
+
+// Count the first failure only. A draining lane must still ACK its records
+// before the kernel opens ordinary forwarding and the guard can be removed.
+func (cycle *bufferCycle) discardPackets(reason string) {
+	if !cycle.canceled && !cycle.discard {
+		cycle.discard = true
+		bufferCycleFailures.WithLabelValues(reason).Inc()
+	}
+}
+
 type packetBufferSession struct {
 	owner    *bufferOwner
 	cycles   map[uint32]*bufferCycle
@@ -80,8 +91,7 @@ type bufferOwner struct {
 	discardExpiry, discardCancellation, discardIngress uint64
 	noticeReady                                        bool
 	conn                                               *PfcpConnection
-	association                                        *NodeAssociation
-	session                                            *Session
+	binding                                            *sessionBinding
 	cycles                                             map[uint32]*bufferCycle
 	nextCookie                                         uint64
 	active, canceled, graced, released                 bool
@@ -254,9 +264,9 @@ func (conn *PfcpConnection) SetPacketBuffering(buffering *PacketBuffering) error
 	return nil
 }
 
-// reservePacketBuffers creates metadata for an unpublished session. Packet
+// reserveBoundPacketBuffers creates metadata for an unpublished session. Packet
 // storage is acquired only by XDP on arrival, independently of PFCP admission.
-func (conn *PfcpConnection) reservePacketBuffers(association *NodeAssociation, session *Session) (*bufferOwner, error) {
+func (conn *PfcpConnection) reserveBoundPacketBuffers(binding *sessionBinding, session *Session) (*bufferOwner, error) {
 	buffering := conn.packetBuffers
 	if buffering == nil {
 		return nil, errors.New("packet buffering runtime is unavailable")
@@ -279,12 +289,12 @@ func (conn *PfcpConnection) reservePacketBuffers(association *NodeAssociation, s
 	}
 	owner := buffering.owners[session.LocalSEID]
 	resuming := owner != nil
-	if resuming && (!owner.canceled || owner.released || owner.conn != conn || owner.association != association || owner.retirement != nil) {
+	if resuming && (owner.conn != conn || owner.binding != binding || !owner.canceled || owner.released || owner.retirement != nil || !owner.terminal) {
 		buffering.mu.Unlock()
 		return nil, errors.New("buffering session identity already reserved")
 	}
 	if !resuming {
-		owner = &bufferOwner{conn: conn, association: association, session: session, noticeReady: true, cycles: make(map[uint32]*bufferCycle)}
+		owner = &bufferOwner{conn: conn, binding: binding, noticeReady: true, cycles: make(map[uint32]*bufferCycle)}
 		buffering.reserved++
 		buffering.owners[session.LocalSEID] = owner
 	}
@@ -344,6 +354,7 @@ func (conn *PfcpConnection) reservePacketBuffers(association *NodeAssociation, s
 		// resume the same anchor rather than reserving another session slot.
 		owner.canceled, owner.terminal, owner.graced = false, false, false
 		owner.grace = nil
+		owner.resourcesDone = nil
 		owner.noticeReady = true
 	}
 	session.buffers = state
@@ -352,8 +363,9 @@ func (conn *PfcpConnection) reservePacketBuffers(association *NodeAssociation, s
 }
 
 func (conn *PfcpConnection) activatePacketBuffers(owner *bufferOwner) {
+	conn.registerBindingLocked(owner.binding)
 	owner.active = true
-	conn.applyDownlinkDurationLocked(owner.session, time.Now())
+	conn.applyDownlinkDurationLocked(owner.binding.session, time.Now())
 	conn.packetBuffers.noteQueued(owner)
 }
 
@@ -364,7 +376,7 @@ func (buffering *PacketBuffering) noteQueued(owner *bufferOwner) {
 	if !owner.active || owner.canceled || !owner.noticeReady {
 		return
 	}
-	session := owner.association.Sessions[owner.session.LocalSEID]
+	session := owner.binding.current()
 	if session == nil || session.buffers == nil || session.buffers.owner != owner {
 		return
 	}
@@ -374,7 +386,7 @@ func (buffering *PacketBuffering) noteQueued(owner *bufferOwner) {
 			continue
 		}
 		for range 65 {
-			record, present, err := buffering.plane.ReadBufferNotice(owner.session.LocalSEID, cycle.cookie, cycle.lane)
+			record, present, err := buffering.plane.ReadBufferNotice(session.LocalSEID, cycle.cookie, cycle.lane)
 			if err != nil {
 				buffering.fail(err)
 				break
@@ -551,12 +563,13 @@ func (buffering *PacketBuffering) serviceOwner(owner *bufferOwner, now time.Time
 	if owner.released || !owner.active && !owner.canceled {
 		return
 	}
-	if owner.active && !owner.canceled {
-		owner.conn.applyDownlinkDurationLocked(owner.session, now)
+	id := owner.binding.session.LocalSEID
+	if session := owner.binding.current(); session != nil && owner.active && !owner.canceled {
+		owner.conn.applyDownlinkDurationLocked(session, now)
 	}
 	buffering.noteQueued(owner)
-	if owner.canceled && owner.retirement != nil && bufferGraceDone(owner.resourcesDone) {
-		// Successful resource reclamation proves that a failed creation's
+	if owner.canceled && bufferGraceDone(owner.resourcesDone) {
+		// Successful resource reclamation proves that a failed mutation's
 		// deferred undo was repaired. Producer grace and packet ACKs still
 		// gate the final owner/admission release below.
 		owner.terminal = true
@@ -574,7 +587,7 @@ func (buffering *PacketBuffering) serviceOwner(owner *bufferOwner, now time.Time
 			continue
 		}
 		if cycle.draining && !cycle.canceled && !owner.canceled && !cycle.ready && bufferGraceDone(cycle.grace) {
-			_, err := buffering.plane.BufferControl(ebpf.BufferCommand{SessionID: owner.session.LocalSEID, Cookie: cycle.cookie, Lane: cycle.lane, Operation: 1, Mode: ebpf.BufferDrain, Ready: 1})
+			_, err := buffering.plane.BufferControl(ebpf.BufferCommand{SessionID: id, Cookie: cycle.cookie, Lane: cycle.lane, Operation: 1, Mode: ebpf.BufferDrain, Ready: 1})
 			if err != nil {
 				buffering.controlFailure(cycle, now, err)
 				continue
@@ -597,7 +610,7 @@ func (buffering *PacketBuffering) serviceOwner(owner *bufferOwner, now time.Time
 				break
 			}
 			buffering.mu.Lock()
-			_, err := buffering.complete(ebpf.BufferCommand{SessionID: owner.session.LocalSEID, Cookie: cycle.cookie, Lane: cycle.lane, Sequence: packet.record.Sequence, Downlink: packet.record.Downlink})
+			_, err := buffering.complete(ebpf.BufferCommand{SessionID: id, Cookie: cycle.cookie, Lane: cycle.lane, Sequence: packet.record.Sequence, Downlink: packet.record.Downlink})
 			if err != nil {
 				buffering.mu.Unlock()
 				buffering.controlFailure(cycle, now, fmt.Errorf("complete admitted buffer: %w", err))
@@ -632,17 +645,17 @@ func (buffering *PacketBuffering) serviceOwner(owner *bufferOwner, now time.Time
 			buffering.mu.Unlock()
 			buffering.signal()
 		}
-		if !owner.canceled && cycle.draining && cycle.ready && !cycle.canceled && cycle.head == noBufferedPacket {
+		if !owner.canceled && cycle.draining && cycle.ready && !cycle.canceled && cycle.head == noBufferedPacket && !now.Before(cycle.detachRetryAt) {
 			buffering.retireDrainedCycle(owner, cycle)
 		}
 		if cycle.canceled && cycle.terminal && bufferGraceDone(cycle.grace) && cycle.head == noBufferedPacket {
-			state, err := buffering.plane.BufferControl(ebpf.BufferCommand{SessionID: owner.session.LocalSEID, Cookie: cycle.cookie, Lane: cycle.lane, Operation: 3})
+			state, err := buffering.plane.BufferControl(ebpf.BufferCommand{SessionID: id, Cookie: cycle.cookie, Lane: cycle.lane, Operation: 3})
 			if err != nil {
 				buffering.fail(err)
 				continue
 			}
 			if state.Preparing == 0 && cycle.received == state.Produced && cycle.completed == state.Produced {
-				if _, err := buffering.plane.BufferControl(ebpf.BufferCommand{SessionID: owner.session.LocalSEID, Cookie: cycle.cookie, Lane: cycle.lane, Operation: 6}); err != nil {
+				if _, err := buffering.plane.BufferControl(ebpf.BufferCommand{SessionID: id, Cookie: cycle.cookie, Lane: cycle.lane, Operation: 6}); err != nil {
 					buffering.fail(err)
 					continue
 				}
@@ -655,7 +668,7 @@ func (buffering *PacketBuffering) serviceOwner(owner *bufferOwner, now time.Time
 			if cycle == nil {
 				continue
 			}
-			state, err := buffering.plane.BufferControl(ebpf.BufferCommand{SessionID: owner.session.LocalSEID, Cookie: cycle.cookie, Lane: cycle.lane, Operation: 3})
+			state, err := buffering.plane.BufferControl(ebpf.BufferCommand{SessionID: id, Cookie: cycle.cookie, Lane: cycle.lane, Operation: 3})
 			if err != nil {
 				buffering.fail(err)
 				return
@@ -668,32 +681,32 @@ func (buffering *PacketBuffering) serviceOwner(owner *bufferOwner, now time.Time
 			if cycle == nil {
 				continue
 			}
-			if _, err := buffering.plane.BufferControl(ebpf.BufferCommand{SessionID: owner.session.LocalSEID, Cookie: cycle.cookie, Lane: cycle.lane, Operation: 6}); err != nil {
+			if _, err := buffering.plane.BufferControl(ebpf.BufferCommand{SessionID: id, Cookie: cycle.cookie, Lane: cycle.lane, Operation: 6}); err != nil {
 				buffering.fail(err)
 				return
 			}
 		}
-		if err := buffering.plane.BufferNoticeReady.Delete(owner.session.LocalSEID); err != nil && !errors.Is(err, cilium.ErrKeyNotExist) {
+		if err := buffering.plane.BufferNoticeReady.Delete(id); err != nil && !errors.Is(err, cilium.ErrKeyNotExist) {
 			buffering.fail(err)
 			return
 		}
-		overflow, canceled, err := buffering.plane.BufferLifetimeDiscards(owner.session.LocalSEID)
+		overflow, canceled, err := buffering.plane.BufferLifetimeDiscards(id)
 		if err != nil {
 			buffering.fail(err)
 			return
 		}
-		if err := buffering.plane.BufferAnchors.Delete(owner.session.LocalSEID); err != nil {
+		if err := buffering.plane.BufferAnchors.Delete(id); err != nil {
 			buffering.fail(err)
 			return
 		}
-		log.Debug().Uint64("seid", owner.session.LocalSEID).Uint64("overflow", overflow).
+		log.Debug().Uint64("seid", id).Uint64("overflow", overflow).
 			Uint64("expiry", owner.discardExpiry).Uint64("cancellation", canceled+owner.discardCancellation).Uint64("ingress_removed", owner.discardIngress).
 			Msg("Retire packet buffering lifetime")
 		buffering.mu.Lock()
 		if !owner.released {
 			owner.released = true
-			delete(buffering.owners, owner.session.LocalSEID)
-			delete(buffering.work, owner.session.LocalSEID)
+			delete(buffering.owners, id)
+			delete(buffering.work, id)
 			buffering.reserved--
 		}
 		buffering.mu.Unlock()
@@ -718,8 +731,8 @@ func (buffering *PacketBuffering) Close() error {
 			waitBufferIO(owner)
 			owner.canceled = true
 			owner.terminal = true
-			delete(owner.conn.downlinkSessions, owner.session.LocalSEID)
-			if state := owner.session.downlink; state != nil {
+			delete(owner.conn.downlinkSessions, owner.binding.session.LocalSEID)
+			if state := owner.binding.session.downlink; state != nil {
 				state.stopped = true
 				clear(state.pending)
 				state.pending = state.pending[:0]
@@ -728,7 +741,7 @@ func (buffering *PacketBuffering) Close() error {
 				if cycle == nil {
 					continue
 				}
-				_, err := buffering.plane.BufferControl(ebpf.BufferCommand{SessionID: owner.session.LocalSEID, Cookie: cycle.cookie, Lane: cycle.lane, Operation: 1, Mode: ebpf.BufferDiscard})
+				_, err := buffering.plane.BufferControl(ebpf.BufferCommand{SessionID: owner.binding.session.LocalSEID, Cookie: cycle.cookie, Lane: cycle.lane, Operation: 1, Mode: ebpf.BufferDiscard})
 				buffering.closeError = errors.Join(buffering.closeError, err)
 				if err != nil {
 					owner.terminal = false
@@ -812,8 +825,9 @@ func (buffering *PacketBuffering) packetExpired(owner *bufferOwner, cycle *buffe
 		}
 		return !now.Before(start.Add(retention))
 	}
-	if packet.record.Downlink && downlinkBARAssociated(owner.session, owner.session.FARs[cycle.farID]) && owner.session.downlink != nil {
-		state := owner.session.downlink
+	session := owner.binding.session
+	if packet.record.Downlink && downlinkBARAssociated(session, session.FARs[cycle.farID]) && session.downlink != nil {
+		state := session.downlink
 		if !state.suppressBefore.IsZero() && packet.arrived.Before(state.suppressBefore) {
 			return true
 		}
@@ -877,7 +891,9 @@ func (buffering *PacketBuffering) serviceOutput(owner *bufferOwner) {
 			}
 			if !active {
 				buffering.mu.Lock()
-				delete(buffering.work, owner.session.LocalSEID)
+				if id := owner.binding.session.LocalSEID; buffering.work[id] == owner {
+					delete(buffering.work, id)
+				}
 				buffering.mu.Unlock()
 			}
 			conn.stateMu.Unlock()
@@ -885,7 +901,9 @@ func (buffering *PacketBuffering) serviceOutput(owner *bufferOwner) {
 		}
 		current := owner.currentDrain(chosen)
 		if current == nil {
-			buffering.cancelSupersededDrain(owner, chosen)
+			if err := buffering.cancelSupersededDrain(owner, chosen); err != nil {
+				buffering.fail(err)
+			}
 			conn.stateMu.Unlock()
 			return
 		}
@@ -925,9 +943,8 @@ func (buffering *PacketBuffering) serviceOutput(owner *bufferOwner) {
 				} else if now.Sub(chosen.sendFailedAt) >= 3*time.Second {
 					// Complete unsent records as discards. The final ACK opens
 					// ordinary forwarding and allows the guard to retire.
-					chosen.discard = true
-					bufferCycleFailures.WithLabelValues("send").Inc()
-					log.Warn().Err(err).Uint64("seid", owner.session.LocalSEID).Uint32("far", chosen.farID).Msg("Cancel buffered output after sustained send failures")
+					chosen.discardPackets("send")
+					log.Warn().Err(err).Uint64("seid", owner.binding.session.LocalSEID).Uint32("far", chosen.farID).Msg("Cancel buffered output after sustained send failures")
 				}
 			}
 		}
@@ -943,7 +960,7 @@ func (buffering *PacketBuffering) serviceOutput(owner *bufferOwner) {
 // when a journal publishes a replacement.
 func (buffering *PacketBuffering) schedule(owner *bufferOwner) {
 	buffering.mu.Lock()
-	buffering.work[owner.session.LocalSEID] = owner
+	buffering.work[owner.binding.session.LocalSEID] = owner
 	buffering.mu.Unlock()
 }
 
