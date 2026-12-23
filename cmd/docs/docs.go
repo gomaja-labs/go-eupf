@@ -1180,6 +1180,11 @@ const docTemplate = `{
                 "metrics_address": {
                     "type": "string"
                 },
+                "min_ue_ipv6_prefix_length": {
+                    "type": "integer",
+                    "maximum": 128,
+                    "minimum": 0
+                },
                 "n3_address": {
                     "type": "string"
                 },

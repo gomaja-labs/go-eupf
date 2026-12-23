@@ -289,7 +289,7 @@ func publishBufferSession(t *testing.T, conn *PfcpConnection, assoc *NodeAssocia
 		t.Fatal(err)
 	}
 	farID := uint32(1)
-	session.PDRs[9] = SPDRInfo{FARID: &farID, PdrID: 9, Ipv4: destination, SourceInterface: 1, PdrInfo: ebpf.PdrInfo{SessionID: session.LocalSEID, PdrID: 9, NRFlag: true}}
+	session.PDRs[9] = SPDRInfo{keys: pdrKeys{v4: fixtureUEKey(t, destination, 32)}, FARID: &farID, PdrID: 9, Ipv4: destination, SourceInterface: 1, PdrInfo: ebpf.PdrInfo{SessionID: session.LocalSEID, PdrID: 9, NRFlag: true}}
 	if err := conn.rebindSessionRules(session); err != nil {
 		t.Fatal(err)
 	}
@@ -790,4 +790,13 @@ func TestPFCPDeleteBufferingSession(t *testing.T) {
 			waitBufferStorage(t, buffering, 0)
 		})
 	}
+}
+
+func fixtureUEKey(t *testing.T, ip net.IP, bits int) ebpf.PDRLookupKey {
+	t.Helper()
+	key, err := ebpf.UEKey(ip, bits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
 }

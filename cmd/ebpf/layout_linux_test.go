@@ -1,0 +1,87 @@
+package ebpf
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/cilium/ebpf/btf"
+)
+
+// Check the actual map values in the embedded ELF, including nested PDRs,
+// array strides and the explicit padding emitted by bpf2go.
+func TestBTFMapValueABI(t *testing.T) {
+	spec, err := LoadIpEntrypoint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, value := range map[string]any{
+		"buffer_anchors":           IpEntrypointBufferAnchor{},
+		"buffer_bindings":          IpEntrypointBufferBinding{},
+		"buffer_continuation_stat": IpEntrypointBufferContinuationCounters{},
+		"buffer_pending_packet":    IpEntrypointBufferPending{},
+		"buffer_pool":              IpEntrypointBufferPool{},
+		"buffer_request":           IpEntrypointBufferRequest{},
+		"buffer_states":            IpEntrypointBufferFar{},
+		"pdr_buckets":              IpEntrypointPdrBucket{},
+		"pdr_map_teid_ip4":         IpEntrypointPdrIndex{},
+		"pdr_map_downlink_ip4":     IpEntrypointPdrIndex{},
+		"pdr_map_downlink_ip6":     IpEntrypointPdrInfo{},
+		"far_map":                  IpEntrypointFarInfo{},
+		"qer_map":                  IpEntrypointQerInfo{},
+		"urr_map":                  IpEntrypointUrrInfo{},
+		"upf_ext_stat":             IpEntrypointUpfStatistic{},
+		"upf_route_stat":           IpEntrypointRouteStat{},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := spec.Maps[name]
+			if m == nil || m.Value == nil {
+				t.Fatalf("missing BTF for %s", name)
+			}
+			typ := reflect.TypeOf(value)
+			if uintptr(m.ValueSize) != typ.Size() {
+				t.Errorf("map value size %d, Go %d", m.ValueSize, typ.Size())
+			}
+			checkBTFLayout(t, name, m.Value, typ)
+		})
+	}
+}
+
+func checkBTFLayout(t *testing.T, path string, typ btf.Type, goType reflect.Type) {
+	t.Helper()
+	size, err := btf.Sizeof(typ)
+	if err != nil || uintptr(size) != goType.Size() {
+		t.Fatalf("%s size BTF=%d Go=%d err=%v", path, size, goType.Size(), err)
+	}
+	switch c := btf.UnderlyingType(typ).(type) {
+	case *btf.Array:
+		if goType.Kind() != reflect.Array || goType.Len() != int(c.Nelems) {
+			t.Fatalf("%s expected array of %d, got %v", path, c.Nelems, goType)
+		}
+		checkBTFLayout(t, path+"[]", c.Type, goType.Elem())
+	case *btf.Struct:
+		if goType.Kind() != reflect.Struct {
+			t.Fatalf("%s expected struct, got %v", path, goType)
+		}
+		fields := make(map[string]reflect.StructField)
+		for i := range goType.NumField() {
+			field := goType.Field(i)
+			if field.Name != "_" {
+				fields[strings.ToLower(field.Name)] = field
+			}
+		}
+		if len(fields) != len(c.Members) {
+			t.Fatalf("%s member count BTF=%d Go=%d", path, len(c.Members), len(fields))
+		}
+		for _, member := range c.Members {
+			field, ok := fields[strings.ReplaceAll(strings.ToLower(member.Name), "_", "")]
+			if !ok {
+				t.Fatalf("%s missing field %s", path, member.Name)
+			}
+			if member.BitfieldSize != 0 || uintptr(member.Offset) != field.Offset*8 {
+				t.Errorf("%s.%s bit offset BTF=%d Go=%d", path, member.Name, member.Offset, field.Offset*8)
+			}
+			checkBTFLayout(t, path+"."+member.Name, member.Type, field.Type)
+		}
+	}
+}

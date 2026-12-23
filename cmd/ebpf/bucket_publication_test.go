@@ -229,7 +229,7 @@ func TestConfigurationWritesRequireFreshSlots(t *testing.T) {
 func TestPDRImageRollbackPreservesNotificationState(t *testing.T) {
 	b := loadDatapath(t)
 	ip := net.ParseIP("2001:db8::2")
-	info := PdrInfo{SessionID: 9, PdrID: 1, FarId: 3, NotifyFlag: true}
+	info := PdrInfo{UEIPv6Mask: net.CIDRMask(128, 128), SessionID: 9, PdrID: 1, FarId: 3, NotifyFlag: true}
 	if err := b.PutPdrDownlink(ip, info); err != nil {
 		t.Fatal(err)
 	}

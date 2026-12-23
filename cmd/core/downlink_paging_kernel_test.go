@@ -23,6 +23,7 @@ func TestApplicationBufferPagingPolicyDSCP(t *testing.T) {
 				conn.stateMu.Lock()
 				pdr := session.PDRs[9]
 				pdr.Ipv6 = net.ParseIP("2001:db8::2")
+				pdr.keys.v6 = fixtureUEKey(t, pdr.Ipv6, 128)
 				session.PDRs[9] = pdr
 				err := applyPDR(pdr, conn.mapOperations)
 				conn.stateMu.Unlock()

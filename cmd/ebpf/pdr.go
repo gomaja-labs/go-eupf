@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"syscall"
 
 	"github.com/cilium/ebpf"
@@ -111,18 +112,11 @@ func (b *BpfObjects) PutPdrUplink(teid uint32, info PdrInfo) error {
 	return b.mutatePDR(info.SessionID, func(tx RuleTransaction) error { return tx.PutPdrUplink(teid, info) })
 }
 func (b *BpfObjects) PutPdrDownlink(ip net.IP, info PdrInfo) error {
-	return b.mutatePDR(info.SessionID, func(tx RuleTransaction) error {
-		if ip.To4() == nil {
-			_, key, err := b.downlinkRuleMap(ip, info.UEIPv6Mask)
-			if err != nil {
-				return err
-			}
-			if err = b.checkIPv6Overlap(key.(IpEntrypointIpv6PdrKey), info.SessionID); err != nil {
-				return err
-			}
-		}
-		return tx.PutPdrDownlink(ip, info)
-	})
+	key, err := downlinkKey(ip, info.UEIPv6Mask)
+	if err != nil {
+		return err
+	}
+	return b.PutPDR(key, info)
 }
 func (b *BpfObjects) UpdatePdrUplink(teid uint32, info PdrInfo) error {
 	return b.PutPdrUplink(teid, info)
@@ -426,6 +420,8 @@ type ForwardingPlaneController interface {
 	TunnelSourceAddresses() (net.IP, net.IP, error)
 	BeginRuleTransaction(sessionID uint64) (RuleTransaction, error)
 	CheckPDRPlan(sessionID uint64, keys []PDRKey) error
+	PutPDR(PDRLookupKey, PdrInfo) error
+	DeletePDR(PDRLookupKey, uint64, uint32) error
 	GetNextFAR() (uint32, error)
 	GetNextQER() (uint32, error)
 	GetNextURR() (uint32, error)
@@ -500,14 +496,17 @@ func encodePDR(info PdrInfo) (IpEntrypointPdrEntry, error) {
 	entry.Pdr.OuterHeaderRemoval, entry.Pdr.FarId = info.OuterHeaderRemoval, info.FarId
 	entry.Pdr.QerCount = uint8(len(info.QerIDs))
 	copy(entry.Pdr.QerId[:], info.QerIDs)
-	for _, id := range info.QerIDs {
-		if id == 0 {
-			return entry, fmt.Errorf("reserved QER slot 0")
-		}
-	}
-	for _, id := range info.UrrIDs {
-		if id == 0 {
-			return entry, fmt.Errorf("reserved URR slot 0")
+	for _, list := range []struct {
+		name  string
+		slots []uint32
+	}{{"QER", info.QerIDs}, {"return QER", info.ReturnQerIDs}, {"URR", info.UrrIDs}} {
+		for i, id := range list.slots {
+			if id == 0 {
+				return entry, fmt.Errorf("reserved %s slot 0", list.name)
+			}
+			if slices.Contains(list.slots[:i], id) {
+				return entry, fmt.Errorf("duplicate %s slot %d", list.name, id)
+			}
 		}
 	}
 	copy(entry.Pdr.UrrId[:], info.UrrIDs)
@@ -664,40 +663,29 @@ func (sdfFilter *SdfFilter) String() string {
 	return fmt.Sprintf("%+v", *sdfFilter)
 }
 
-func (b *BpfObjects) downlinkMap(ip net.IP) (*ebpf.Map, interface{}, error) {
-	return b.downlinkRuleMap(ip, nil)
-}
-func (b *BpfObjects) downlinkRuleMap(ip net.IP, mask net.IPMask) (*ebpf.Map, interface{}, error) {
-	if address := ip.To4(); address != nil {
-		var key [4]byte
-		copy(key[:], address)
-		return b.PdrMapDownlinkIp4, key, nil
+func downlinkKey(ip net.IP, mask net.IPMask) (PDRLookupKey, error) {
+	if ip.To4() != nil {
+		return UEKey(ip, 32)
 	}
-	if ip = ip.To16(); ip == nil {
-		return nil, nil, fmt.Errorf("invalid PDR address")
+	ones, bits := mask.Size()
+	if bits != 128 {
+		return PDRLookupKey{}, fmt.Errorf("IPv6 PDR requires a valid prefix mask")
 	}
-	prefix := 128
-	if mask != nil {
-		ones, bits := mask.Size()
-		if bits != 128 {
-			return nil, nil, fmt.Errorf("invalid IPv6 prefix mask")
-		}
-		prefix = ones
-		ip = ip.Mask(mask)
-	}
-	key := IpEntrypointIpv6PdrKey{PrefixLength: uint32(prefix)}
-	copy(key.Address[:], ip)
-	return b.PdrMapDownlinkIp6, key, nil
+	return UEKey(ip, ones)
 }
 
 // LookupDownlinkPDR selects the longest matching IPv6 prefix or an exact IPv4 key.
 func (b *BpfObjects) LookupDownlinkPDR(ip net.IP) (IpEntrypointPdrInfo, error) {
 	var bucket IpEntrypointPdrInfo
-	m, key, err := b.downlinkMap(ip)
+	lookup, err := downlinkKey(ip, net.CIDRMask(128, 128))
 	if err != nil {
 		return bucket, err
 	}
-	err = b.lookupPDR(m, key, &bucket, false)
+	key, err := b.mutationKey(lookup)
+	if err != nil {
+		return bucket, err
+	}
+	err = b.lookupPDR(key.m, key.key, &bucket, false)
 	return bucket, err
 }
 func (b *BpfObjects) checkIPv6Overlap(key IpEntrypointIpv6PdrKey, owner uint64) error {

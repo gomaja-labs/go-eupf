@@ -998,6 +998,7 @@ func testICMPv6RA(t *testing.T, bpfObjects *BpfObjects) error {
 	if err := bpfObjects.QerMap.Put(uint32(1), &qer); err != nil {
 		return fmt.Errorf("can't set QER: %w", err)
 	}
+	pdr.UEIPv6Mask = net.CIDRMask(128, 128)
 	if err := bpfObjects.PutPdrDownlink(net.ParseIP("fe80::1:0:8e11:2f19"), pdr); err != nil {
 		return fmt.Errorf("can't set downlink PDR: %w", err)
 	}

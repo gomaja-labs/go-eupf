@@ -308,13 +308,13 @@ func TestDatapathIPv6DownlinkUDPSdfSelection(t *testing.T) {
 	b := loadDatapath(t)
 	ip := net.ParseIP("2001:db8::2")
 	putDatapath(t, b.FarMap.Put, uint32(1), &IpEntrypointFarInfo{Action: 2, OuterHeaderCreation: 1, Remoteip: binary.LittleEndian.Uint32(net.IP{192, 0, 2, 3}), Teid: 20})
-	if err := b.PutDownlinkPdrIp6(ip, PdrInfo{OuterHeaderRemovalPresent: true, PdrID: 1, Precedence: ^uint32(0), ReturnFarID: 3, ReturnQerIDs: []uint32{1}, FarId: 1, QerIDs: []uint32{1}}); err != nil {
+	if err := b.PutDownlinkPdrIp6(ip, PdrInfo{UEIPv6Mask: net.CIDRMask(128, 128), OuterHeaderRemovalPresent: true, PdrID: 1, Precedence: ^uint32(0), ReturnFarID: 3, ReturnQerIDs: []uint32{1}, FarId: 1, QerIDs: []uint32{1}}); err != nil {
 		t.Fatal(err)
 	}
 	f := anyDatapathFilter(17)
 	f.PortsPresent = true
 	f.DstPortRange = PortRange{4321, 4321}
-	if err := b.PutDownlinkPdrIp6(ip, PdrInfo{FarId: 2, QerIDs: []uint32{1}, SdfFilter: []SdfFilter{f}}); err != nil {
+	if err := b.PutDownlinkPdrIp6(ip, PdrInfo{UEIPv6Mask: net.CIDRMask(128, 128), FarId: 2, QerIDs: []uint32{1}, SdfFilter: []SdfFilter{f}}); err != nil {
 		t.Fatal(err)
 	}
 	action, _ := runDatapath(t, b, ethernetDatapath(t, layers.EthernetTypeIPv6, udpDatapath(t, true)))
@@ -531,7 +531,7 @@ func TestDatapathRouterAdvertisementRouteFallback(t *testing.T) {
 				remote = net.IP{192, 0, 2, 1}
 			}
 			putDatapath(t, b.FarMap.Put, uint32(3), &IpEntrypointFarInfo{Action: 2, OuterHeaderCreation: 1, Remoteip: binary.LittleEndian.Uint32(remote), Teid: 10})
-			if err := b.PutDownlinkPdrIp6(net.ParseIP("fe80::1234"), PdrInfo{FarId: 3, QerIDs: []uint32{1}}); err != nil {
+			if err := b.PutDownlinkPdrIp6(net.ParseIP("fe80::1234"), PdrInfo{UEIPv6Mask: net.CIDRMask(128, 128), FarId: 3, QerIDs: []uint32{1}}); err != nil {
 				t.Fatal(err)
 			}
 			action, out := runDatapath(t, b, gtpDatapath(t, rsDatapath(t, "fe80::1234", 255, 0), nil, 0x30, false))
@@ -954,8 +954,10 @@ func TestDatapathDownlinkHopLimit(t *testing.T) {
 				inner := udpDatapath(t, v6)
 				ip := net.IP{198, 51, 100, 2}
 				etherType := layers.EthernetTypeIPv4
+				info := PdrInfo{FarId: 1, QerIDs: []uint32{1}}
 				hopOffset := 8
 				if v6 {
+					info.UEIPv6Mask = net.CIDRMask(128, 128)
 					ip = net.ParseIP("2001:db8::2")
 					etherType = layers.EthernetTypeIPv6
 					hopOffset = 7
@@ -965,7 +967,7 @@ func TestDatapathDownlinkHopLimit(t *testing.T) {
 					inner[10], inner[11] = 0, 0
 					binary.BigEndian.PutUint16(inner[10:12], checksumDatapath(inner[:20]))
 				}
-				if err := b.PutPdrDownlink(ip, PdrInfo{FarId: 1, QerIDs: []uint32{1}}); err != nil {
+				if err := b.PutPdrDownlink(ip, info); err != nil {
 					t.Fatal(err)
 				}
 				action, out := runDatapath(t, b, ethernetDatapath(t, etherType, inner))

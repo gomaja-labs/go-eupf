@@ -74,6 +74,7 @@ func TestBufferLocalTunnelContinuesWithoutRepeatingTheFirstLeg(t *testing.T) {
 				t.Helper()
 				var err error
 				if v6 {
+					info.UEIPv6Mask = net.CIDRMask(128, 128)
 					err = b.PutPdrDownlink(net.ParseIP("2001:db8::2"), info)
 				} else {
 					err = b.PutPdrDownlink(net.IP{198, 51, 100, 2}, info)

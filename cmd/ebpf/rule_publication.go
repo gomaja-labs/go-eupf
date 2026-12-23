@@ -60,18 +60,22 @@ func (b *BpfObjects) recyclePDRImage(entries []IpEntrypointPdrEntry) {
 	}
 }
 
+func (tx *ruleTransaction) findPDRDraft(k pdrMutationKey) *pdrMutation {
+	if tx.pdrs != nil {
+		return tx.pdrs[k]
+	}
+	for _, draft := range tx.pdrOrder {
+		if draft.pdrMutationKey == k {
+			return draft
+		}
+	}
+	return nil
+}
+
 func (tx *ruleTransaction) pdrDraft(m *cilium.Map, key interface{}) (*pdrMutation, error) {
 	k := pdrMutationKey{m, key}
-	if tx.pdrs != nil {
-		if draft := tx.pdrs[k]; draft != nil {
-			return draft, nil
-		}
-	} else {
-		for _, draft := range tx.pdrOrder {
-			if draft.pdrMutationKey == k {
-				return draft, nil
-			}
-		}
+	if draft := tx.findPDRDraft(k); draft != nil {
+		return draft, nil
 	}
 	// These unpinned maps start empty and every control-plane writer uses this
 	// journal. Configuration images avoid copying the large kernel bucket on
@@ -163,6 +167,9 @@ func (tx *ruleTransaction) stagePDRDelete(m *cilium.Map, key interface{}, owner 
 // IPv6 trie nodes have RCU-delayed frees (Linux v5.15 lpm_trie.c:381,
 // v6.18 lpm_trie.c:451, kfree_rcu / bpf_mem_cache_free_rcu).
 func (tx *ruleTransaction) publishPDRs() error {
+	if err := tx.verifyPDRPlan(); err != nil {
+		return err
+	}
 	for _, draft := range tx.pdrOrder {
 		if len(draft.entries) > MaxPDRsPerKey {
 			return ErrRuleCapacity

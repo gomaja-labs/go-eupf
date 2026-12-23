@@ -263,3 +263,11 @@ func (m *MapOperationsMock) SynchronizeRules() error { return nil }
 func (mapOps *MapOperationsMock) RetireQer(id uint32) error { return mapOps.DeleteQer(id) }
 
 func (*mapTransactionMock) CheckRuleCapacity(ebpf.RuleCounts) (uint8, error) { return 0, nil }
+
+func (m *MapOperationsMock) PutPDR(key ebpf.PDRLookupKey, info ebpf.PdrInfo) error {
+	if key.TEID() != 0 {
+		return m.PutPdrUplink(key.TEID(), info)
+	}
+	return m.PutPdrDownlink(key.Prefix().Addr().AsSlice(), info)
+}
+func (m *MapOperationsMock) DeletePDR(ebpf.PDRLookupKey, uint64, uint32) error { return nil }

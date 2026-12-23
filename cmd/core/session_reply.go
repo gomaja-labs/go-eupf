@@ -24,7 +24,7 @@ func requestHasQFI(rules []*ie.IE) bool {
 func (conn *PfcpConnection) bindSessionReplies(session *Session) error {
 	var selected *SPDRInfo
 	for _, pdr := range session.PDRs {
-		if pdr.Teid != 0 || pdr.Ipv6 == nil || pdr.PdrInfo.FarId == 0 {
+		if pdr.Teid != 0 || !pdr.keys.v6.Prefix().IsValid() || pdr.PdrInfo.FarId == 0 {
 			continue
 		}
 		if selected == nil || pdr.PdrInfo.Precedence < selected.PdrInfo.Precedence || (pdr.PdrInfo.Precedence == selected.PdrInfo.Precedence && pdr.PdrID < selected.PdrID) {
@@ -56,7 +56,7 @@ func (conn *PfcpConnection) bindSessionReplies(session *Session) error {
 			continue
 		}
 		pdr.PdrInfo.ReturnFarID, pdr.PdrInfo.ReturnQerIDs, pdr.PdrInfo.ReturnNR = far, qers, nr
-		if err := conn.mapOperations.PutPdrUplink(pdr.Teid, pdr.PdrInfo); err != nil {
+		if err := applyPDR(pdr, conn.mapOperations); err != nil {
 			return &ruleFailure{ie.RuleIDTypePDR, id, err}
 		}
 		session.PDRs[id] = pdr

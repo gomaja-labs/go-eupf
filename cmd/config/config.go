@@ -74,7 +74,10 @@ type Qer struct {
 	MaxBitrateDl uint32 `mapstructure:"max_bitrate_dl"`
 }
 
+const DefaultMinUEIPv6PrefixLength = 48
+
 type UpfConfig struct {
+	MinUEIPv6PrefixLength     int      `mapstructure:"min_ue_ipv6_prefix_length" json:"min_ue_ipv6_prefix_length" validate:"min=0,max=128"`
 	BufferPackets             uint32   `mapstructure:"buffer_packets" json:"buffer_packets"`
 	BufferPerSession          uint32   `mapstructure:"buffer_per_session" json:"buffer_per_session"`
 	BufferRetentionSeconds    uint32   `mapstructure:"buffer_retention_seconds" json:"buffer_retention_seconds"`
@@ -230,6 +233,7 @@ func defineFlags() {
 	pflag.Uint32("hbtimeout", 5, "Heartbeat timeout in seconds")
 	pflag.String("loglvl", "info", "Logging level")
 	pflag.Bool("logcaller", false, "Enable or disable logging caller")
+	pflag.Int("min-ue-ipv6-prefix-length", DefaultMinUEIPv6PrefixLength, "Minimum accepted UE IPv6 prefix length")
 	pflag.Bool("ueip", false, "Enable or disable UEIP feature")
 	pflag.String("ueippool", "10.60.0.0/24", "IP pool for UEIP feature")
 	pflag.Uint32("teidpool", 65535, "TEID pool for FTUP feature")
@@ -345,6 +349,7 @@ func initCommonConfig() error {
 	_ = commonConfigV.BindPFlag("heartbeat_timeout", pflag.Lookup("hbtimeout"))
 	_ = commonConfigV.BindPFlag("logging_level", pflag.Lookup("loglvl"))
 	_ = commonConfigV.BindPFlag("logging_caller", pflag.Lookup("logcaller"))
+	_ = commonConfigV.BindPFlag("min_ue_ipv6_prefix_length", pflag.Lookup("min-ue-ipv6-prefix-length"))
 	_ = commonConfigV.BindPFlag("feature_ueip", pflag.Lookup("ueip"))
 	_ = commonConfigV.BindPFlag("ueip_pool", pflag.Lookup("ueippool"))
 	_ = commonConfigV.BindPFlag("teid_pool", pflag.Lookup("teidpool"))
@@ -457,6 +462,9 @@ func (c *UpfConfig) Validate() error {
 		if value < minimum || value > 1<<30 {
 			return fmt.Errorf("%s must be between %d and 1073741824", key, minimum)
 		}
+	}
+	if c.MinUEIPv6PrefixLength == 0 {
+		c.MinUEIPv6PrefixLength = DefaultMinUEIPv6PrefixLength
 	}
 	if c.FeatureUEIP {
 		ip, subnet, err := net.ParseCIDR(c.UEIPPool)

@@ -62,6 +62,10 @@ definitions:
         type: integer
       metrics_address:
         type: string
+      min_ue_ipv6_prefix_length:
+        maximum: 128
+        minimum: 0
+        type: integer
       n3_address:
         type: string
       n3_adv_address:

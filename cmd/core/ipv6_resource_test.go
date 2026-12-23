@@ -29,3 +29,26 @@ func TestUplinkIPv6PrefixesCannotBelongToTwoSessions(t *testing.T) {
 		}
 	}
 }
+
+func TestMinimumUEIPv6PrefixLength(t *testing.T) {
+	saved := config.Conf.MinUEIPv6PrefixLength
+	t.Cleanup(func() { config.Conf.MinUEIPv6PrefixLength = saved })
+	for _, tc := range []struct {
+		minimum                   int
+		flags, delegation, length uint8
+		want                      int
+	}{
+		{0, 13, 64, 0, -1}, {0, 13, 17, 0, -1}, {0, 69, 0, 47, -1}, {0, 13, 16, 0, 48}, {0, 5, 0, 0, 64}, {56, 69, 0, 55, -1}, {56, 69, 0, 56, 56}, {40, 69, 0, 44, 44},
+	} {
+		config.Conf.MinUEIPv6PrefixLength = tc.minimum
+		ctx := NewPDRCreationContext(NewSession(1, 2, "", "", false), emptyResources(t))
+		var pdr SPDRInfo
+		err := ctx.extractPDR(ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPDI(ie.NewSourceInterface(1), ie.NewUEIPAddress(tc.flags, "", "2001:db8:abcd:9876::1234", tc.delegation, tc.length))), &pdr)
+		if (err != nil) != (tc.want < 0) || pdr.keys.v6.Prefix().Bits() != tc.want {
+			t.Fatalf("%+v got %v err=%v", tc, pdr.keys.v6.Prefix(), err)
+		}
+		if err == nil && (!pdr.Ipv6.Equal(net.ParseIP("2001:db8:abcd:9876::1234")) || !pdr.PdrInfo.UEIPv6.Equal(pdr.keys.v6.Prefix().Addr().AsSlice())) {
+			t.Fatal("raw and masked addresses not preserved separately")
+		}
+	}
+}

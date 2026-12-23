@@ -1,19 +1,17 @@
 package ebpf
 
 import (
+	"cmp"
 	"fmt"
-	"net"
 	"slices"
 
 	cilium "github.com/cilium/ebpf"
 )
 
-// PDRKey describes the lookup keys of one PDR in the final session draft.
-// UE addresses in a TEID PDR are constraints, rather than N6 lookup keys.
+// PDRKey associates one canonical lookup key with its session-local rule.
 type PDRKey struct {
-	ID, TEID   uint32
-	IPv4, IPv6 net.IP
-	IPv6Mask   net.IPMask
+	ID     uint32
+	Lookup PDRLookupKey
 }
 
 // PDRPlanError identifies the PDR whose key cannot be provisioned.
@@ -25,94 +23,59 @@ type PDRPlanError struct {
 func (e *PDRPlanError) Error() string { return fmt.Sprintf("PDR %d key: %v", e.ID, e.Err) }
 func (e *PDRPlanError) Unwrap() error { return e.Err }
 
-type plannedPDRKey[K comparable] struct {
-	key K
-	id  uint32
-}
-
 // CheckPDRPlan validates ownership, prefix intersections and every key bound
 // before slot reservation or map writes. The caller holds the rule transaction.
 // TS 29.244 V20.2.0 clauses 5.2.1 and 6.3.3.3.
 func (b *BpfObjects) CheckPDRPlan(sessionID uint64, keys []PDRKey) error {
 	keys = slices.Clone(keys)
-	slices.SortFunc(keys, func(a, c PDRKey) int {
-		if a.ID < c.ID {
-			return -1
-		}
-		if a.ID > c.ID {
-			return 1
-		}
-		return 0
-	})
-	var uplink []plannedPDRKey[uint32]
-	var ipv4 []plannedPDRKey[[4]byte]
-	var ipv6 []plannedPDRKey[IpEntrypointIpv6PdrKey]
+	slices.SortFunc(keys, func(a, b PDRKey) int { return cmp.Compare(a.ID, b.ID) })
+	counts := make(map[PDRLookupKey]int)
+	type mapPlan struct {
+		total  uint64
+		lastID uint32
+	}
+	totals := make(map[*cilium.Map]mapPlan)
 	for _, pdr := range keys {
-		if pdr.TEID != 0 {
-			uplink = append(uplink, plannedPDRKey[uint32]{pdr.TEID, pdr.ID})
+		key := pdr.Lookup
+		counts[key]++
+		if counts[key] > MaxPDRsPerKey {
+			return &PDRPlanError{pdr.ID, ErrRuleCapacity}
+		}
+		if counts[key] > 1 {
 			continue
 		}
-		if pdr.IPv4 != nil {
-			ip := pdr.IPv4.To4()
-			if ip == nil {
-				return &PDRPlanError{pdr.ID, fmt.Errorf("invalid IPv4 key")}
-			}
-			var key [4]byte
-			copy(key[:], ip)
-			ipv4 = append(ipv4, plannedPDRKey[[4]byte]{key, pdr.ID})
+		k, err := b.mutationKey(key)
+		if err != nil {
+			return &PDRPlanError{pdr.ID, err}
 		}
-		if pdr.IPv6 != nil {
-			if pdr.IPv6.To4() != nil || pdr.IPv6.To16() == nil {
-				return &PDRPlanError{pdr.ID, fmt.Errorf("invalid IPv6 key")}
-			}
-			_, key, err := b.downlinkRuleMap(pdr.IPv6, pdr.IPv6Mask)
-			if err != nil {
-				return &PDRPlanError{pdr.ID, err}
-			}
-			ipv6 = append(ipv6, plannedPDRKey[IpEntrypointIpv6PdrKey]{key.(IpEntrypointIpv6PdrKey), pdr.ID})
+		if owner, exists := b.ruleKeys.keys[k]; exists && owner != sessionID {
+			return &PDRPlanError{pdr.ID, ErrKeyOwned}
 		}
-	}
-	if err := checkPDRMapPlan(b, b.PdrMapTeidIp4, sessionID, uplink, nil); err != nil {
-		return err
-	}
-	if err := checkPDRMapPlan(b, b.PdrMapDownlinkIp4, sessionID, ipv4, nil); err != nil {
-		return err
-	}
-	overlap := func(a, c IpEntrypointIpv6PdrKey) bool {
-		left := net.IPNet{IP: net.IP(a.Address[:]), Mask: net.CIDRMask(int(a.PrefixLength), 128)}
-		right := net.IPNet{IP: net.IP(c.Address[:]), Mask: net.CIDRMask(int(c.PrefixLength), 128)}
-		return left.Contains(right.IP) || right.Contains(left.IP)
-	}
-	return checkPDRMapPlan(b, b.PdrMapDownlinkIp6, sessionID, ipv6, overlap)
-}
-func checkPDRMapPlan[K comparable](b *BpfObjects, m *cilium.Map, sessionID uint64, planned []plannedPDRKey[K], overlap func(K, K) bool) error {
-	if len(planned) == 0 {
-		return nil
-	}
-	counts := make(map[K]int)
-	owners := make(map[K]uint32)
-	for _, entry := range planned {
-		counts[entry.key]++
-		if counts[entry.key] > MaxPDRsPerKey {
-			return &PDRPlanError{entry.id, ErrRuleCapacity}
-		}
-		if counts[entry.key] == 1 && overlap != nil {
-			for existing := range owners {
-				if existing != entry.key && overlap(existing, entry.key) {
-					return &PDRPlanError{entry.id, ErrUnsupportedRuleContent}
+		if key.kind == ipv6Key {
+			for existing := range counts {
+				if existing.kind == ipv6Key && existing != key && existing.prefix.Overlaps(key.prefix) {
+					return &PDRPlanError{pdr.ID, ErrUnsupportedRuleContent}
 				}
 			}
+			if tree := b.ruleKeys.prefixes; tree != nil && tree.conflicts(key.prefix.Addr().As16(), key.prefix.Bits(), sessionID) {
+				return &PDRPlanError{pdr.ID, ErrKeyOwned}
+			}
 		}
-		owners[entry.key] = entry.id
+		totals[k.m] = mapPlan{totals[k.m].total + 1, pdr.ID}
 	}
-	for key, id := range owners {
-		if owner, exists := b.ruleKeys.keys[pdrMutationKey{m, key}]; exists && owner != sessionID {
-			return &PDRPlanError{id, ErrKeyOwned}
+	for _, m := range []*cilium.Map{b.PdrMapTeidIp4, b.PdrMapDownlinkIp4, b.PdrMapDownlinkIp6} {
+		plan := totals[m]
+		if plan.total == 0 {
+			continue
 		}
-		if prefix, ok := any(key).(IpEntrypointIpv6PdrKey); ok && b.ruleKeys.prefixes != nil && b.ruleKeys.prefixes.conflicts(prefix.Address, int(prefix.PrefixLength), sessionID) {
-			return &PDRPlanError{id, ErrKeyOwned}
+		if err := b.checkPDRMapCapacity(m, sessionID, plan.total); err != nil {
+			return &PDRPlanError{plan.lastID, err}
 		}
 	}
+	return nil
+}
+
+func (b *BpfObjects) checkPDRMapCapacity(m *cilium.Map, sessionID, total uint64) error {
 	own := uint64(0)
 	for key := range b.ruleKeys.owners[sessionID] {
 		if key.m == m {
@@ -132,8 +95,40 @@ func checkPDRMapPlan[K comparable](b *BpfObjects, m *cilium.Map, sessionID uint6
 		}
 		b.ruleKeys.capacities[m] = capacity
 	}
-	if other+uint64(len(counts)) > capacity {
-		return &PDRPlanError{planned[len(planned)-1].id, ErrRuleCapacity}
+	if other+total > capacity {
+		return ErrRuleCapacity
+	}
+	return nil
+}
+
+// Keep the final session plan through Apply and Detach, including keys
+// untouched by this transaction.
+func (tx *ruleTransaction) CheckPDRPlan(owner uint64, keys []PDRKey) error {
+	if owner != tx.sessionID {
+		return ErrKeyOwned
+	}
+	if err := tx.objects.CheckPDRPlan(owner, keys); err != nil {
+		return err
+	}
+	tx.expectedPDRs = slices.Clone(keys)
+	return nil
+}
+
+// An empty draft is a deletion. Never fall back to its previous image.
+func (tx *ruleTransaction) verifyPDRPlan() error {
+	for _, expected := range tx.expectedPDRs {
+		k, err := tx.objects.mutationKey(expected.Lookup)
+		if err != nil {
+			return err
+		}
+		image := tx.objects.ruleImages[k]
+		owner, entries := image.owner, image.entries
+		if draft := tx.findPDRDraft(k); draft != nil {
+			owner, entries = draft.owner, draft.entries
+		}
+		if owner != tx.sessionID || !slices.ContainsFunc(entries, func(entry IpEntrypointPdrEntry) bool { return entry.PdrId == expected.ID }) {
+			return &PDRPlanError{expected.ID, fmt.Errorf("missing session binding before publication")}
+		}
 	}
 	return nil
 }

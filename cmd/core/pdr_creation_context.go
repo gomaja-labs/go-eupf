@@ -49,55 +49,23 @@ func NewPDRCreationContext(session *Session, resourceManager *service.ResourceMa
 	}
 }
 
-// GetURRIDs reads the PDR usage-rule list; a null occurrence removes the entire list.
-func GetURRIDs(i *ie.IE) ([]uint32, error) {
-	if i.Type != ie.CreatePDR && i.Type != ie.UpdatePDR {
-		return nil, &ie.InvalidTypeError{Type: i.Type}
-	}
-	children, err := i.ValueAsGrouped()
-	if err != nil {
-		return nil, err
-	}
-	var ids []uint32
-	for _, child := range children {
-		if child.Type != ie.URRID {
-			continue
-		}
-		// TS 29.244 V20.2.0 clauses 5.6.3 and 8.1.2: a null URR ID removes the list.
-		if isNullIE(child) {
-			return nil, nil
-		}
-		id, err := child.URRID()
-		if err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, nil
-}
-
 func (pdrContext *PDRCreationContext) extractPDR(pdr *ie.IE, spdrInfo *SPDRInfo) error {
-	var activate, deactivate, qerIDs []*ie.IE
-	var removal, farID, pdiIE, precedence *ie.IE
-	var removeURRs bool
+	var activate, deactivate []*ie.IE
+	var removal, pdiIE, precedence *ie.IE
+
 	switch pdr.Type {
 	case ie.CreatePDR:
 		f, err := cachedRuleView(&pdrContext.views, pdr, (*ie.IE).CreatePDR)
 		if err != nil {
 			return err
 		}
-		activate, qerIDs, removal, farID, pdiIE, precedence = f.ActivatePredefinedRules, f.QERID, f.OuterHeaderRemoval, f.FARID, f.PDI, f.Precedence
+		activate, removal, pdiIE, precedence = f.ActivatePredefinedRules, f.OuterHeaderRemoval, f.PDI, f.Precedence
 	case ie.UpdatePDR:
 		f, err := cachedRuleView(&pdrContext.views, pdr, (*ie.IE).UpdatePDR)
 		if err != nil {
 			return err
 		}
-		activate, deactivate, qerIDs, removal, farID, pdiIE, precedence = f.ActivatePredefinedRules, f.DeactivatePredefinedRules, f.QERID, f.OuterHeaderRemoval, f.FARID, f.PDI, f.Precedence
-		for _, id := range f.URRID {
-			if isNullIE(id) {
-				removeURRs = true
-			}
-		}
+		activate, deactivate, removal, pdiIE, precedence = f.ActivatePredefinedRules, f.DeactivatePredefinedRules, f.OuterHeaderRemoval, f.PDI, f.Precedence
 	default:
 		return &ie.InvalidTypeError{Type: pdr.Type}
 	}
@@ -112,10 +80,6 @@ func (pdrContext *PDRCreationContext) extractPDR(pdr *ie.IE, spdrInfo *SPDRInfo)
 			return err
 		}
 		spdrInfo.PdrInfo.Precedence = value
-	}
-	if removeURRs {
-		spdrInfo.PdrInfo.UrrIDs = nil
-		spdrInfo.URRIDs = nil
 	}
 	for _, rule := range activate {
 		if ruleName, err := rule.ActivatePredefinedRules(); err == nil {
@@ -155,49 +119,26 @@ func (pdrContext *PDRCreationContext) extractPDR(pdr *ie.IE, spdrInfo *SPDRInfo)
 			spdrInfo.PdrInfo.GtpExtensionHeaderDeletion = deletion & 1
 		}
 	}
-	if farid, err := farID.FARID(); err == nil {
+	refs, err := readPDRReferences(pdr, &pdrContext.views)
+	if err != nil {
+		return err
+	}
+	if farid, err := refs.far.FARID(); err == nil {
 		spdrInfo.FARID = &farid
 		spdrInfo.PdrInfo.FarId = pdrContext.getFARID(farid)
 	}
-	// TS 29.244 V20.2.0 clause 5.6.3: one null occurrence removes every binding of that type.
-	removeQERs := false
-	for _, id := range qerIDs {
-		if isNullIE(id) {
-			removeQERs = true
-		}
-	}
-	if removeQERs {
+	if refs.clearQERs || len(refs.qers) > 0 {
+		spdrInfo.QERIDs = refs.qers
 		spdrInfo.PdrInfo.QerIDs = nil
-		spdrInfo.QERIDs = nil
-	} else if len(qerIDs) > 0 {
-		if len(qerIDs) > ebpf.MaxQERsPerPDR {
-			return ebpf.ErrRuleCapacity
-		}
-		spdrInfo.PdrInfo.QerIDs = nil
-		spdrInfo.QERIDs = nil
-		for _, field := range qerIDs {
-			id, err := field.QERID()
-			if err != nil {
-				return err
-			}
-			spdrInfo.QERIDs = append(spdrInfo.QERIDs, id)
+		for _, id := range refs.qers {
 			spdrInfo.PdrInfo.QerIDs = append(spdrInfo.PdrInfo.QerIDs, pdrContext.getQERID(id))
 		}
 	}
-	if !removeURRs {
-		ids, err := GetURRIDs(pdr)
-		if err != nil {
-			return err
-		}
-		if len(ids) > ebpf.MaxURRsPerPDR {
-			return ebpf.ErrRuleCapacity
-		}
-		if len(ids) > 0 {
-			spdrInfo.URRIDs = append([]uint32(nil), ids...)
-			spdrInfo.PdrInfo.UrrIDs = nil
-			for _, id := range ids {
-				spdrInfo.PdrInfo.UrrIDs = append(spdrInfo.PdrInfo.UrrIDs, pdrContext.getURRID(id))
-			}
+	if refs.clearURRs || len(refs.urrs) > 0 {
+		spdrInfo.URRIDs = refs.urrs
+		spdrInfo.PdrInfo.UrrIDs = nil
+		for _, id := range refs.urrs {
+			spdrInfo.PdrInfo.UrrIDs = append(spdrInfo.PdrInfo.UrrIDs, pdrContext.getURRID(id))
 		}
 	}
 
@@ -209,6 +150,7 @@ func (pdrContext *PDRCreationContext) extractPDR(pdr *ie.IE, spdrInfo *SPDRInfo)
 
 	// TS 29.244 V20.2.0 clause 6.3.3.2: an included PDI replaces
 	// the complete existing PDI, including fields absent from the new group.
+	spdrInfo.keys = pdrKeys{}
 	spdrInfo.LocalFTEIDIPv4 = nil
 	spdrInfo.Teid, spdrInfo.Ipv4, spdrInfo.Ipv6 = 0, nil, nil
 	spdrInfo.NetworkInstance, spdrInfo.SourceInterface = "", 0
@@ -333,6 +275,7 @@ func (pdrContext *PDRCreationContext) extractPDR(pdr *ie.IE, spdrInfo *SPDRInfo)
 			}
 		}
 		spdrInfo.Teid = teid
+		spdrInfo.keys.tunnel = ebpf.TunnelKey(teid)
 	}
 
 	if len(pdi.UEIPAddress) > 0 {
@@ -362,41 +305,54 @@ func (pdrContext *PDRCreationContext) extractPDR(pdr *ie.IE, spdrInfo *SPDRInfo)
 			// have the same availability during restoration and new admission.
 			// The automatic pool bounds only UPF allocation.
 			spdrInfo.Ipv4 = cloneIP(ueIP.IPv4Address)
-			spdrInfo.PdrInfo.UEIPv4 = cloneIP(ueIP.IPv4Address)
+			spdrInfo.keys.v4, err = ebpf.UEKey(ueIP.IPv4Address, 32)
+			if err != nil {
+				return err
+			}
+			spdrInfo.PdrInfo.UEIPv4 = spdrInfo.keys.v4.Prefix().Addr().AsSlice()
 		}
 		if ueIP.IPv6Address != nil {
 			spdrInfo.Ipv6 = cloneIP(ueIP.IPv6Address)
-			spdrInfo.PdrInfo.UEIPv6 = cloneIP(ueIP.IPv6Address)
+			// TS 29.244 V20.2.0 §8.2.62. Delegation is relative to /64.
 			prefix := 64
 			if ueIP.Flags&8 != 0 {
 				prefix = 64 - int(ueIP.IPv6PrefixDelegationBits)
 			} else if ueIP.Flags&64 != 0 && ueIP.IPv6PrefixLength != 0 {
 				prefix = int(ueIP.IPv6PrefixLength)
 			}
-			if prefix < 0 || prefix > 128 {
-				return fmt.Errorf("invalid IPv6 prefix length")
+			minimum := config.Conf.MinUEIPv6PrefixLength
+			if minimum == 0 {
+				minimum = config.DefaultMinUEIPv6PrefixLength
 			}
-			spdrInfo.PdrInfo.UEIPv6Mask = net.CIDRMask(prefix, 128)
-			if pdrContext.ResourceManager != nil && pdrContext.ResourceManager.IPAM != nil {
-				if err := pdrContext.ResourceManager.IPAM.ReserveIPv6Prefix(pdrContext.Session.LocalSEID, spdrInfo.Ipv6, spdrInfo.PdrInfo.UEIPv6Mask); err != nil {
+			if prefix < minimum || prefix > 128 || ueIP.IPv6Address.To4() != nil {
+				return invalidRequestIE(ie.UEIPAddress, fmt.Errorf("invalid UE IPv6 prefix length %d (minimum %d)", prefix, minimum))
+			}
+			spdrInfo.keys.v6, err = ebpf.UEKey(ueIP.IPv6Address, prefix)
+			if err != nil {
+				return err
+			}
+			network := spdrInfo.keys.v6.Prefix()
+			spdrInfo.PdrInfo.UEIPv6 = network.Addr().AsSlice()
+			spdrInfo.PdrInfo.UEIPv6Mask = net.CIDRMask(network.Bits(), 128)
+		}
+		if pdrContext.ResourceManager != nil && pdrContext.ResourceManager.IPAM != nil {
+			pool := pdrContext.ResourceManager.IPAM
+			owner := pdrContext.Session.LocalSEID
+			if v6 := spdrInfo.keys.v6.Prefix(); v6.IsValid() {
+				if err := pool.ReserveUEPrefix(owner, v6); err != nil {
+					return err
+				}
+			}
+			if v4 := spdrInfo.keys.v4.Prefix(); v4.IsValid() {
+				if err := pool.ReserveIP(owner, v4.Addr().AsSlice()); err != nil {
 					return err
 				}
 			}
 		}
-		if pdrContext.ResourceManager != nil && pdrContext.ResourceManager.IPAM != nil {
-			for _, ip := range []net.IP{spdrInfo.Ipv4, spdrInfo.Ipv6} {
-				if ip != nil {
-					if err := pdrContext.ResourceManager.IPAM.ReserveIP(pdrContext.Session.LocalSEID, ip); err != nil {
-						return err
-					}
-				}
-			}
-		}
-
 		return nil
 	}
 
-	if spdrInfo.Teid == 0 && spdrInfo.Ipv4 == nil && spdrInfo.Ipv6 == nil {
+	if spdrInfo.keys.tunnel.TEID() == 0 {
 		log.Warn().Msg("Both F-TEID IE and UE IP Address IE are missing")
 		return fmt.Errorf("both F-TEID IE and UE IP Address IE are missing")
 	}
@@ -408,22 +364,7 @@ func (pdrContext *PDRCreationContext) deletePDR(info SPDRInfo, maps ebpf.Forward
 	if info.PCCInfo != nil {
 		return nil
 	}
-	if info.Teid != 0 {
-		return maps.DeletePdrUplink(info.Teid, info.PdrInfo.SessionID, info.PdrID)
-	}
-	if info.Ipv4 != nil {
-		if err := maps.DeletePdrDownlink(info.Ipv4, info.PdrInfo.SessionID, info.PdrID); err != nil {
-			return err
-		}
-	}
-	if info.Ipv6 != nil {
-		prefix, bits := info.PdrInfo.UEIPv6Mask.Size()
-		if bits != 128 {
-			prefix = 128
-		}
-		return maps.DeleteDownlinkPdrIp6(info.Ipv6, info.PdrInfo.SessionID, info.PdrID, uint32(prefix))
-	}
-	return nil
+	return pdrContext.deleteReplacedPDR(info, SPDRInfo{}, maps)
 }
 
 func (pdrContext *PDRCreationContext) getFARID(farid uint32) uint32 {
@@ -547,14 +488,14 @@ func (conn *PfcpConnection) bindAssignedAddresses(session *Session) error {
 	var ip4, ip6 net.IP
 	var mask6 net.IPMask
 	for id, pdr := range session.PDRs {
-		if pdr.Ipv4 != nil {
-			if ip4 != nil && !ip4.Equal(pdr.Ipv4) {
+		if pdr.keys.v4.Prefix().IsValid() {
+			if ip4 != nil && !ip4.Equal(pdr.PdrInfo.UEIPv4) {
 				return &ruleFailure{ie.RuleIDTypePDR, id, fmt.Errorf("multiple assigned IPv4 addresses: %w", ebpf.ErrUnsupportedRuleContent)}
 			}
-			ip4 = pdr.Ipv4
+			ip4 = pdr.PdrInfo.UEIPv4
 		}
-		if pdr.Ipv6 != nil {
-			candidate := pdr.Ipv6.Mask(pdr.PdrInfo.UEIPv6Mask)
+		if pdr.keys.v6.Prefix().IsValid() {
+			candidate := pdr.PdrInfo.UEIPv6
 			if ip6 != nil && (!ip6.Equal(candidate) || !bytes.Equal(mask6, pdr.PdrInfo.UEIPv6Mask)) {
 				return &ruleFailure{ie.RuleIDTypePDR, id, fmt.Errorf("multiple assigned IPv6 prefixes: %w", ebpf.ErrUnsupportedRuleContent)}
 			}
@@ -585,26 +526,15 @@ func (conn *PfcpConnection) bindAssignedAddresses(session *Session) error {
 	return nil
 }
 
-// deleteReplacedPDR removes only keys not replaced by the PDR's single-key
-// publication. The old key remains usable until the new key has been installed.
+// Apply precedes Detach. A retained bucket already contains the new entry.
 func (pdrContext *PDRCreationContext) deleteReplacedPDR(old, current SPDRInfo, maps ebpf.ForwardingPlaneController) error {
-	if old.Teid != 0 {
-		if old.Teid == current.Teid {
-			return nil
+	retained := current.keys.lookups()
+	for _, key := range old.keys.lookups() {
+		if !slices.Contains(retained, key) {
+			if err := maps.DeletePDR(key, old.PdrInfo.SessionID, old.PdrID); err != nil {
+				return err
+			}
 		}
-		return maps.DeletePdrUplink(old.Teid, old.PdrInfo.SessionID, old.PdrID)
-	}
-	if old.Ipv4 != nil && (current.Teid != 0 || !old.Ipv4.Equal(current.Ipv4)) {
-		if err := maps.DeletePdrDownlink(old.Ipv4, old.PdrInfo.SessionID, old.PdrID); err != nil {
-			return err
-		}
-	}
-	if old.Ipv6 != nil && (current.Teid != 0 || !old.Ipv6.Equal(current.Ipv6) || !bytes.Equal(old.PdrInfo.UEIPv6Mask, current.PdrInfo.UEIPv6Mask)) {
-		prefix, bits := old.PdrInfo.UEIPv6Mask.Size()
-		if bits != 128 {
-			prefix = 128
-		}
-		return maps.DeleteDownlinkPdrIp6(old.Ipv6, old.PdrInfo.SessionID, old.PdrID, uint32(prefix))
 	}
 	return nil
 }

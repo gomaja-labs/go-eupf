@@ -69,3 +69,15 @@ func TestPDRSDFPortPresenceIsExplicit(t *testing.T) {
 		}
 	}
 }
+
+func TestEncodePDRRejectsDuplicateSlots(t *testing.T) {
+	for _, info := range []PdrInfo{
+		{QerIDs: []uint32{1, 2, 1}},
+		{ReturnQerIDs: []uint32{3, 3}},
+		{UrrIDs: []uint32{4, 5, 4}},
+	} {
+		if _, err := encodePDR(info); err == nil {
+			t.Fatalf("accepted duplicate slots: %+v", info)
+		}
+	}
+}

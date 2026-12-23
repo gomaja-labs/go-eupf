@@ -248,11 +248,8 @@ func run(ctx context.Context) (runErr error) {
 
 	links := make([]link.Link, 0, len(config.Conf.InterfaceName))
 	defer func() {
-		for _, l := range links {
-			err := l.Close()
-			if err != nil {
-				log.Error().Msgf("error closing link: %s", err.Error())
-			}
+		if err := bpfObjects.CloseDataPlaneLinks(&links); err != nil {
+			log.Error().Msgf("error closing link: %s", err.Error())
 		}
 	}()
 

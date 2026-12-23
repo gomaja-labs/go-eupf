@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"net"
+	"net/netip"
 	"sync"
 
 	"github.com/gomaja-labs/go-eupf/cmd/core/service"
@@ -64,10 +65,12 @@ func (conn *PfcpConnection) prepareSessionMutation(session *Session, kind sessio
 				return err
 			}
 		}
-		if resourceChanges {
+		if kind != deleteSessionMutation {
 			keys := make([]ebpf.PDRKey, 0, len(session.PDRs))
 			for id, pdr := range session.PDRs {
-				keys = append(keys, ebpf.PDRKey{ID: id, TEID: pdr.Teid, IPv4: pdr.Ipv4, IPv6: pdr.Ipv6, IPv6Mask: pdr.PdrInfo.UEIPv6Mask})
+				for _, key := range pdr.keys.lookups() {
+					keys = append(keys, ebpf.PDRKey{ID: id, Lookup: key})
+				}
 			}
 			if err := proxy.CheckPDRPlan(session.LocalSEID, keys); err != nil {
 				var plan *ebpf.PDRPlanError
@@ -278,17 +281,16 @@ func (conn *PfcpConnection) reconcileSessionResources(session *Session) {
 	}
 	teids := make(map[uint32]uint32)
 	var ips []net.IP
-	var prefixes []net.IPNet
+	var prefixes []netip.Prefix
 	for id, pdr := range session.PDRs {
 		if pdr.Teid != 0 {
 			teids[id] = pdr.Teid
 		}
-		if pdr.Ipv4 != nil {
-			ips = append(ips, pdr.Ipv4)
+		if v4 := pdr.keys.v4.Prefix(); v4.IsValid() {
+			ips = append(ips, v4.Addr().AsSlice())
 		}
-		if pdr.Ipv6 != nil {
-			ips = append(ips, pdr.Ipv6)
-			prefixes = append(prefixes, net.IPNet{IP: pdr.Ipv6, Mask: pdr.PdrInfo.UEIPv6Mask})
+		if v6 := pdr.keys.v6.Prefix(); v6.IsValid() {
+			prefixes = append(prefixes, v6)
 		}
 	}
 	if conn.ResourceManager.FTEIDM != nil {

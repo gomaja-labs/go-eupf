@@ -149,10 +149,10 @@ func TestDatapathRAUsesOriginatingSessionTunnel(t *testing.T) {
 	putDatapath(t, b.QerMap.Put, uint32(2), &IpEntrypointQerInfo{QfiPresent: 1, Qfi: 9, Rqi: 1})
 	putDatapath(t, b.QerMap.Put, uint32(3), &IpEntrypointQerInfo{QfiPresent: 1, Qfi: 7})
 	// A competing destination lookup must not redirect the response to another session.
-	if err := b.PutPdrDownlink(net.ParseIP("fe80::1234"), PdrInfo{SessionID: 99, PdrID: 1, FarId: 2}); err != nil {
+	if err := b.PutPdrDownlink(net.ParseIP("fe80::1234"), PdrInfo{UEIPv6Mask: net.CIDRMask(128, 128), SessionID: 99, PdrID: 1, FarId: 2}); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.PutPdrDownlink(net.ParseIP("ff02::1"), PdrInfo{SessionID: 99, PdrID: 2, FarId: 2}); err != nil {
+	if err := b.PutPdrDownlink(net.ParseIP("ff02::1"), PdrInfo{UEIPv6Mask: net.CIDRMask(128, 128), SessionID: 99, PdrID: 2, FarId: 2}); err != nil {
 		t.Fatal(err)
 	}
 	if err := b.PutPdrUplink(10, PdrInfo{PdrID: 1, Precedence: ^uint32(0), OuterHeaderRemovalPresent: true, FarId: 1, ReturnFarID: 3, ReturnQerIDs: []uint32{1, 2, 3}, ReturnNR: true}); err != nil {
