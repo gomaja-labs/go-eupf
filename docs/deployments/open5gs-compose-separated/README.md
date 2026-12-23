@@ -83,4 +83,6 @@ when test ended, you can see reports in directory `.deploy/docker/local-data/ipe
 `make clean`
 
 `docker network rm open5gs-main`
+Set `UPF_PFCP_PEER_ALLOW_LIST` to the comma-separated [PFCP peer source IPs or CIDRs](../README.md#pfcp-peer-admission) before running Compose.
+
 Before starting eUPF, provision a management token: `export UPF_API_TOKEN="$(openssl rand -hex 32)"`. Configure the CLI with the same token in `CLI_API_TOKEN`.

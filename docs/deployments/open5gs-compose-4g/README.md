@@ -2,6 +2,8 @@
 
 This deployment starts Open5gs 4G mobile core with UPF or eUPF.
 
+Set `UPF_PFCP_PEER_ALLOW_LIST` to the comma-separated [PFCP peer source IPs or CIDRs](../README.md#pfcp-peer-admission) before running Compose.
+
 ## Prerequisites
 
 Generate local test TLS credentials with OpenSSL before the first start:

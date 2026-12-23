@@ -37,6 +37,7 @@ services:
     image: ghcr.io/gomaja-labs/go-eupf:main
     privileged: true
     environment:
+      UPF_PFCP_PEER_ALLOW_LIST: ${UPF_PFCP_PEER_ALLOW_LIST:?Set the PFCP peer source IPs or CIDRs}
       UPF_API_TOKEN: ${UPF_API_TOKEN:?Set UPF_API_TOKEN before starting the example}
       UPF_API_ADDRESS: ":8080"
       GIN_MODE: release

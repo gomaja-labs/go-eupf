@@ -5,10 +5,11 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"net/netip"
 )
 
-// PFCPPeerPrefixes validates the optional source-address admission policy.
+// PFCPPeerPrefixes validates the source-address admission policy.
 // Addresses mean one host; CIDR prefixes admit that network. IPv4-mapped
 // addresses are normalized to the IPv4 form used by the UDP receive path.
 func (c *UpfConfig) PFCPPeerPrefixes() ([]netip.Prefix, error) {
@@ -33,11 +34,33 @@ func (c *UpfConfig) PFCPPeerPrefixes() ([]netip.Prefix, error) {
 	return prefixes, nil
 }
 
-// ValidatePFCP checks transport budgets independently of unrelated dataplane
+// ResolvePFCPListener checks the exact address that will be bound, including
+// wildcard binds and hostname resolution on a subsequent endpoint edit.
+func ResolvePFCPListener(address string, allowOffLoopback bool) (*net.UDPAddr, error) {
+	addr, err := net.ResolveUDPAddr("udp", address)
+	if err != nil {
+		return nil, err
+	}
+	if !allowOffLoopback && !addr.IP.IsLoopback() {
+		return nil, fmt.Errorf("PFCP listener %q requires pfcp_peer_allow_list off loopback or explicit pfcp_allow_any_peer=true", address)
+	}
+	return addr, nil
+}
+
+// ValidatePFCP checks listeners and transport budgets independently of unrelated dataplane
 // options. Zero selects the documented default for the new capacity/time fields.
 func (c *UpfConfig) ValidatePFCP() error {
 	if _, err := c.PFCPPeerPrefixes(); err != nil {
 		return err
+	}
+	if len(c.PfcpPeerAllowList) == 0 && !c.PfcpAllowAnyPeer {
+		for _, address := range []string{c.PfcpAddress, c.SxaLocalAddress, c.SxbLocalAddress} {
+			if address != "" {
+				if _, err := ResolvePFCPListener(address, false); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	for key, bound := range map[string]struct{ value, max uint32 }{
 		"pfcp_request_timeout": {c.PfcpRequestTimeout, 3600}, "pfcp_request_retries": {c.PfcpRequestRetries, 100},

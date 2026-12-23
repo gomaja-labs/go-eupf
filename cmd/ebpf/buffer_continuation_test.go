@@ -270,7 +270,13 @@ func TestBufferControlRepliesContinueAfterDeferredForwarding(t *testing.T) {
 			}
 			packet := gtpDatapath(t, inner, nil, 0x30, false)
 			action, want := runDatapath(t, b, packet)
-			if action != 4 && action != 1 {
+			if kind == "echo" {
+				reply := gopacket.NewPacket(want, layers.LayerTypeEthernet, gopacket.Default)
+				icmp, ok := reply.Layer(layers.LayerTypeICMPv4).(*layers.ICMPv4)
+				if action != 4 || !ok || icmp.TypeCode.Type() != layers.ICMPv4TypeEchoReply {
+					t.Fatalf("N3 echo did not return a forwarded reply: action=%d", action)
+				}
+			} else if action != 4 && action != 1 {
 				t.Fatalf("ordinary reply action=%d", action)
 			}
 			if err := b.UpdateFar(4, FarInfo{Action: 4, BufferSessionID: 42, BufferCookie: 7}); err != nil {
@@ -332,6 +338,7 @@ func TestBufferRendererPreservesRouteFallbacks(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	stats := &UpfXdpActionStatistic{BpfObjects: b}
 	for _, outcome := range []string{"unresolved neighbour", "FIB miss", "forwarding disabled", "MTU", "TTL", "blackhole"} {
 		t.Run(outcome, func(t *testing.T) {
 			if err := b.UpdateFar(1, FarInfo{Action: 2}); err != nil {
@@ -401,9 +408,10 @@ func TestBufferRendererPreservesRouteFallbacks(t *testing.T) {
 			}
 			context := &datapathContext{IngressIfindex: uint32(iface.Index)}
 			packet := gtpDatapath(t, serializeDatapath(t, ip, udp, gopacket.Payload(make([]byte, 80))), nil, 0x30, false)
+			before := stats.GetUpfRouteStat().FibLookupIp4ErrorDrop
 			action, want := runDatapath(t, b, packet, context)
 			expected := uint32(2)
-			if outcome == "blackhole" {
+			if outcome == "blackhole" || outcome == "FIB miss" || outcome == "forwarding disabled" {
 				expected = 1
 			}
 			if action != expected {
@@ -432,6 +440,11 @@ func TestBufferRendererPreservesRouteFallbacks(t *testing.T) {
 			}
 			if result.Action != action || action == 2 && !bytes.Equal(result.Frame, want) {
 				t.Fatalf("fallback changed: action=%d expected=%d bytes_equal=%t", result.Action, action, bytes.Equal(result.Frame, want))
+			}
+			if expected == 1 {
+				if got := stats.GetUpfRouteStat().FibLookupIp4ErrorDrop - before; got != 2 {
+					t.Fatalf("got %d route drops, want 2 (live and buffered)", got)
+				}
 			}
 			if _, err := b.BufferControl(BufferCommand{SessionID: 42, Cookie: 7, Sequence: record.Sequence, Downlink: record.Downlink}); err != nil {
 				t.Fatal(err)

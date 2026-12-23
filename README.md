@@ -56,6 +56,7 @@ sudo docker run -d --rm \
    - UPF_XDP_ATTACH_MODE=generic *XDP attach mode. generic, native or offload (driver support required)*
    - UPF_API_ADDRESS=127.0.0.1:8080    *Local host:port for serving [REST API](docs/api.md) server*
    - UPF_PFCP_ADDRESS=127.0.0.1:8805   *Local host:port that PFCP server will listen to*
+   - UPF_PFCP_PEER_ALLOW_LIST=10.100.50.244  *Example SMF source address. Set a comma-separated list of peer IPs or CIDRs when listening off loopback.*
    - UPF_PFCP_NODE_ID=127.0.0.1  *Local NodeID for PFCP protocol. Format is a hostname or IP address*
    - UPF_METRICS_ADDRESS=:9090   *Local host:port for serving Prometheus metrics endpoint*
    - UPF_MAX_SESSIONS=65535      *Maximum number of sessions. Automatically sizes the eBPF maps when individual map sizes are not set*
@@ -76,7 +77,7 @@ sudo docker run -d --rm \
   -e UPF_INTERFACE_NAME=eth0,n6 -e UPF_XDP_ATTACH_MODE=generic \
   -e UPF_API_ADDRESS=:8081 -e UPF_API_TOKEN="$UPF_API_TOKEN" -e UPF_PFCP_ADDRESS=:8806 \
   -e UPF_METRICS_ADDRESS=:9091 -e UPF_PFCP_NODE_ID=10.100.50.241 \
-  -e UPF_N3_ADDRESS=10.100.50.233 \
+  -e UPF_PFCP_PEER_ALLOW_LIST=10.100.50.244 -e UPF_N3_ADDRESS=10.100.50.233 \
   ghcr.io/gomaja-labs/go-eupf:main
 ```
 ## What's next?
@@ -203,7 +204,7 @@ eUPF supports sending GTP Echo requests towards neighbour GTP nodes. Every neigh
 Linux 5.15.0-25-generic is the minimum tested kernel; see
 [minimum-kernel requirements](docs/minimum-kernel.md). Docker is required for
 the build commands below. The Dockerfile defines the
-shared build and CI toolchain: Go 1.27.4, Debian bookworm and clang/LLVM 14.
+shared build and CI toolchain: Go 1.27.5, Debian bookworm and clang/LLVM 14.
 The minimum supported Go version is the `go` directive in `go.mod` (1.26.10).
 Code generators are pinned by Go tool directives; no global generator install is needed.
 

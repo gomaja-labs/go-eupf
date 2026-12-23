@@ -13,12 +13,12 @@ import (
 )
 
 // R2: PFCP endpoint edits compare LocalAddr().String() with the resolved
-// request text. A wildcard address (the Helm/compose default ":8805") never
+// request text. A wildcard address (for example ":8805") never
 // compares equal, so re-submitting the SAME address re-binds the busy port.
 func TestUnchangedWildcardEndpointEdit(t *testing.T) {
 	t.Chdir(t.TempDir())
 	old := config.Conf
-	config.Conf = config.UpfConfig{}
+	config.Conf = config.UpfConfig{PfcpPeerAllowList: []string{"127.0.0.1"}}
 	t.Cleanup(func() { config.Conf = old })
 	probe, err := net.ListenUDP("udp", &net.UDPAddr{})
 	if err != nil {
@@ -34,6 +34,7 @@ func TestUnchangedWildcardEndpointEdit(t *testing.T) {
 	t.Cleanup(conn.Close)
 	cfg := validEditConfig()
 	cfg.PfcpAddress = address
+	cfg.PfcpPeerAllowList = config.Conf.PfcpPeerAllowList
 	h := NewApiHandler(nil, map[string]*core.PfcpConnection{core.N4PFCPKeyName: conn}, nil, &cfg, nil, nil, nil)
 	router := h.InitRoutes()
 	// What `eupf backup restore` posts: the values GET /config returned.

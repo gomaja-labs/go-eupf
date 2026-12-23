@@ -74,6 +74,7 @@ type PfcpConnection struct {
 	replayMemoryMiB       uint32
 	maxAssociations       uint32
 	allowedPeers          []netip.Prefix
+	allowOffLoopback      bool
 	heartbeatEvery        time.Duration
 	setupEvery            time.Duration
 	heartbeatGrace        time.Duration
@@ -142,7 +143,8 @@ func NewPfcpConnection(
 			return nil, fmt.Errorf("configure session admission: %w", err)
 		}
 	}
-	udpAddr, err := net.ResolveUDPAddr("udp", addr)
+	allowOffLoopback := len(allowedPeers) > 0 || config.Conf.PfcpAllowAnyPeer
+	udpAddr, err := config.ResolvePFCPListener(addr, allowOffLoopback)
 	if err != nil {
 		log.Warn().Msgf("Can't resolve UDP address: %s", err.Error())
 		return nil, err
@@ -212,7 +214,7 @@ func NewPfcpConnection(
 		inactivityReleaseTimeout: time.Duration(config.Conf.InactivityReleaseTimeout) * time.Second,
 		localReleaseLimit:        config.Conf.LocalReleaseMemoryReserve(),
 		requestTimeout:           defaultDuration(config.Conf.PfcpRequestTimeout, 5), requestRetries: config.Conf.PfcpRequestRetries,
-		responseRetention: defaultDuration(config.Conf.PfcpResponseRetention, 60), maxReplayEntries: config.Conf.PfcpMaxReplayEntries, maxOriginatedRequests: config.Conf.PfcpMaxOriginatedRequests, replayMemoryMiB: config.Conf.PfcpReplayMemoryMiB, maxAssociations: config.Conf.PfcpMaxAssociations, allowedPeers: allowedPeers, heartbeatGrace: time.Duration(config.Conf.HeartbeatFailureGrace) * time.Second,
+		responseRetention: defaultDuration(config.Conf.PfcpResponseRetention, 60), maxReplayEntries: config.Conf.PfcpMaxReplayEntries, maxOriginatedRequests: config.Conf.PfcpMaxOriginatedRequests, replayMemoryMiB: config.Conf.PfcpReplayMemoryMiB, maxAssociations: config.Conf.PfcpMaxAssociations, allowedPeers: allowedPeers, allowOffLoopback: allowOffLoopback, heartbeatGrace: time.Duration(config.Conf.HeartbeatFailureGrace) * time.Second,
 		heartbeatTimeout: time.Duration(config.Conf.HeartbeatTimeout) * time.Second, heartbeatRetries: config.Conf.HeartbeatRetries,
 		heartbeatEvery: time.Duration(config.Conf.HeartbeatInterval) * time.Second,
 		setupEvery:     defaultDuration(config.Conf.AssociationSetupTimeout, 5),
@@ -236,7 +238,7 @@ func (connection *PfcpConnection) updateEndpoint(pfcpAddress, pfcpNodeId string,
 	if err := validateLocalNodeID(connection.profile, pfcpNodeId); err != nil {
 		return err
 	}
-	udpAddr, err := net.ResolveUDPAddr("udp", pfcpAddress)
+	udpAddr, err := config.ResolvePFCPListener(pfcpAddress, connection.allowOffLoopback)
 	if err != nil {
 		log.Warn().Msgf("Can't resolve UDP address: %s", err.Error())
 		return err

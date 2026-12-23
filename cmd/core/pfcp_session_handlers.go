@@ -193,14 +193,14 @@ func HandlePfcpSessionDeletionRequest(conn *PfcpConnection, msg message.Message,
 		printSessionDeleteRequest(req)
 	}
 
-	session, ok := association.Sessions[req.SEID()]
+	before, ok := association.Sessions[req.SEID()]
 	if !ok {
 		log.Warn().Msgf("Rejecting Session Deletion Request from: %s (unknown SEID)", addr)
 		PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(ie.CauseSessionContextNotFound)).Inc()
 		return message.NewSessionDeletionResponse(0, req.Sequence(), ie.NewCause(ie.CauseSessionContextNotFound)), false, nil
 	}
 
-	session = cloneSession(session)
+	session := cloneSession(before)
 
 	logger := sessionLogger(log.Logger, session)
 
@@ -228,7 +228,7 @@ func HandlePfcpSessionDeletionRequest(conn *PfcpConnection, msg message.Message,
 		return message.NewSessionDeletionResponse(session.RemoteSEID, req.Sequence(), ruleFailureIEs(err)...), traced, nil
 	}
 
-	conn.stagePacketBuffering(association, session, session, deleteSessionMutation, false)
+	conn.stagePacketBuffering(association, before, session, deleteSessionMutation, false)
 	if err := operationPool.Commit(); err != nil {
 		logger.Warn().Msgf("Session Deletion Request from %s failed, rolling back", addr)
 		PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(ie.CauseRuleCreationModificationFailure)).Inc()

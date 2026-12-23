@@ -39,6 +39,16 @@ env:
   UPF_LOGGING_LEVEL: debug
 ```
 
+PFCP defaults to pod loopback. To use the PFCP Service, override both values below with the listener and the actual SMF source IPs or CIDRs observed by the pod.
+
+```yaml
+env:
+  UPF_PFCP_ADDRESS: ":8805"
+  UPF_PFCP_PEER_ALLOW_LIST: "192.0.2.10,192.0.2.11"
+```
+
+Set `UPF_PFCP_ALLOW_ANY_PEER: "true"` only for an isolated lab where every source is trusted. This permits an empty list and leaves any configured list in force.
+
 List-valued parameters (e.g. `UPF_INTERFACE_NAME`) are comma-separated strings.
 
 ### Sessions and memory
@@ -97,6 +107,7 @@ config:
       restoration_period: 60
       api_address: :8080
       pfcp_address: :8805
+      pfcp_peer_allow_list: [192.0.2.10]
       metrics_address: :9090
 ```
 

@@ -10,7 +10,7 @@ config:
     config.yml: |
       interface_name: lo
       api_address: :8080
-      pfcp_address: :8805
+      pfcp_address: 127.0.0.1:8805
       pfcp_node_id: localhost
       metrics_address: :9090
 

@@ -539,8 +539,8 @@ func TestDatapathRouterAdvertisementRouteFallback(t *testing.T) {
 			stats := (&UpfXdpActionStatistic{BpfObjects: b}).GetUpfRouteStat()
 			t.Logf("local=%t route counters=%+v", local, stats)
 			if local {
-				if action != 2 || stats.FibLookupIp6ErrorPass != 1 || p.Layer(layers.LayerTypeGTPv1U) != nil || p.Layer(layers.LayerTypeICMPv6RouterAdvertisement) == nil {
-					t.Error("expected local tunnel decapsulation followed by IPv6 FIB fallback")
+				if action != 1 || stats.FibLookupIp6ErrorDrop != 1 || p.Layer(layers.LayerTypeGTPv1U) != nil || p.Layer(layers.LayerTypeICMPv6RouterAdvertisement) == nil {
+					t.Error("expected local tunnel decapsulation and a counted drop without an IPv6 route")
 				}
 			} else if p.Layer(layers.LayerTypeGTPv1U) == nil {
 				t.Error("remote tunnel did not retain GTP encapsulation")

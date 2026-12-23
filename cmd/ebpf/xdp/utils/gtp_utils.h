@@ -220,6 +220,7 @@ static __always_inline long remove_gtp_header(struct packet_context *ctx) {
     /* Update packet pointers */
     data = (char *)(long)ctx->xdp_ctx->data;
     data_end = (const char *)(long)ctx->xdp_ctx->data_end;
+    ctx->decapsulated = 1;
     return context_reinit(ctx, data, data_end);
 }
 
@@ -375,6 +376,7 @@ static __always_inline __u32 add_gtp_over_ip4_headers(struct packet_context *ctx
     // udp->check = cs;
 
     /* Update packet pointers */
+    ctx->decapsulated = 0;
     context_set_ip4(ctx, (char *)(long)ctx->xdp_ctx->data, (const char *)(long)ctx->xdp_ctx->data_end, eth, ip, udp, gtp);
     return 0;
 }

@@ -36,4 +36,6 @@ PING 8.8.8.8 (8.8.8.8) from 10.46.0.2 uesimtun0: 56(84) bytes of data.
 curl --interface uesimtun0 -vv http://google.com
 ...
 ```
+Set `UPF_PFCP_PEER_ALLOW_LIST` to the comma-separated [PFCP peer source IPs or CIDRs](../README.md#pfcp-peer-admission) before running Compose.
+
 Before starting eUPF, provision a management token: `export UPF_API_TOKEN="$(openssl rand -hex 32)"`. Configure the CLI with the same token in `CLI_API_TOKEN`.

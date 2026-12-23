@@ -1,6 +1,6 @@
 # The toolchain stage is shared by the application build and CI. Override only
 # GO_VERSION for the minimum-Go CI job; clang stays identical in both builds.
-ARG GO_VERSION=1.27.4
+ARG GO_VERSION=1.27.5
 FROM golang:${GO_VERSION}-bookworm AS toolchain
 ARG BUILD_UID=10001
 ARG BUILD_GID=10001
@@ -52,7 +52,8 @@ COPY --chown=build:build cli cli
 RUN CGO_ENABLED=0 go build -o bin/eupf ./cli/app
 
 FROM alpine:3.24.4 AS cli
-RUN apk add --no-cache bash bash-completion
+RUN apk upgrade --no-cache \
+    && apk add --no-cache bash bash-completion
 WORKDIR /root
 ENV PATH=/root:${PATH}
 COPY --from=cli-builder /app/bin/eupf ./eupf
@@ -68,7 +69,8 @@ COPY --from=builder /app/cmd/ebpf/zeroentrypoint_bpf.o /app/
 COPY entrypoint.sh /app/bin/entrypoint.sh
 # Packet capture writes dumps/ from the image working directory (/). Give
 # root and the chart's GID access to the data directory.
-RUN mkdir /dumps \
+RUN apk upgrade --no-cache \
+    && mkdir /dumps \
     && chown 0:1000 /dumps \
     && chmod 770 /dumps \
     && apk add --no-cache libcap \
