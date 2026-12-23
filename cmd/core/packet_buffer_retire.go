@@ -53,6 +53,12 @@ func (buffering *PacketBuffering) cancelSupersededDrain(owner *bufferOwner, cycl
 
 // Remove the completed drain guard in a fresh FAR version. Its anchor and
 // reservation remain live until this final publication's producer grace.
+func isRecoverableDetachError(err error) bool {
+	return err != nil &&
+		!errors.Is(err, errMutationRollbackFailed) &&
+		(errors.Is(err, ebpf.ErrRuleCapacity) || errors.Is(err, syscall.ENOMEM) || errors.Is(err, syscall.EAGAIN))
+}
+
 func (conn *PfcpConnection) detachBufferGuard(owner *bufferOwner, cycle *bufferCycle) (result error) {
 	before := owner.currentDrain(cycle)
 	if before == nil {
@@ -73,6 +79,10 @@ func (conn *PfcpConnection) detachBufferGuard(owner *bufferOwner, cycle *bufferC
 	start, finish := conn.prepareSessionMutation(after, updateSessionMutation, true)
 	defer func() { result = errors.Join(result, finish(false)) }()
 	if err := start(); err != nil {
+		if isRecoverableDetachError(err) {
+			cycle.detachRetryAt = time.Now().Add(100 * time.Millisecond)
+			return nil
+		}
 		return err
 	}
 	journal, ok := conn.mapOperations.(*sessionMapProxy).ForwardingPlaneController.(bufferJournal)
@@ -85,7 +95,7 @@ func (conn *PfcpConnection) detachBufferGuard(owner *bufferOwner, cycle *bufferC
 		// No replacement has been published. The existing guard already
 		// forwards packets and the draining cycle stays on the work list.
 		// A failed rollback still propagates through finish(false).
-		if errors.Is(err, ebpf.ErrRuleCapacity) || errors.Is(err, syscall.ENOMEM) || errors.Is(err, syscall.EAGAIN) {
+		if isRecoverableDetachError(err) {
 			cycle.detachRetryAt = time.Now().Add(100 * time.Millisecond)
 			return nil
 		}
@@ -106,6 +116,13 @@ func (conn *PfcpConnection) detachBufferGuard(owner *bufferOwner, cycle *bufferC
 		return err
 	}
 	if err := finish(true); err != nil {
+		// Commit can exhaust PDR bucket capacity before publishing the
+		// replacement. When rollback succeeded, keep the active forwarding
+		// guard intact and retry detachment without failing supervision.
+		if isRecoverableDetachError(err) {
+			cycle.detachRetryAt = time.Now().Add(100 * time.Millisecond)
+			return nil
+		}
 		return err
 	}
 	owner.binding.publish(after)

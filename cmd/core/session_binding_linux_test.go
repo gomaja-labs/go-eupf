@@ -401,3 +401,147 @@ func TestFailedBARUpdateIsolatesCycles(t *testing.T) {
 		})
 	}
 }
+
+type shortCommitPlane struct {
+	*ebpf.BpfObjects
+	attempts int
+}
+
+type shortCommitJournal struct {
+	ebpf.RuleTransaction
+	bufferJournal
+	plane *shortCommitPlane
+}
+
+func (p *shortCommitPlane) BeginRuleTransaction(id uint64) (ebpf.RuleTransaction, error) {
+	tx, err := p.BpfObjects.BeginRuleTransaction(id)
+	if err != nil {
+		return nil, err
+	}
+	return &shortCommitJournal{tx, tx.(bufferJournal), p}, nil
+}
+
+func (tx *shortCommitJournal) Commit() error {
+	tx.plane.attempts++
+	return fmt.Errorf("temporary bucket shortage: %w", ebpf.ErrRuleCapacity)
+}
+
+func TestDrainGuardRetriesCommitCapacity(t *testing.T) {
+	plane, _, conn, assoc, session, _ := publishPacketBufferFixture(t)
+	hold := make(chan struct{})
+	forward := switchBufferedFARToForward(t, conn, assoc, session, hold)
+	owner := forward.buffers.owner
+	guard := forward.FARs[1]
+	short := &shortCommitPlane{BpfObjects: plane}
+	conn.stateMu.Lock()
+	conn.mapOperations = short
+	conn.stateMu.Unlock()
+	close(hold)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		checkBufferService(t, conn)
+		conn.stateMu.RLock()
+		attempts := short.attempts
+		intact := owner.binding.current() == forward && forward.FARs[1] == guard && !owner.canceled && !forward.buffers.cycles[1].canceled
+		conn.stateMu.RUnlock()
+		if !intact {
+			t.Fatal("failed commit detached the live drain")
+		}
+		if attempts >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("commit retry attempts=%d", attempts)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	conn.stateMu.Lock()
+	conn.mapOperations = plane
+	conn.stateMu.Unlock()
+	waitBufferRelease(t, conn, owner)
+	conn.stateMu.RLock()
+	current := assoc.Sessions[11]
+	conn.stateMu.RUnlock()
+	ordinary, err := plane.GetFar(current.FARs[1].GlobalId)
+	if err != nil || ordinary.Action != 2 || ordinary.BufferCookie != 0 || current.buffers != nil {
+		t.Fatalf("recovered commit did not install unguarded forwarding: %+v %v", ordinary, err)
+	}
+	checkBufferService(t, conn)
+}
+
+type deferredRollbackPlane struct {
+	*ebpf.BpfObjects
+	reclaim func() error
+}
+
+type deferredRollbackJournal struct {
+	ebpf.RuleTransaction
+	bufferJournal
+	plane *deferredRollbackPlane
+}
+
+func (p *deferredRollbackPlane) BeginRuleTransaction(id uint64) (ebpf.RuleTransaction, error) {
+	tx, err := p.BpfObjects.BeginRuleTransaction(id)
+	if err != nil {
+		return nil, err
+	}
+	return &deferredRollbackJournal{tx, tx.(bufferJournal), p}, nil
+}
+
+func (tx *deferredRollbackJournal) RetireResources(fn func() error) {
+	tx.plane.reclaim = fn
+}
+
+func (tx *deferredRollbackJournal) UsageCompletion() <-chan error {
+	return nil
+}
+
+func (tx *deferredRollbackJournal) Commit() error {
+	return errors.New("synthetic commit failure")
+}
+
+func (tx *deferredRollbackJournal) Rollback() error {
+	_ = tx.RuleTransaction.Rollback()
+	return errors.New("synthetic transient rollback failure")
+}
+
+func TestFailedModificationCreatedOwnerReclaimsAfterRollbackRepair(t *testing.T) {
+	plane, buffering, conn, assoc, session, peer := packetBufferFixture(t)
+	session.FARs[1] = SFarInfo{FarInfo: ebpf.FarInfo{Action: 1}}
+	publishBufferSession(t, conn, assoc, session, net.IP{198, 51, 100, 2})
+	if session.buffers != nil {
+		t.Fatal("non-buffered session unexpectedly reserved buffers")
+	}
+	faulty := &deferredRollbackPlane{BpfObjects: plane}
+	conn.stateMu.Lock()
+	conn.mapOperations = faulty
+	conn.stateMu.Unlock()
+	request := message.NewSessionModificationRequest(11, 101, ie.NewCreateBAR(ie.NewBARID(0)))
+	conn.Handle(protocolWire(t, request), peer.LocalAddr().(*net.UDPAddr))
+	if cause := pipelineCause(t, identityRead(t, peer)); cause == ie.CauseRequestAccepted {
+		t.Fatalf("failed modification unexpectedly succeeded: cause=%d", cause)
+	}
+	conn.stateMu.Lock()
+	conn.mapOperations = plane
+	conn.stateMu.Unlock()
+	buffering.mu.Lock()
+	owner := buffering.owners[11]
+	stillPending := owner != nil && owner.canceled && !owner.terminal
+	buffering.mu.Unlock()
+	if !stillPending {
+		t.Fatalf("expected canceled non-terminal owner awaiting rollback repair, got %+v", owner)
+	}
+	if faulty.reclaim == nil {
+		t.Fatal("rollback did not wire deferred reclamation")
+	}
+	if err := faulty.reclaim(); err != nil {
+		t.Fatalf("reclaim callback failed: %v", err)
+	}
+	waitBufferRelease(t, conn, owner)
+	buffering.mu.Lock()
+	leaked := buffering.owners[11] != nil || buffering.work[11] != nil || buffering.reserved != 0
+	buffering.mu.Unlock()
+	if _, _, err := plane.BufferLifetimeDiscards(11); !errors.Is(err, cilium.ErrKeyNotExist) || leaked {
+		t.Fatalf("repaired failed modification leaked owner: anchor=%v leaked=%v", err, leaked)
+	}
+}

@@ -289,7 +289,7 @@ func (conn *PfcpConnection) reserveBoundPacketBuffers(binding *sessionBinding, s
 	}
 	owner := buffering.owners[session.LocalSEID]
 	resuming := owner != nil
-	if resuming && (owner.conn != conn || owner.binding != binding || !owner.canceled || owner.released || owner.retirement != nil) {
+	if resuming && (owner.conn != conn || owner.binding != binding || !owner.canceled || owner.released || owner.retirement != nil || !owner.terminal) {
 		buffering.mu.Unlock()
 		return nil, errors.New("buffering session identity already reserved")
 	}
@@ -354,6 +354,7 @@ func (conn *PfcpConnection) reserveBoundPacketBuffers(binding *sessionBinding, s
 		// resume the same anchor rather than reserving another session slot.
 		owner.canceled, owner.terminal, owner.graced = false, false, false
 		owner.grace = nil
+		owner.resourcesDone = nil
 		owner.noticeReady = true
 	}
 	session.buffers = state
@@ -567,8 +568,8 @@ func (buffering *PacketBuffering) serviceOwner(owner *bufferOwner, now time.Time
 		owner.conn.applyDownlinkDurationLocked(session, now)
 	}
 	buffering.noteQueued(owner)
-	if owner.canceled && owner.retirement != nil && bufferGraceDone(owner.resourcesDone) {
-		// Successful resource reclamation proves that a failed creation's
+	if owner.canceled && bufferGraceDone(owner.resourcesDone) {
+		// Successful resource reclamation proves that a failed mutation's
 		// deferred undo was repaired. Producer grace and packet ACKs still
 		// gate the final owner/admission release below.
 		owner.terminal = true
