@@ -79,7 +79,7 @@ func testRecoveredCreationRollback(t *testing.T, buffered bool) {
 		}
 		return response
 	}
-	setup := exchange(message.NewAssociationSetupRequest(1, ie.NewNodeIDFQDN("rollback.example"), ie.NewRecoveryTimeStamp(time.Unix(1800000000, 0)))).(*message.AssociationSetupResponse)
+	setup := exchange(message.NewAssociationSetupRequest(1, ie.NewNodeIDFQDN("rollback.example"), ie.NewRecoveryTimeStamp(time.Unix(1700000000, 0)))).(*message.AssociationSetupResponse)
 	if cause, err := setup.Cause.Cause(); err != nil || cause != ie.CauseRequestAccepted {
 		t.Fatalf("setup: %d %v", cause, err)
 	}
@@ -122,6 +122,16 @@ func testRecoveredCreationRollback(t *testing.T, buffered bool) {
 		reply := exchange(request(sequence)).(*message.SessionEstablishmentResponse)
 		cause, _ := reply.Cause.Cause()
 		if cause == ie.CauseRequestAccepted {
+			// The PFCP F-SEID and the owner stored in the published PDR
+			// must preserve the same 64 bits, including the recovery epoch.
+			up, err := reply.UPFSEID.FSEID()
+			if err != nil || up.SEID>>32 != uint64(uint32(resources.RecoveryTimestamp.Unix())) {
+				t.Fatalf("invalid UP F-SEID %v: %v", up, err)
+			}
+			bucket, err := plane.LookupDownlinkPDR(net.ParseIP("198.51.100.2"))
+			if err != nil || bucket.SessionId != up.SEID {
+				t.Fatalf("PDR owner %d, want %d: %v", bucket.SessionId, up.SEID, err)
+			}
 			break
 		}
 		if cause != ie.CauseNoResourcesAvailable || time.Now().After(deadline) {

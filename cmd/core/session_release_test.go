@@ -3,8 +3,10 @@ package core
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/netip"
 	"testing"
@@ -109,6 +111,34 @@ func TestLocalReleaseContextTransfersReportToMaintenance(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReleaseResultUnsignedSEID(t *testing.T) {
+	conn, assoc, _, peer := downlinkFixture(t, true)
+	const id = uint64(math.MaxUint64)
+	s := NewSession(id, 77, "", "", false)
+	s.CPFSEIDIPv4 = peer.LocalAddr().(*net.UDPAddr).IP
+	assoc.Sessions[id] = s
+	if err := conn.ResourceManager.AdmitSession(id); err != nil {
+		t.Fatal(err)
+	}
+	result, err := conn.ReleaseSessionByID(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(wire, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if len(fields) != 3 || string(fields["seid"]) != "18446744073709551615" || string(fields["seidString"]) != `"18446744073709551615"` || fields["epfar"] == nil {
+		t.Fatalf("release contract changed: %s", wire)
+	}
+	report := identityRead(t, peer)
+	conn.Handle(protocolWire(t, message.NewSessionReportResponse(id, report.Sequence(), ie.NewCause(ie.CauseRequestAccepted))), peer.LocalAddr().(*net.UDPAddr))
 }
 
 func TestLocalSessionReleaseDeletesAndSendsUISR(t *testing.T) {
@@ -349,7 +379,7 @@ func TestRequestsCrossingLocalReleaseFindNoLiveSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = identityRead(t, peer)
-	node := identityPeer(t, "127.0.0.93", 0)
+	node := identityPeer(t, assoc.Addr, 0)
 	for _, request := range []message.Message{message.NewSessionModificationRequest(11, 81), message.NewSessionDeletionRequest(11, 82)} {
 		conn.Handle(protocolWire(t, request), node.LocalAddr().(*net.UDPAddr))
 		response := identityRead(t, node)
@@ -416,7 +446,7 @@ func TestLocalReleaseCPContextCrossingsDuringFinalGrace(t *testing.T) {
 			}
 			conn.indexSession(assoc, session, 1)
 			stamp := time.Unix(1700000000, 0)
-			assoc.recoveries[session.CPFSEIDIPv4.String()] = stamp
+			assoc.recoveries[session.CPFSEIDIPv4.String()] = recoveryEntry{stamp: stamp}
 			before := counterValue(t, PfcpUndeliveredUsage)
 			if _, err := conn.ReleaseSessionByID(11); err != nil {
 				t.Fatal(err)
@@ -454,7 +484,7 @@ func TestLocalReleaseCPContextCrossingsAfterReportTransmission(t *testing.T) {
 			assoc.sessionEntities[11] = session.CPFSEIDIPv4.String()
 			conn.indexSession(assoc, session, 1)
 			stamp := time.Unix(1700000000, 0)
-			assoc.recoveries[session.CPFSEIDIPv4.String()] = stamp
+			assoc.recoveries[session.CPFSEIDIPv4.String()] = recoveryEntry{stamp: stamp}
 			before := counterValue(t, PfcpUndeliveredUsage)
 			if _, err := conn.ReleaseSessionByID(11); err != nil {
 				t.Fatal(err)
@@ -538,5 +568,89 @@ func TestLocalReleasePSDBURequiresNegotiatedEPFAR(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestSingleFamilyLocalRelease(t *testing.T) {
+	for _, tc := range []struct {
+		name, listener, entity string
+		deliver                bool
+	}{
+		{"wildcard-v4", ":0", "127.0.0.92", true},
+		{"wildcard-v6", ":0", "::1", true},
+		{"wildcard-unspecified", ":0", "0.0.0.0", false},
+		{"v4-v6", "127.0.0.1:0", "::1", false},
+		{"v4-unspecified", "127.0.0.1:0", "0.0.0.0", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := newProtocolConnection(t)
+			conn.allowOffLoopback = true
+			if err := conn.Update(tc.listener, "127.0.0.1"); err != nil {
+				t.Fatal(err)
+			}
+			conn.mapOperations = &MapOperationsMock{urr: ebpf.UrrInfo{UplinkVolume: 300, DownlinkVolume: 200}}
+			assoc := NewNodeAssociation("release.example", "127.0.0.92")
+			conn.NodeAssociations[assoc.ID] = assoc
+			s := NewSession(11, 77, "", "", false)
+			s.NewUrr(9, 1, ebpf.UrrInfo{})
+			assoc.Sessions[11] = s
+			ip := net.ParseIP(tc.entity)
+			if ip.To4() == nil {
+				s.CPFSEIDIPv6 = ip
+			} else {
+				s.CPFSEIDIPv4 = ip.To4()
+			}
+			before := counterValue(t, PfcpUndeliveredUsage)
+			var cp *net.UDPConn
+			if tc.deliver {
+				var err error
+				cp, err = net.ListenUDP("udp", &net.UDPAddr{IP: ip, Port: 8805})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := cp.Close(); err != nil {
+						t.Error(err)
+					}
+				})
+				report := message.NewSessionReportRequest(77, 0, ie.NewReportType(ie.ReportTypeUISR))
+				if err := conn.sendAssociationRequest(report, assoc.ID, false, 11); err != nil {
+					t.Fatal(err)
+				}
+				first := identityRead(t, cp)
+				conn.Handle(protocolWire(t, message.NewSessionReportResponse(0, first.Sequence(), ie.NewCause(ie.CauseSessionContextNotFound))), cp.LocalAddr().(*net.UDPAddr))
+				conn.serviceHeartbeats(time.Now())
+			} else if _, err := conn.ReleaseSessionByIDContext(t.Context(), 11); err != nil {
+				t.Fatal(err)
+			}
+			conn.serviceLocalSessionReleases()
+			if err := conn.FatalError(); err != nil {
+				t.Fatal(err)
+			}
+			wantLost := float64(500)
+			if tc.deliver {
+				wantLost = 0
+				last := identityRead(t, cp).(*message.SessionReportRequest)
+				if last.SEID() != 77 || len(last.UsageReport) != 1 {
+					t.Fatal("missing final usage")
+				}
+				fields, err := last.UsageReport[0].UsageReportWithinSessionReportRequest()
+				if err != nil {
+					t.Fatal(err)
+				}
+				volume, err := fields.VolumeMeasurement.VolumeMeasurement()
+				if err != nil || volume.UplinkVolume != 300 || volume.DownlinkVolume != 200 {
+					t.Fatalf("final usage=%+v error=%v", volume, err)
+				}
+				conn.Handle(protocolWire(t, message.NewSessionReportResponse(11, last.Sequence(), ie.NewCause(ie.CauseRequestAccepted))), cp.LocalAddr().(*net.UDPAddr))
+			}
+			conn.serviceLocalSessionReleases()
+			if got := counterValue(t, PfcpUndeliveredUsage) - before; got != wantLost {
+				t.Fatalf("lost %v octets, want %v", got, wantLost)
+			}
+			if len(assoc.Sessions) != 0 || len(conn.localReleases) != 0 || len(conn.transport.pending) != 0 || conn.localReleaseBytes != 0 {
+				t.Fatal("session release left outstanding state")
+			}
+		})
 	}
 }

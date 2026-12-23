@@ -32,7 +32,7 @@ type ResourceManager struct {
 	sessionMaximum    uint32
 	sessions          map[uint64]struct{}
 	replay            ReplayBudget
-	nextSEID          atomic.Uint64
+	nextSEID          atomic.Uint32
 	shuttingDown      atomic.Bool
 	transactionMu     sync.Mutex
 	IPAM              *IPAM
@@ -497,11 +497,16 @@ func (pool *IPAM) ReleaseUnusedPrefixes(owner uint64, active []netip.Prefix) {
 
 // NextSessionID allocates a process-lifetime identity across every PFCP endpoint
 // sharing this forwarding plane. Zero signals exhaustion; live IDs never wrap.
-// TS 29.244 V20.2.0 clauses 5.2.1 and 5.6.2.
+// TS 29.244 V20.2.0 §§5.6.2, 8.2.37, 8.2.65. The high word identifies
+// the UPF recovery epoch in Unix seconds. Reserve zero for legacy SEIDs.
 func (manager *ResourceManager) NextSessionID() uint64 {
+	epoch := uint32(manager.RecoveryTimestamp.Unix())
+	if epoch == 0 {
+		epoch = 1
+	}
 	for {
 		previous := manager.nextSEID.Load()
-		if previous == ^uint64(0) {
+		if previous == ^uint32(0) {
 			return 0
 		}
 		next := previous + 1
@@ -509,7 +514,7 @@ func (manager *ResourceManager) NextSessionID() uint64 {
 			next = 2
 		}
 		if manager.nextSEID.CompareAndSwap(previous, next) {
-			return next
+			return uint64(epoch)<<32 | uint64(next)
 		}
 	}
 }

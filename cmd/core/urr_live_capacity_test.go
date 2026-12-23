@@ -53,7 +53,7 @@ func TestURRReplacementAtLiveLimit(t *testing.T) {
 				ie.NewCreateURR(ie.NewURRID(2), ie.NewMeasurementMethod(false, true, false), ie.NewReportingTriggers(0x02, 0, 0), ie.NewVolumeThreshold(1, 1000000, 0, 0)),
 				ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(100), ie.NewPDI(ie.NewSourceInterface(1), ie.NewUEIPAddress(6, "192.0.2.10", "", 0, 0)), ie.NewFARID(1), ie.NewURRID(1)),
 				ie.NewCreatePDR(ie.NewPDRID(2), ie.NewPrecedence(100), ie.NewPDI(ie.NewSourceInterface(1), ie.NewUEIPAddress(6, "192.0.2.11", "", 0, 0)), ie.NewFARID(1), ie.NewURRID(2)))
-			reply, _, err := HandlePfcpSessionEstablishmentRequest(conn, req, peer)
+			reply, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, conn, req, peer)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -62,7 +62,7 @@ func TestURRReplacementAtLiveLimit(t *testing.T) {
 				t.Fatalf("establishment cause %d", cause)
 			}
 			fseid, _ := accepted.UPFSEID.FSEID()
-			result, _, err := HandlePfcpSessionModificationRequest(conn, s.mod(fseid.SEID), peer)
+			result, _, err := handleFrom(HandlePfcpSessionModificationRequest, conn, s.mod(fseid.SEID), peer)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -130,7 +130,7 @@ func TestSessionDeletionReturnsLiveURRCapacityBeforeReclamation(t *testing.T) {
 	conn.ResourceManager, _ = service.NewResourceManager("", 0)
 	establish := func(seid uint64) *message.SessionEstablishmentResponse {
 		t.Helper()
-		reply, _, err := HandlePfcpSessionEstablishmentRequest(conn, message.NewSessionEstablishmentRequest(0, uint32(seid),
+		reply, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, conn, message.NewSessionEstablishmentRequest(0, uint32(seid),
 			ie.NewNodeIDFQDN("test"), ie.NewFSEID(seid, net.ParseIP(peer), nil),
 			ie.NewCreateURR(ie.NewURRID(1), ie.NewMeasurementMethod(false, true, false))), peer)
 		if err != nil {
@@ -143,7 +143,7 @@ func TestSessionDeletionReturnsLiveURRCapacityBeforeReclamation(t *testing.T) {
 		t.Fatalf("first cause=%d", cause)
 	}
 	fseid, _ := first.UPFSEID.FSEID()
-	reply, _, err := HandlePfcpSessionDeletionRequest(conn, message.NewSessionDeletionRequest(fseid.SEID, 2), peer)
+	reply, _, err := handleFrom(HandlePfcpSessionDeletionRequest, conn, message.NewSessionDeletionRequest(fseid.SEID, 2), peer)
 	if err != nil {
 		t.Fatal(err)
 	}

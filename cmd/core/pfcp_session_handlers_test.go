@@ -37,7 +37,7 @@ func TestHeartbeat(t *testing.T) {
 		ie.NewRecoveryTimeStamp(time.Now()),
 		nil,
 	)
-	response, _, err := HandlePfcpHeartbeatRequest(&pfcpConn, hbReq, addr)
+	response, _, err := handleFrom(HandlePfcpHeartbeatRequest, &pfcpConn, hbReq, addr)
 	if err != nil {
 		t.Errorf("Error handling heartbeat request: %s", err)
 	}
@@ -64,7 +64,7 @@ func TestAssociationSetup(t *testing.T) {
 	)
 
 	remoteIP := "127.0.0.1"
-	response, _, err := HandlePfcpAssociationSetupRequest(&pfcpConn, asReq, remoteIP)
+	response, _, err := handleFrom(HandlePfcpAssociationSetupRequest, &pfcpConn, asReq, remoteIP)
 	if err != nil {
 		t.Errorf("Error handling association setup request: %s", err)
 	}
@@ -137,7 +137,7 @@ func PreparePfcpConnectionWithMockAndProfile(t *testing.T, ebpfMock ebpf.Forward
 		ie.NewNodeIDFQDN("test"),
 		ie.NewRecoveryTimeStamp(time.Now()),
 	)
-	response, _, err := HandlePfcpAssociationSetupRequest(&pfcpConn, asReq, smfIP)
+	response, _, err := handleFrom(HandlePfcpAssociationSetupRequest, &pfcpConn, asReq, smfIP)
 	if err != nil {
 		t.Errorf("Error handling association setup request: %s", err)
 	}
@@ -205,21 +205,21 @@ func SendDefaulMappingPdrs(t *testing.T, pfcpConn *PfcpConnection, smfIP string)
 	)
 
 	var err error
-	_, _, err = HandlePfcpSessionEstablishmentRequest(pfcpConn, seReqPre1, smfIP)
+	_, _, err = handleFrom(HandlePfcpSessionEstablishmentRequest, pfcpConn, seReqPre1, smfIP)
 	if err != nil {
 		t.Errorf("Error handling session establishment request: %s", err)
 	}
 
-	_, _, err = HandlePfcpSessionEstablishmentRequest(pfcpConn, seReqPre2, smfIP)
+	_, _, err = handleFrom(HandlePfcpSessionEstablishmentRequest, pfcpConn, seReqPre2, smfIP)
 	if err != nil {
 		t.Errorf("Error handling session establishment request: %s", err)
 	}
 
 	// Check that session PDRs are correct
-	if pfcpConn.GetAssociation(smfIP).Sessions[2].PDRs[1].Ipv4.String() != "1.1.1.1" {
+	if pfcpConn.GetAssociation(smfIP).Sessions[testSEID(pfcpConn.ResourceManager, 2)].PDRs[1].Ipv4.String() != "1.1.1.1" {
 		t.Errorf("Session 1, got broken")
 	}
-	if pfcpConn.GetAssociation(smfIP).Sessions[3].PDRs[1].Teid != 10 {
+	if pfcpConn.GetAssociation(smfIP).Sessions[testSEID(pfcpConn.ResourceManager, 3)].PDRs[1].Teid != 10 {
 		t.Errorf("Session 2, got broken")
 	}
 }
@@ -235,11 +235,11 @@ func TestSdfFilterStoreValid(t *testing.T) {
 	pfcpConn, smfIP := PreparePfcpConnection(t)
 	SendDefaulMappingPdrs(t, pfcpConn, smfIP)
 
-	if len(pfcpConn.GetAssociation(smfIP).Sessions[2].PDRs) != 1 {
+	if len(pfcpConn.GetAssociation(smfIP).Sessions[testSEID(pfcpConn.ResourceManager, 2)].PDRs) != 1 {
 		t.Errorf("Session 1, should have already stored 1 PDR")
 	}
 
-	if len(pfcpConn.GetAssociation(smfIP).Sessions[3].PDRs) != 1 {
+	if len(pfcpConn.GetAssociation(smfIP).Sessions[testSEID(pfcpConn.ResourceManager, 3)].PDRs) != 1 {
 		t.Errorf("Session 2, should have already stored 1 PDR")
 	}
 
@@ -252,7 +252,7 @@ func TestSdfFilterStoreValid(t *testing.T) {
 	// Requests for additional mapping (with SDF filter)
 
 	// Request with UEIP Address
-	seReq1 := message.NewSessionModificationRequest(2, 1,
+	seReq1 := message.NewSessionModificationRequest(testSEID(pfcpConn.ResourceManager, 2), 1,
 		ie.NewNodeIDFQDN("test"),
 		ie.NewFSEID(1, net.ParseIP(smfIP), nil), // Why do we need FSEID?
 		ie.NewCreatePDR(
@@ -267,7 +267,7 @@ func TestSdfFilterStoreValid(t *testing.T) {
 	)
 
 	// Request with TEID
-	seReq2 := message.NewSessionModificationRequest(3, 1,
+	seReq2 := message.NewSessionModificationRequest(testSEID(pfcpConn.ResourceManager, 3), 1,
 		ie.NewNodeIDFQDN("test"),
 		ie.NewFSEID(2, net.ParseIP(smfIP), nil),
 		ie.NewCreatePDR(
@@ -282,33 +282,33 @@ func TestSdfFilterStoreValid(t *testing.T) {
 	)
 
 	var err error
-	_, _, err = HandlePfcpSessionModificationRequest(pfcpConn, seReq1, smfIP)
+	_, _, err = handleFrom(HandlePfcpSessionModificationRequest, pfcpConn, seReq1, smfIP)
 	if err != nil {
 		t.Errorf("Error handling session establishment request: %s", err)
 	}
 
-	_, _, err = HandlePfcpSessionModificationRequest(pfcpConn, seReq2, smfIP)
+	_, _, err = handleFrom(HandlePfcpSessionModificationRequest, pfcpConn, seReq2, smfIP)
 	if err != nil {
 		t.Errorf("Error handling session establishment request: %s", err)
 	}
 
 	// Check that session PDRs are correct
-	if pfcpConn.GetAssociation(smfIP).Sessions[2].PDRs[2].Ipv4.String() != "1.1.1.1" {
+	if pfcpConn.GetAssociation(smfIP).Sessions[testSEID(pfcpConn.ResourceManager, 2)].PDRs[2].Ipv4.String() != "1.1.1.1" {
 		t.Errorf("Session 1, got broken")
 	}
 
-	if pfcpConn.GetAssociation(smfIP).Sessions[3].PDRs[2].Teid != 10 {
+	if pfcpConn.GetAssociation(smfIP).Sessions[testSEID(pfcpConn.ResourceManager, 3)].PDRs[2].Teid != 10 {
 		t.Errorf("Session 2, got broken")
 	}
 
 	// Check that SDF filter is stored inside session
-	pdrInfo := pfcpConn.GetAssociation(smfIP).Sessions[2].PDRs[2].PdrInfo
+	pdrInfo := pfcpConn.GetAssociation(smfIP).Sessions[testSEID(pfcpConn.ResourceManager, 2)].PDRs[2].PdrInfo
 	err = CheckSdfFilterEquality(&pdrInfo.SdfFilter[0], fd)
 	if err != nil {
 		t.Error(err.Error())
 	}
 
-	pdrInfo = pfcpConn.GetAssociation(smfIP).Sessions[3].PDRs[2].PdrInfo
+	pdrInfo = pfcpConn.GetAssociation(smfIP).Sessions[testSEID(pfcpConn.ResourceManager, 3)].PDRs[2].PdrInfo
 	err = CheckSdfFilterEquality(&pdrInfo.SdfFilter[0], fd)
 	if err != nil {
 		t.Error(err.Error())
@@ -322,14 +322,14 @@ func TestSdfFilterStoreInvalid(t *testing.T) {
 	pfcpConn, smfIP := PreparePfcpConnection(t)
 	SendDefaulMappingPdrs(t, pfcpConn, smfIP)
 
-	if len(pfcpConn.GetAssociation(smfIP).Sessions[2].PDRs) != 1 {
+	if len(pfcpConn.GetAssociation(smfIP).Sessions[testSEID(pfcpConn.ResourceManager, 2)].PDRs) != 1 {
 		t.Errorf("Session 1, should have already stored 1 PDR")
 	}
 
 	ip1, _ := net.ResolveIPAddr("ip", "1.1.1.1")
 
 	// Request with bad/unsuported SDF
-	seReq1 := message.NewSessionModificationRequest(2, 1,
+	seReq1 := message.NewSessionModificationRequest(testSEID(pfcpConn.ResourceManager, 2), 1,
 		ie.NewNodeIDFQDN("test"),
 		ie.NewFSEID(1, net.ParseIP(smfIP), nil),
 		ie.NewCreatePDR(
@@ -343,13 +343,13 @@ func TestSdfFilterStoreInvalid(t *testing.T) {
 	)
 
 	var err error
-	_, _, err = HandlePfcpSessionModificationRequest(pfcpConn, seReq1, smfIP)
+	_, _, err = handleFrom(HandlePfcpSessionModificationRequest, pfcpConn, seReq1, smfIP)
 	if err != nil {
 		t.Errorf("No error should appear while handling session establishment request. PDR with bad SDF should be skipped?")
 	}
 
 	// Check that session PDR wasn't stored? Now it is, just without SDF.
-	if pfcpConn.GetAssociation(smfIP).Sessions[2].PDRs[2].PdrInfo.SdfFilter != nil {
+	if pfcpConn.GetAssociation(smfIP).Sessions[testSEID(pfcpConn.ResourceManager, 2)].PDRs[2].PdrInfo.SdfFilter != nil {
 		t.Errorf("Bad SDF shouldn't be stored")
 	}
 }
@@ -388,7 +388,7 @@ func TestSeveralSdfFiltersSupport(t *testing.T) {
 		DstPortUpper:    1236}
 
 	// Two alternative filters belong to the same PDR.
-	seReq1 := message.NewSessionModificationRequest(3, 1,
+	seReq1 := message.NewSessionModificationRequest(testSEID(pfcpConn.ResourceManager, 3), 1,
 		ie.NewNodeIDFQDN("test"),
 		ie.NewFSEID(2, net.ParseIP(smfIP), nil),
 		ie.NewCreatePDR(
@@ -403,12 +403,12 @@ func TestSeveralSdfFiltersSupport(t *testing.T) {
 	)
 
 	var err error
-	_, _, err = HandlePfcpSessionModificationRequest(pfcpConn, seReq1, smfIP)
+	_, _, err = handleFrom(HandlePfcpSessionModificationRequest, pfcpConn, seReq1, smfIP)
 	if err != nil {
 		t.Errorf("No error should appear while handling session establishment request. PDR with bad SDF should be skipped?")
 	}
 
-	sdfFilterList := pfcpConn.GetAssociation(smfIP).Sessions[3].PDRs[2].PdrInfo.SdfFilter
+	sdfFilterList := pfcpConn.GetAssociation(smfIP).Sessions[testSEID(pfcpConn.ResourceManager, 3)].PDRs[2].PdrInfo.SdfFilter
 	// Check that session PDR wasn't stored? Now it is, just without SDF.
 	if sdfFilterList == nil || len(sdfFilterList) != 2 {
 		t.Fatal("both SDF filters must be stored")
@@ -443,7 +443,7 @@ func TestFTUPInAssociationSetupResponse(t *testing.T) {
 	)
 
 	// Processing Association Setup Request
-	response, _, err := HandlePfcpAssociationSetupRequest(pfcpConn, asReq, smfIP)
+	response, _, err := handleFrom(HandlePfcpAssociationSetupRequest, pfcpConn, asReq, smfIP)
 	if err != nil {
 		t.Errorf("Error handling Association Setup Request: %s", err)
 	}
@@ -515,7 +515,7 @@ func TestTEIDAllocationInSessionEstablishmentResponse(t *testing.T) {
 	)
 
 	// Processing Session Establishment Request
-	response, _, err := HandlePfcpSessionEstablishmentRequest(pfcpConn, seReq, smfIP)
+	response, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, pfcpConn, seReq, smfIP)
 	if err != nil {
 		t.Errorf("Error handling Session Establishment Request: %s", err)
 	}
@@ -586,7 +586,7 @@ func TestIPAllocationInSessionEstablishmentResponse(t *testing.T) {
 		)
 
 		// Processing Session Establishment Request
-		response, _, err := HandlePfcpSessionEstablishmentRequest(pfcpConn, seReq, smfIP)
+		response, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, pfcpConn, seReq, smfIP)
 		if err != nil {
 			t.Errorf("Error handling Session Establishment Request: %s", err)
 		}
@@ -650,7 +650,7 @@ func TestUEIPInAssociationSetupResponse(t *testing.T) {
 	)
 
 	// Processing Association Setup Request
-	response, _, err := HandlePfcpAssociationSetupRequest(pfcpConn, asReq, smfIP)
+	response, _, err := handleFrom(HandlePfcpAssociationSetupRequest, pfcpConn, asReq, smfIP)
 	if err != nil {
 		t.Errorf("Error handling Association Setup Request: %s", err)
 	}
@@ -681,12 +681,12 @@ func TestHandlePfcpSessionEstablishmentRequestWithURR(t *testing.T) {
 			ie.NewURRID(0xf),
 		),
 	)
-	_, _, err := HandlePfcpSessionEstablishmentRequest(pfcpConn, estReq, smfIP)
+	_, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, pfcpConn, estReq, smfIP)
 	if err != nil {
 		t.Errorf("Error handling session establishment request: %s", err)
 	}
 
-	if _, exists := pfcpConn.GetAssociation(smfIP).Sessions[2].URRs[0xf]; !exists {
+	if _, exists := pfcpConn.GetAssociation(smfIP).Sessions[testSEID(pfcpConn.ResourceManager, 2)].URRs[0xf]; !exists {
 		t.Errorf("URR wasn't stored")
 	}
 }
@@ -702,41 +702,41 @@ func TestHandlePfcpSessionModificationRequestWithURR(t *testing.T) {
 			ie.NewPDRID(0xffff),
 		),
 	)
-	_, _, err := HandlePfcpSessionEstablishmentRequest(pfcpConn, estReq, smfIP)
+	_, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, pfcpConn, estReq, smfIP)
 	if err != nil {
 		t.Errorf("Error handling session establishment request: %s", err)
 	}
 
-	modReq := message.NewSessionModificationRequest(2, 1,
+	modReq := message.NewSessionModificationRequest(testSEID(pfcpConn.ResourceManager, 2), 1,
 		ie.NewCreateURR(
 			ie.NewURRID(0xf),
 		),
 	)
-	_, _, err = HandlePfcpSessionModificationRequest(pfcpConn, modReq, smfIP)
+	_, _, err = handleFrom(HandlePfcpSessionModificationRequest, pfcpConn, modReq, smfIP)
 	if err != nil {
 		t.Errorf("Error handling session modification request: %s", err)
 	}
 
-	if _, exists := pfcpConn.GetAssociation(smfIP).Sessions[2].URRs[0xf]; !exists {
+	if _, exists := pfcpConn.GetAssociation(smfIP).Sessions[testSEID(pfcpConn.ResourceManager, 2)].URRs[0xf]; !exists {
 		t.Errorf("URR wasn't stored")
 	}
 
 	// TODO: add case for UpdateURR
-	// modReq = message.NewSessionModificationRequest(2, 1,
+	// modReq = message.NewSessionModificationRequest(testSEID(pfcpConn.ResourceManager,2), 1,
 	// 	ie.NewUpdateURR(
 	// 		ie.NewURRID(0xf),
 	// 		ie.NewMeasurementMethod(true, true, true),
 	// 	),
 	// )
-	// _, err = HandlePfcpSessionModificationRequest(pfcpConn, modReq, smfIP)
+	// _, err = handleFrom(HandlePfcpSessionModificationRequest, pfcpConn, modReq, smfIP)
 	// if err != nil {
 	// 	t.Errorf("Error handling session modification request: %s", err)
 	// }
-	// if pfcpConn.GetAssociation(smfIP).Sessions[2].URRs[0xf].UrrInfo.MeasurementMethod != ?  {
+	// if pfcpConn.GetAssociation(smfIP).Sessions[testSEID(pfcpConn.ResourceManager,2)].URRs[0xf].UrrInfo.MeasurementMethod != ?  {
 	// 	t.Errorf("URR wasn't updated")
 	// }
 
-	modReq = message.NewSessionModificationRequest(2, 1,
+	modReq = message.NewSessionModificationRequest(testSEID(pfcpConn.ResourceManager, 2), 1,
 		ie.NewRemoveURR(
 			ie.NewURRID(0xf),
 		),
@@ -744,7 +744,7 @@ func TestHandlePfcpSessionModificationRequestWithURR(t *testing.T) {
 
 	ebpfMock.urr.UplinkVolume = 1234
 	ebpfMock.urr.DownlinkVolume = 5678
-	msg, _, err := HandlePfcpSessionModificationRequest(pfcpConn, modReq, smfIP)
+	msg, _, err := handleFrom(HandlePfcpSessionModificationRequest, pfcpConn, modReq, smfIP)
 	if err != nil {
 		t.Errorf("Error handling session modification request: %s", err)
 	}
@@ -788,7 +788,7 @@ func TestHandlePfcpSessionModificationRequestWithURR(t *testing.T) {
 		t.Errorf("TotalVolume equals %d", vol.TotalVolume)
 	}
 
-	if _, exists := pfcpConn.GetAssociation(smfIP).Sessions[2].URRs[0xf]; exists {
+	if _, exists := pfcpConn.GetAssociation(smfIP).Sessions[testSEID(pfcpConn.ResourceManager, 2)].URRs[0xf]; exists {
 		t.Errorf("URR wasn't removed")
 	}
 }
@@ -808,15 +808,15 @@ func TestHandlePfcpSessionDeletionRequestWithURR(t *testing.T) {
 			ie.NewURRID(0xf),
 		),
 	)
-	_, _, err := HandlePfcpSessionEstablishmentRequest(pfcpConn, estReq, smfIP)
+	_, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, pfcpConn, estReq, smfIP)
 	if err != nil {
 		t.Errorf("Error handling session establishment request: %s", err)
 	}
 
 	ebpfMock.urr.UplinkVolume = 100
 	ebpfMock.urr.DownlinkVolume = 200
-	delReq := message.NewSessionDeletionRequest(2, 1)
-	msg, _, err := HandlePfcpSessionDeletionRequest(pfcpConn, delReq, smfIP)
+	delReq := message.NewSessionDeletionRequest(testSEID(pfcpConn.ResourceManager, 2), 1)
+	msg, _, err := handleFrom(HandlePfcpSessionDeletionRequest, pfcpConn, delReq, smfIP)
 	if err != nil {
 		t.Errorf("Error handling session deletion request: %s", err)
 	}
@@ -882,7 +882,7 @@ func TestHandlePfcpSessionEstablishmentRequestWithNotAllowedAPN(t *testing.T) {
 				),
 			),
 		)
-		msg, _, err := HandlePfcpSessionEstablishmentRequest(pfcpConn, estReq, smfIP)
+		msg, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, pfcpConn, estReq, smfIP)
 		if err != nil {
 			t.Errorf("Error handling session establishment request: %s", err)
 		}
@@ -910,7 +910,7 @@ func TestHandlePfcpSessionEstablishmentRequestWithNotAllowedAPN(t *testing.T) {
 				),
 			),
 		)
-		msg, _, err := HandlePfcpSessionEstablishmentRequest(pfcpConn, estReqWithAllowed, smfIP)
+		msg, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, pfcpConn, estReqWithAllowed, smfIP)
 		if err != nil {
 			t.Errorf("Error handling session establishment request: %s", err)
 		}
@@ -953,7 +953,7 @@ func TestHandlePfcpSessionEstablishmentRequestWithTrace(t *testing.T) {
 		),
 		ie.NewVendorSpecificIE(32769, 2011, []byte{0x52, 0x50, 0x03, 0x00, 0x00, 0x00, 0x20, 0xf3}),
 	)
-	_, _, err = HandlePfcpSessionEstablishmentRequest(pfcpConn, estReq, smfIP)
+	_, _, err = handleFrom(HandlePfcpSessionEstablishmentRequest, pfcpConn, estReq, smfIP)
 	if err != nil {
 		t.Errorf("Error handling session establishment request: %s", err.Error())
 	}
@@ -976,7 +976,7 @@ func TestHandlePfcpSessionEstablishmentRequestWithTrace(t *testing.T) {
 	}
 	fields.PDI = ie.NewPDI(ie.NewSourceInterface(ie.SrcInterfaceCore), ie.NewNetworkInstance("internet1"), ie.NewUEIPAddress(6, "1.2.3.5", "", 0, 0))
 	estReq.CreatePDR[0] = fields.IE()
-	_, _, err = HandlePfcpSessionEstablishmentRequest(pfcpConn, estReq, smfIP)
+	_, _, err = handleFrom(HandlePfcpSessionEstablishmentRequest, pfcpConn, estReq, smfIP)
 	if err != nil {
 		t.Errorf("Error handling session establishment request: %s", err.Error())
 	}

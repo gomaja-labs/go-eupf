@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/netip"
 	"time"
 
 	"github.com/gomaja-labs/go-pfcp/ie"
@@ -154,20 +153,6 @@ func (conn *PfcpConnection) prepareAssociationReleaseLocked(assoc *NodeAssociati
 	return conn.prepareReleaseUnderLocks(assoc, now, trace)
 }
 
-// The association registry stores literal addresses. Never invoke a DNS
-// resolver under the release locks.
-func (assoc *NodeAssociation) releasePeer() (*net.UDPAddr, error) {
-	endpoint := assoc.endpoint
-	if endpoint == "" {
-		endpoint = net.JoinHostPort(assoc.Addr, "8805")
-	}
-	peer, err := netip.ParseAddrPort(endpoint)
-	if err != nil {
-		return nil, err
-	}
-	return net.UDPAddrFromAddrPort(peer), nil
-}
-
 // Both stateMu and transport.mu protect admission and its release metadata.
 func (conn *PfcpConnection) prepareReleaseUnderLocks(assoc *NodeAssociation, now time.Time, trace bool) (*admittedRequest, error) {
 	if associationEPFAR(assoc) || assoc.enhancedRelease != 0 {
@@ -191,12 +176,9 @@ func (conn *PfcpConnection) prepareReleaseUnderLocks(assoc *NodeAssociation, now
 	// The association stays established after Update completion. Only CP Release
 	// or expiry of this advertised period starts cleanup (6.2.7.3.1 / 6.2.8).
 	request := message.NewAssociationUpdateRequest(0, conn.profile.NodeID(conn.nodeId), ie.NewPFCPAssociationReleaseRequest(true, false), ie.NewGracefulReleasePeriod(period))
-	peer, err := assoc.releasePeer()
-	if err != nil {
-		return nil, err
-	}
+	peer := assoc.peer()
 	socket := conn.socket()
-	_, err = conn.prepareRequestLocked(request, peer, trace, socket, assoc.Addr, assoc, 0)
+	_, err := conn.prepareRequestLocked(request, peer, trace, socket, assoc.Addr, assoc, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -267,6 +249,7 @@ func (conn *PfcpConnection) beginAssociationCleanupLocked(assoc *NodeAssociation
 		return
 	}
 	assoc.cleaning = true // Admission stops before the Release Response.
+	conn.forgetPeer(assoc.ID)
 	assoc.cleanupNext = now
 	for id := range assoc.Sessions {
 		conn.moveSessionLocked(assoc, assoc, id, true)
@@ -297,7 +280,6 @@ func (conn *PfcpConnection) finishAssociationCleanupLocked(assoc *NodeAssociatio
 			break
 		}
 	}
-	conn.forgetPeer(assoc.ID)
 	if len(conn.NodeAssociations) == 0 {
 		conn.releasing = false
 	}

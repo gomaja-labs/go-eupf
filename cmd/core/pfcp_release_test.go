@@ -193,7 +193,7 @@ func TestHeartbeatCompletionKeepsSharedAddressNodeContextsSeparate(t *testing.T)
 	node := identityPeer(t, "127.0.0.93", 8805)
 	for _, id := range []string{"first.example", "second.example"} {
 		assoc := NewNodeAssociation(id, "127.0.0.93")
-		assoc.endpoint = node.LocalAddr().String()
+		assoc.endpoint = node.LocalAddr().(*net.UDPAddr).AddrPort()
 		conn.NodeAssociations[id] = assoc
 	}
 	conn.heartbeatTimeout = time.Second
@@ -204,7 +204,7 @@ func TestHeartbeatCompletionKeepsSharedAddressNodeContextsSeparate(t *testing.T)
 		conn.Handle(protocolWire(t, response), node.LocalAddr().(*net.UDPAddr))
 	}
 	for _, assoc := range conn.NodeAssociations {
-		if assoc.heartbeatInFlight || assoc.RecoveryTimestamp.IsZero() {
+		if assoc.heartbeatInFlight || assoc.recoveryStamp(assoc.Addr).IsZero() {
 			t.Fatal("matched heartbeat lost its Node ID context at a shared address")
 		}
 	}

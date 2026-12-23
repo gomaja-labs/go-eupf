@@ -29,7 +29,7 @@ func TestInvalidRulesRejectEstablishment(t *testing.T) {
 			association := NewNodeAssociation("synthetic.example", "127.0.0.2")
 			conn.NodeAssociations[association.Addr] = association
 			request := message.NewSessionEstablishmentRequest(0, 1, ie.NewNodeIDFQDN("synthetic.example"), ie.NewFSEID(100, net.ParseIP("127.0.0.2"), nil), tt.rule)
-			reply, _, err := HandlePfcpSessionEstablishmentRequest(conn, request, association.Addr)
+			reply, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, conn, request, association.Addr)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -78,7 +78,7 @@ func TestInvalidRulesPreserveModification(t *testing.T) {
 			session.NewFar(9, 2, ebpf.FarInfo{Action: 2})
 			association.Sessions[2] = session
 			wantPDR, wantFAR := session.PDRs[7], session.FARs[9]
-			reply, _, err := HandlePfcpSessionModificationRequest(conn, message.NewSessionModificationRequest(2, 1, tt.rule), association.Addr)
+			reply, _, err := handleFrom(HandlePfcpSessionModificationRequest, conn, message.NewSessionModificationRequest(2, 1, tt.rule), association.Addr)
 			if err != nil {
 				t.Fatal(err)
 			}

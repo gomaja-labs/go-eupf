@@ -21,7 +21,7 @@ func TestHandoverContainerDeletionSurvivesPDRTransactions(t *testing.T) {
 	req := message.NewSessionEstablishmentRequest(0, 2, ie.NewNodeIDFQDN("synthetic.example"), ie.NewFSEID(77, net.IPv4(127, 0, 0, 1), nil),
 		ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(2), ie.NewForwardingParameters(ie.NewDestinationInterface(1), ie.NewOuterHeaderCreation(0x100, 200, "127.0.0.30", "", 0, 0, 0))),
 		ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(1), ie.NewPDI(ie.NewSourceInterface(0), ie.NewFTEID(5, 0, nil, nil, 0), ie.NewQFI(9)), ie.New(ie.OuterHeaderRemoval, []byte{0, 0xff}), ie.NewFARID(1)))
-	reply, _, err := HandlePfcpSessionEstablishmentRequest(conn, req, "127.0.0.1")
+	reply, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, conn, req, "127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestHandoverContainerDeletionSurvivesPDRTransactions(t *testing.T) {
 		if index == 3 {
 			updates = append(updates, ie.NewUpdateFAR(ie.NewFARID(1), ie.NewApplyAction(1)))
 		}
-		reply, _, err = HandlePfcpSessionModificationRequest(conn, message.NewSessionModificationRequest(seid.SEID, uint32(index+3), updates...), "127.0.0.1")
+		reply, _, err = handleFrom(HandlePfcpSessionModificationRequest, conn, message.NewSessionModificationRequest(seid.SEID, uint32(index+3), updates...), "127.0.0.1")
 		if err != nil {
 			t.Fatal(err)
 		}

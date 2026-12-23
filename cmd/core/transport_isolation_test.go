@@ -25,17 +25,7 @@ func isolationSocket(t *testing.T, ip string) *net.UDPConn {
 
 func isolationRead(t *testing.T, c *net.UDPConn, wait time.Duration) message.Message {
 	t.Helper()
-	_ = c.SetReadDeadline(time.Now().Add(wait))
-	buf := make([]byte, 65535)
-	n, _, err := c.ReadFromUDP(buf)
-	if err != nil {
-		return nil
-	}
-	m, err := message.Parse(buf[:n])
-	if err != nil {
-		t.Fatal(err)
-	}
-	return m
+	return pipelineRead(t, c, wait)
 }
 
 func isolationDrain(c *net.UDPConn) {
@@ -221,7 +211,7 @@ func TestBundlingRequiresAssociationFeatures(t *testing.T) {
 				conn.GetAssociation("127.0.0.1").UPFeatures = nil
 			}
 			calls := 0
-			conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeSessionDeletionRequest: func(_ *PfcpConnection, m message.Message, _ string) (message.Message, bool, error) {
+			conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeSessionDeletionRequest: func(_ *PfcpConnection, m message.Message, _ RequestContext) (message.Message, bool, error) {
 				calls++
 				return message.NewSessionDeletionResponse(m.SEID(), m.Sequence(), ie.NewCause(1)), false, nil
 			}}
@@ -262,7 +252,7 @@ func TestBundledRetransmissionReplaysStandalone(t *testing.T) {
 	src := transactionPeer(t)
 	associationSetup(t, conn, "127.0.0.1", 1, ie.NewCPFunctionFeatures(0x10))
 	calls := 0
-	conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeSessionDeletionRequest: func(_ *PfcpConnection, m message.Message, _ string) (message.Message, bool, error) {
+	conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeSessionDeletionRequest: func(_ *PfcpConnection, m message.Message, _ RequestContext) (message.Message, bool, error) {
 		calls++
 		return message.NewSessionDeletionResponse(m.SEID(), m.Sequence(), ie.NewCause(1)), false, nil
 	}}
@@ -288,7 +278,7 @@ func TestBundlingUsesStandardFeatureOctets(t *testing.T) {
 	associationSetup(t, conn, "127.0.0.1", 1, ie.NewCPFunctionFeatures(0x10))
 	peer := transactionPeer(t)
 	calls := 0
-	conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeSessionDeletionRequest: func(_ *PfcpConnection, m message.Message, _ string) (message.Message, bool, error) {
+	conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeSessionDeletionRequest: func(_ *PfcpConnection, m message.Message, _ RequestContext) (message.Message, bool, error) {
 		calls++
 		return message.NewSessionDeletionResponse(m.SEID(), m.Sequence(), ie.NewCause(1)), false, nil
 	}}
@@ -317,7 +307,7 @@ func TestBundlingRejectsUnrelatedFeatureBits(t *testing.T) {
 			conn.GetAssociation("127.0.0.1").CPFeatures = features
 			peer := transactionPeer(t)
 			calls := 0
-			conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeSessionDeletionRequest: func(_ *PfcpConnection, m message.Message, _ string) (message.Message, bool, error) {
+			conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeSessionDeletionRequest: func(_ *PfcpConnection, m message.Message, _ RequestContext) (message.Message, bool, error) {
 				calls++
 				return message.NewSessionDeletionResponse(m.SEID(), m.Sequence(), ie.NewCause(1)), false, nil
 			}}

@@ -18,11 +18,12 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-type PfcpFunc func(conn *PfcpConnection, msg message.Message, addr string) (message.Message, bool, error)
+type PfcpFunc func(conn *PfcpConnection, msg message.Message, ctx RequestContext) (message.Message, bool, error)
 
 type PfcpHandlerMap map[uint8]PfcpFunc
 
-func (handlerMap PfcpHandlerMap) Handle(conn *PfcpConnection, buf []byte, addr *net.UDPAddr, local netip.AddrPort) error {
+func (handlerMap PfcpHandlerMap) Handle(conn *PfcpConnection, buf []byte, addr *net.UDPAddr, ctx RequestContext) error {
+	ctx.peer = netip.AddrPortFrom(addr.AddrPort().Addr().Unmap(), addr.AddrPort().Port())
 	log.Debug().Msgf("Handling PFCP message from %s", addr)
 	bundled := len(buf) > 0 && buf[0]>>5 == 1 && buf[0]&4 != 0
 
@@ -48,7 +49,7 @@ func (handlerMap PfcpHandlerMap) Handle(conn *PfcpConnection, buf []byte, addr *
 				continue
 			}
 			if h := failure.Header; h != nil && !h.IsRequest() {
-				conn.failResponse(h.Type, h.Sequence(), addr, failure.Err)
+				conn.failResponse(ctx, h.Type, h.Sequence(), addr, failure.Err)
 			}
 			var version *message.UnsupportedVersionError
 			var decode *ie.DecodeError
@@ -56,7 +57,7 @@ func (handlerMap PfcpHandlerMap) Handle(conn *PfcpConnection, buf []byte, addr *
 			switch {
 			case errors.As(failure.Err, &version):
 				// TS 29.244 V20.2.0 clauses 7.6.2 and 7.4.4.7.
-				if err := conn.SendMessage(message.NewVersionNotSupportedResponse(version.Header.Sequence()), addr); err != nil {
+				if err := conn.sendErrorResponse(ctx, message.NewVersionNotSupportedResponse(version.Header.Sequence())); err != nil {
 					results = append(results, err)
 				}
 			case failure.Header != nil && errors.As(failure.Err, &length) && failure.Header.IsRequest():
@@ -73,7 +74,7 @@ func (handlerMap PfcpHandlerMap) Handle(conn *PfcpConnection, buf []byte, addr *
 				response := conn.errorResponse(failure.Header.Type+1, seid, failure.Header.Sequence(), ie.CauseInvalidLength, nil)
 				conn.stateMu.RUnlock()
 				if response != nil {
-					if err := conn.SendMessage(response, addr); err != nil {
+					if err := conn.sendErrorResponse(ctx, response); err != nil {
 						results = append(results, err)
 					}
 				}
@@ -87,7 +88,7 @@ func (handlerMap PfcpHandlerMap) Handle(conn *PfcpConnection, buf []byte, addr *
 				response := conn.errorResponse(failure.Header.Type+1, conn.peerSessionSEID(failure.Header.SEID, conn.sessionOwnerID(failure.Header.SEID)), failure.Header.Sequence(), ie.CauseInvalidLength, offending)
 				conn.stateMu.RUnlock()
 				if response != nil {
-					if err := conn.SendMessage(response, addr); err != nil {
+					if err := conn.sendErrorResponse(ctx, response); err != nil {
 						results = append(results, err)
 					}
 				}
@@ -121,7 +122,7 @@ func (handlerMap PfcpHandlerMap) Handle(conn *PfcpConnection, buf []byte, addr *
 		if bundled && !conn.supportsBundle(contexts[i]) {
 			continue
 		}
-		if err := handlerMap.handleMessage(conn, incomingMsg, buf, addr, local, contexts[i]); err != nil {
+		if err := handlerMap.handleMessage(conn, incomingMsg, buf, addr, ctx, contexts[i]); err != nil {
 			results = append(results, err)
 		}
 		conn.serviceInactivityRequest(incomingMsg)
@@ -129,7 +130,7 @@ func (handlerMap PfcpHandlerMap) Handle(conn *PfcpConnection, buf []byte, addr *
 	return errors.Join(results...)
 }
 
-func (handlerMap PfcpHandlerMap) handleMessage(conn *PfcpConnection, incomingMsg message.Message, buf []byte, addr *net.UDPAddr, local netip.AddrPort, contexts ...*NodeAssociation) error {
+func (handlerMap PfcpHandlerMap) handleMessage(conn *PfcpConnection, incomingMsg message.Message, buf []byte, addr *net.UDPAddr, ctx RequestContext, bound *NodeAssociation) error {
 	handler, ok := handlerMap[incomingMsg.MessageType()]
 	var digest [32]byte
 	if ok && incomingMsg.IsRequest() {
@@ -139,14 +140,19 @@ func (handlerMap PfcpHandlerMap) handleMessage(conn *PfcpConnection, incomingMsg
 			return err
 		}
 	}
-	key := requestKey{peer: addr.String(), sequence: incomingMsg.Sequence(), typ: incomingMsg.MessageType()}
+	ctx.replayKey = requestKey{peer: ctx.peer.String(), sequence: incomingMsg.Sequence(), typ: incomingMsg.MessageType(), digest: digest}
+	key := ctx.replayKey
 	startTime := time.Now()
 	conn.stateMu.Lock()
+	if !ctx.currentSocket(conn) {
+		conn.stateMu.Unlock()
+		return net.ErrClosed
+	}
 	// Match and complete under one state lock so a concurrent local release
 	// cannot miss the report. TS 29.244 V20.2.0 clauses 6.4 and 7.6.5.
 	var completed *pendingRequest
 	if !incomingMsg.IsRequest() {
-		completed = conn.takeResponse(incomingMsg.MessageType(), incomingMsg.Sequence(), addr)
+		completed = conn.takeResponse(incomingMsg.MessageType(), incomingMsg.Sequence(), addr, incomingMsg)
 		if completed == nil {
 			conn.stateMu.Unlock()
 			return nil
@@ -197,15 +203,21 @@ func (handlerMap PfcpHandlerMap) handleMessage(conn *PfcpConnection, incomingMsg
 		}
 	}
 
-	assoc := conn.associationForMessage(incomingMsg, addr.IP.String())
-	var bound *NodeAssociation
-	if len(contexts) > 0 && contexts[0] != nil && activeAssociation(conn.associationByID(contexts[0].ID)) == contexts[0] {
-		bound = contexts[0]
+	ctx.bind(conn, incomingMsg, bound)
+	if completed != nil && completed.nodeAssociation != nil && completed.typ != message.MsgTypeAssociationSetupRequest {
+		ctx.association = completed.nodeAssociation
+		ctx.nodeID = ctx.association.ID
 	}
-	if assoc == nil {
-		assoc = bound
+	assoc := ctx.association
+	if handlerErr == nil {
+		handlerErr = ctx.validatePeer(conn, incomingMsg)
+		if handlerErr == nil && futureRecovery(incomingMsg, startTime) {
+			handlerErr = errors.New("PFCP Recovery Time Stamp exceeds clock skew limit")
+		}
+		if handlerErr != nil && incomingMsg.IsRequest() {
+			outgoing = conn.errorResponse(incomingMsg.MessageType()+1, conn.peerSEID(incomingMsg, ""), incomingMsg.Sequence(), ie.CauseRequestRejected, nil)
+		}
 	}
-	entity := conn.incomingEntity(incomingMsg, addr.IP.String())
 	// Stateless Heartbeat and Release always bypass capacity (6.2.2.2,
 	// 6.2.8.3 NOTE). Replays are checked before session lookup: Deletion may
 	// already have removed its context. No new unassociated outcome is cached.
@@ -214,21 +226,20 @@ func (handlerMap PfcpHandlerMap) handleMessage(conn *PfcpConnection, incomingMsg
 	if assoc != nil {
 		owner = assoc.ID
 	}
-	if setup, ok := incomingMsg.(*message.AssociationSetupRequest); ok {
-		value, _ := setup.NodeID.NodeID()
-		owner = nodeIDText(value)
+	if _, ok := incomingMsg.(*message.AssociationSetupRequest); ok {
+		owner = ctx.nodeID
 	}
 	if cacheable {
-		wire, found, err := conn.cachedReply(key, digest, owner)
+		entry, found, err := conn.cachedReply(key, digest, owner)
+		ctx.replayEntry = entry
 		if found {
-			conn.stateMu.Unlock()
-			if err != nil {
+			if err != nil || entry.wire == nil {
+				conn.stateMu.Unlock()
 				return err
 			}
-			if wire == nil {
-				return nil
-			}
-			return conn.sendEncoded(wire, incomingMsg.MessageType()+1, addr, false)
+			wire := entry.wire
+			conn.stateMu.Unlock()
+			return conn.sendResponse(ctx, wire, incomingMsg.MessageType()+1, false)
 		}
 	}
 	if handlerErr == nil && incomingMsg.IsRequest() {
@@ -241,25 +252,29 @@ func (handlerMap PfcpHandlerMap) handleMessage(conn *PfcpConnection, incomingMsg
 		}
 	}
 	if handlerErr == nil {
-		handlerIdentity := addr.IP.String()
-		if assoc != nil && incomingMsg.MessageType() != message.MsgTypeHeartbeatRequest {
-			handlerIdentity = assoc.ID
-		}
-		if completed != nil && completed.typ == message.MsgTypeHeartbeatRequest && completed.nodeAssociation != nil {
-			handlerIdentity = completed.nodeAssociation.ID
-		}
-		outgoing, trace, handlerErr = handler(conn, incomingMsg, handlerIdentity)
+		outgoing, trace, handlerErr = handler(conn, incomingMsg, ctx)
 		if handlerErr == nil {
 			conn.rememberSessionEntity(incomingMsg, outgoing, addr.IP.String())
 		}
 	}
 
+	if mod, ok := outgoing.(*message.SessionModificationResponse); ok && assoc != nil {
+		if cause, err := mod.Cause.Cause(); err == nil && cause == ie.CauseRequestAccepted {
+			ctx.entity = assoc.sessionEntities[incomingMsg.SEID()]
+		}
+	}
 	waiting, deferred := outgoing.(*usageResponse)
+	if deferred && incomingMsg.MessageType() == message.MsgTypeSessionModificationRequest {
+		ctx.entity = assoc.sessionEntities[incomingMsg.SEID()]
+	}
 	var wire []byte
 	if outgoing != nil && !deferred {
 		wire = make([]byte, outgoing.MarshalLen())
 		if err := outgoing.MarshalTo(wire); err != nil {
 			handlerErr = errors.Join(handlerErr, err)
+			if ctx.replayEntry != nil {
+				ctx.replayEntry.delivery.recordLoss("response encoding failed")
+			}
 			fallback := conn.errorResponse(outgoing.MessageType(), outgoing.SEID(), outgoing.Sequence(), ie.CauseSystemFailure, nil)
 			wire = nil
 			if fallback != nil {
@@ -272,19 +287,19 @@ func (handlerMap PfcpHandlerMap) handleMessage(conn *PfcpConnection, incomingMsg
 		}
 	}
 	if cacheable {
-		current := conn.associationForMessage(incomingMsg, addr.IP.String())
-		if current == nil {
-			current = assoc
+		current := assoc
+		if incomingMsg.MessageType() == message.MsgTypeAssociationSetupRequest {
+			current = conn.associationForMessage(incomingMsg, addr.IP.String())
 		}
 		if current != nil && activeAssociation(conn.associationByID(current.ID)) == current {
 			if deferred {
-				key.digest = digest
-				conn.deferReply(key, entity, waiting)
+				ctx.replayEntry = conn.deferReply(ctx, waiting)
 			} else {
-				conn.cacheReply(key, digest, wire, entity, current.ID)
+				conn.cacheReply(key, digest, wire, ctx.entity, current.ID)
 			}
 		} else {
 			conn.discardReply(key, digest)
+			ctx.replayEntry = nil
 		}
 	}
 
@@ -307,17 +322,15 @@ func (handlerMap PfcpHandlerMap) handleMessage(conn *PfcpConnection, incomingMsg
 		conn.flushReportRetries()
 	}
 	if trace && IsMessageTraceable(incomingMsg.MessageType()) {
-		conn.traceMessageAtLocal(buf, addr, local, true)
+		conn.traceMessageAtLocal(buf, addr, ctx.socket.LocalAddr().(*net.UDPAddr).AddrPort(), true)
 	}
 	UpfMessageRxLatency.WithLabelValues(incomingMsg.MessageTypeName()).Observe(time.Since(startTime).Seconds())
 	if deferred {
-		copied := *addr
-		copied.IP = append(net.IP(nil), addr.IP...)
-		go conn.completeUsageResponse(waiting, key, &copied, trace, startTime)
+		go conn.completeUsageResponse(waiting, ctx, trace, startTime)
 		return handlerErr
 	}
 	if wire != nil {
-		handlerErr = errors.Join(handlerErr, conn.sendEncoded(wire, outgoing.MessageType(), addr, trace))
+		handlerErr = errors.Join(handlerErr, conn.sendResponse(ctx, wire, outgoing.MessageType(), trace))
 	}
 	return handlerErr
 }
@@ -360,42 +373,38 @@ func setBit(n uint8, pos uint) uint8 {
 
 // Association procedures run under the connection state lock in dispatch.
 // TS 29.244 V20.2.0 clauses 6.2.6, 6.2.7 and 6.2.8.
-func HandlePfcpAssociationUpdateResponse(_ *PfcpConnection, _ message.Message, _ string) (message.Message, bool, error) {
+func HandlePfcpAssociationUpdateResponse(_ *PfcpConnection, _ message.Message, _ RequestContext) (message.Message, bool, error) {
 	return nil, false, nil
 }
-func HandlePfcpAssociationReleaseRequest(conn *PfcpConnection, msg message.Message, addr string) (message.Message, bool, error) {
+func HandlePfcpAssociationReleaseRequest(conn *PfcpConnection, msg message.Message, ctx RequestContext) (message.Message, bool, error) {
 	request := msg.(*message.AssociationReleaseRequest)
 	// Clause 6.2.8.3: the UP function always accepts Release, including a retry
 	// after the association has already gone. The response identifies this UPF.
 	if failure := validateIncomingRequest(request); failure != nil {
 		return conn.errorResponse(message.MsgTypeAssociationReleaseResponse, 0, request.Sequence(), failure.cause, ie.NewOffendingIE(failure.offending)), true, failure
 	}
-	node, _ := request.NodeID.NodeID()
 	for peer, assoc := range conn.NodeAssociations {
-		if assoc.ID == nodeIDText(node) {
+		if assoc.ID == ctx.nodeID {
 			conn.deleteAssociation(peer)
 		}
 	}
 	return message.NewAssociationReleaseResponse(request.Sequence(), conn.profile.NodeID(conn.nodeId), ie.NewCause(ie.CauseRequestAccepted)), true, nil
 }
-func HandlePfcpAssociationSetupRequest(conn *PfcpConnection, msg message.Message, addr string) (message.Message, bool, error) {
+func HandlePfcpAssociationSetupRequest(conn *PfcpConnection, msg message.Message, ctx RequestContext) (message.Message, bool, error) {
 	request := msg.(*message.AssociationSetupRequest)
 	// TS 29.244 V20.2.0 table 7.4.4.2-1 and clause 8.2.1: local
 	// shutdown has no resources for a new association (Cause 75).
 	if conn.ResourceManager.ShuttingDown() || conn.releasing || conn.terminalError != nil {
 		return conn.errorResponse(message.MsgTypeAssociationSetupResponse, 0, request.Sequence(), ie.CauseNoResourcesAvailable, nil), true, errors.New("PFCP connection releasing")
 	}
-	if value, err := request.NodeID.NodeID(); err == nil {
-		if old := conn.associationByID(nodeIDText(value)); old != nil && old.releasing() {
-			return conn.errorResponse(message.MsgTypeAssociationSetupResponse, 0, request.Sequence(), ie.CauseNoResourcesAvailable, nil), true, errors.New("PFCP association releasing")
-		}
+	if old := conn.associationByID(ctx.nodeID); old != nil && old.releasing() {
+		return conn.errorResponse(message.MsgTypeAssociationSetupResponse, 0, request.Sequence(), ie.CauseNoResourcesAvailable, nil), true, errors.New("PFCP association releasing")
 	}
 	if failure := validateIncomingRequest(request); failure != nil {
 		return conn.errorResponse(message.MsgTypeAssociationSetupResponse, 0, request.Sequence(), failure.cause, ie.NewOffendingIE(failure.offending)), true, failure
 	}
 	printAssociationSetupRequest(request)
-	node, _ := request.NodeID.NodeID()
-	retained, err := conn.replaceAssociation(nodeIDText(node), addr, request.PFCPSessionRetentionInformation, request.CPFunctionFeatures)
+	retained, err := conn.replaceAssociation(ctx.nodeID, ctx.peer.Addr(), request.PFCPSessionRetentionInformation, request.CPFunctionFeatures)
 	if err != nil {
 		if errors.Is(err, errTransactionCapacity) {
 			return conn.errorResponse(message.MsgTypeAssociationSetupResponse, 0, request.Sequence(), ie.CauseNoResourcesAvailable, nil), true, err
@@ -409,17 +418,16 @@ func HandlePfcpAssociationSetupRequest(conn *PfcpConnection, msg message.Message
 	}
 	return message.NewAssociationSetupResponse(request.Sequence(), ies...), true, nil
 }
-func HandlePfcpAssociationUpdateRequest(conn *PfcpConnection, msg message.Message, addr string) (message.Message, bool, error) {
+func HandlePfcpAssociationUpdateRequest(conn *PfcpConnection, msg message.Message, ctx RequestContext) (message.Message, bool, error) {
 	request := msg.(*message.AssociationUpdateRequest)
 	if failure := validateIncomingRequest(request); failure != nil {
 		return conn.errorResponse(message.MsgTypeAssociationUpdateResponse, 0, request.Sequence(), failure.cause, ie.NewOffendingIE(failure.offending)), true, failure
 	}
 	printAssociationUpdateRequest(request)
-	node, _ := request.NodeID.NodeID()
-	assoc := conn.associationByID(nodeIDText(node))
+	assoc := conn.associationByID(ctx.nodeID)
 	cause := ie.CauseRequestAccepted
 	var features []byte
-	if activeAssociation(assoc) == nil || assoc.ID != nodeIDText(node) {
+	if activeAssociation(assoc) == nil || assoc.ID != ctx.nodeID {
 		cause = ie.CauseNoEstablishedPFCPAssociation
 	} else {
 		features = assoc.CPFeatures
@@ -462,13 +470,7 @@ func newIeNodeID(nodeID string) *ie.IE {
 	}
 	return ie.NewNodeIDFQDN(nodeID)
 }
-func nodeIDText(value ie.NodeIDValue) string {
-	if value.Address.IsValid() {
-		return value.Address.String()
-	}
-	return value.FQDN
-}
-func HandlePfcpAssociationSetupResponse(conn *PfcpConnection, msg message.Message, addr string) (message.Message, bool, error) {
+func HandlePfcpAssociationSetupResponse(conn *PfcpConnection, msg message.Message, ctx RequestContext) (message.Message, bool, error) {
 	response := msg.(*message.AssociationSetupResponse)
 	if conn.ResourceManager.ShuttingDown() || conn.releasing {
 		return nil, false, errors.New("association setup canceled during release")
@@ -480,19 +482,18 @@ func HandlePfcpAssociationSetupResponse(conn *PfcpConnection, msg message.Messag
 	if failure := requireIEs(requiredIE{ie.NodeID, response.NodeID}, requiredIE{ie.RecoveryTimeStamp, response.RecoveryTimeStamp}); failure != nil {
 		return nil, true, failure
 	}
-	node, _ := response.NodeID.NodeID()
 	// CP Function Features is conditional only if optional features are supported
 	// (Table 7.4.4.2-1); its absence is valid. Setup timestamps are ignored for
 	// restart detection: TS 23.527 V20.0.0 clause 4.2.
 	// TS 29.244 V20.2.0 clause 6.2.6.3: a Setup Response does not
 	// invoke the CP-initiated replacement procedure of clause 6.2.6.2.2.
-	if existing := conn.associationByID(nodeIDText(node)); existing != nil {
+	if existing := conn.associationByID(ctx.nodeID); existing != nil {
 		if features, e := response.CPFunctionFeatures.CPFunctionFeatures(); e == nil {
 			existing.CPFeatures = append([]byte(nil), features...)
 		}
 		return nil, true, nil
 	}
-	_, err = conn.replaceAssociation(nodeIDText(node), addr, nil, response.CPFunctionFeatures)
+	_, err = conn.replaceAssociation(ctx.nodeID, ctx.peer.Addr(), nil, response.CPFunctionFeatures)
 	return nil, true, err
 }
 
@@ -551,8 +552,8 @@ func requireIEsError(fields ...requiredIE) error {
 	return nil
 }
 
-func HandlePfcpVersionNotSupportedResponse(_ *PfcpConnection, msg message.Message, addr string) (message.Message, bool, error) {
-	return nil, true, fmt.Errorf("PFCP peer %s rejected the protocol version (highest supported %d)", addr, msg.Version())
+func HandlePfcpVersionNotSupportedResponse(_ *PfcpConnection, msg message.Message, ctx RequestContext) (message.Message, bool, error) {
+	return nil, true, fmt.Errorf("PFCP peer %s rejected the protocol version (highest supported %d)", ctx.peer, msg.Version())
 }
 
 // Negotiation belongs to this association's own Setup/Update exchange, including

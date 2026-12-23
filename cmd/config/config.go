@@ -32,7 +32,7 @@ var (
 	commonConfigPathName = "./config.yml"
 	pccConfigPathName    = "./pcc.yaml"
 	validate             *validator.Validate
-	commonConfigV        = viper.New()
+	commonConfigV        = newCommonConfig()
 	configMu             sync.Mutex
 	// RFC 9110 section 11.2: token68 excludes whitespace and control bytes.
 	apiTokenRegex  = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
@@ -76,7 +76,14 @@ type Qer struct {
 
 const DefaultMinUEIPv6PrefixLength = 48
 
+type PFCPPeerConfig struct {
+	NodeID    string   `mapstructure:"node_id" json:"node_id" yaml:"node_id"`
+	Addresses []string `mapstructure:"addresses" json:"addresses" yaml:"addresses"`
+}
+
 type UpfConfig struct {
+	PfcpPeers []PFCPPeerConfig `mapstructure:"pfcp_peers" json:"pfcp_peers"`
+
 	MinUEIPv6PrefixLength     int      `mapstructure:"min_ue_ipv6_prefix_length" json:"min_ue_ipv6_prefix_length" validate:"min=0,max=128"`
 	BufferPackets             uint32   `mapstructure:"buffer_packets" json:"buffer_packets"`
 	BufferPerSession          uint32   `mapstructure:"buffer_per_session" json:"buffer_per_session"`
@@ -164,6 +171,10 @@ func (c *UpfConfig) Clone() UpfConfig {
 	next := *c
 	next.InterfaceName = slices.Clone(c.InterfaceName)
 	next.PfcpPeerAllowList = slices.Clone(c.PfcpPeerAllowList)
+	next.PfcpPeers = slices.Clone(c.PfcpPeers)
+	for i := range next.PfcpPeers {
+		next.PfcpPeers[i].Addresses = slices.Clone(c.PfcpPeers[i].Addresses)
+	}
 	next.PfcpRemoteNode = slices.Clone(c.PfcpRemoteNode)
 	next.SxaRemoteNode = slices.Clone(c.SxaRemoteNode)
 	next.SxbRemoteNode = slices.Clone(c.SxbRemoteNode)
@@ -215,6 +226,7 @@ func defineFlags() {
 	pflag.Uint32("urrsize", 0, "Maximum committed live URR rules; replacement slots are additional")
 	pflag.Uint32("pdrsize", 0, "Size of the PDR ebpf map")
 	pflag.Uint32("maxsessions", 65535, "Maximum number of sessions")
+	pflag.String("pfcp-peers", "[]", "JSON array of PFCP Node IDs and permitted source IPs or CIDRs")
 	pflag.StringSlice("pfcp-peer-allow-list", nil, "Allowed PFCP peer IP addresses or CIDR networks (required off loopback)")
 	pflag.Bool("pfcp-allow-any-peer", false, "Permit an empty PFCP peer allow-list off loopback")
 	pflag.Uint32("pfcp-request-timeout", 5, "PFCP T1 timeout in seconds")
@@ -330,6 +342,7 @@ func initCommonConfig() error {
 	_ = commonConfigV.BindPFlag("pdr_map_size", pflag.Lookup("pdrsize"))
 	_ = commonConfigV.BindPFlag("max_sessions", pflag.Lookup("maxsessions"))
 	_ = commonConfigV.BindPFlag("pfcp_allow_any_peer", pflag.Lookup("pfcp-allow-any-peer"))
+	_ = commonConfigV.BindPFlag("pfcp_peers", pflag.Lookup("pfcp-peers"))
 	_ = commonConfigV.BindPFlag("pfcp_peer_allow_list", pflag.Lookup("pfcp-peer-allow-list"))
 	_ = commonConfigV.BindPFlag("pfcp_request_timeout", pflag.Lookup("pfcp-request-timeout"))
 	_ = commonConfigV.BindPFlag("pfcp_request_retries", pflag.Lookup("pfcp-request-retries"))

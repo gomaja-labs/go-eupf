@@ -30,7 +30,7 @@ func TestPacketBufferBackgroundPreparationAnswersHeartbeat(t *testing.T) {
 		t.Fatal("starting background preparation blocked")
 	}
 	go conn.Run()
-	heartbeat := message.NewHeartbeatRequest(123, ie.NewRecoveryTimeStamp(time.Unix(1800000000, 0)), nil)
+	heartbeat := message.NewHeartbeatRequest(123, ie.NewRecoveryTimeStamp(time.Unix(1700000000, 0)), nil)
 	sent := time.Now()
 	if _, err := peer.WriteToUDP(protocolWire(t, heartbeat), conn.socket().LocalAddr().(*net.UDPAddr)); err != nil {
 		t.Fatal(err)

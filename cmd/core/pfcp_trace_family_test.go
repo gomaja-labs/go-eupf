@@ -46,7 +46,7 @@ func TestPFCPTraceBoundAndWildcardFamilies(t *testing.T) {
 				t.Fatal(err)
 			}
 			conn.dumper = dumper
-			conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeHeartbeatRequest: func(_ *PfcpConnection, request message.Message, _ string) (message.Message, bool, error) {
+			conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeHeartbeatRequest: func(_ *PfcpConnection, request message.Message, _ RequestContext) (message.Message, bool, error) {
 				return message.NewHeartbeatResponse(request.Sequence(), ie.NewRecoveryTimeStamp(time.Unix(1700000000, 0))), true, nil
 			}}
 			peerAddr, err := net.ResolveUDPAddr("udp", tc.peer)
@@ -74,7 +74,7 @@ func TestPFCPTraceBoundAndWildcardFamilies(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			conn.handleDatagram(buffer[:n], remote, socket.LocalAddr().(*net.UDPAddr).AddrPort())
+			conn.handleDatagram(buffer[:n], remote, conn.receiveContext())
 			_ = identityRead(t, peer)
 			dumper.Close(false)
 			if dumper.GetPacketsWritten() != 2 {

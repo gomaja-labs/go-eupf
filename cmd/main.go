@@ -129,6 +129,9 @@ func supervise(ctx context.Context, run func(context.Context, func() time.Time) 
 
 func run(ctx context.Context, deadline func() time.Time) (runErr error) {
 	resets := make(releaseRequests)
+	// TS 23.007 V19.2.0 §19A. A rapid restart must cross a whole-second
+	// boundary before the shared recovery timestamp and SEID epoch are sampled.
+	earliestEpoch := time.Now().Truncate(time.Second).Add(time.Second)
 
 	// Warning: inefficient log writing.
 	// As zerolog docs says: "Pretty logging on the console is made possible using the provided (but inefficient) zerolog.ConsoleWriter."
@@ -272,6 +275,13 @@ func run(ctx context.Context, deadline func() time.Time) (runErr error) {
 	}
 
 	log.Info().Msgf("Initialize resources: UEIP pool (CIDR: \"%s\"), TEID pool (size: %d)", config.Conf.UEIPPool, config.Conf.FTEIDPool)
+	if wait := time.Until(earliestEpoch); wait > 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+	}
 	resourceManager, err := service.NewResourceManager(config.Conf.UEIPPool, config.Conf.FTEIDPool)
 	if err != nil {
 		return fmt.Errorf("create resource manager: %w", err)

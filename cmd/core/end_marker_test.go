@@ -41,7 +41,7 @@ func TestEndMarkerOnChangedDownstreamFTEID(t *testing.T) {
 				parameters = append(parameters, ie.NewPFCPSMReqFlags(tc.flags))
 			}
 			request := message.NewSessionModificationRequest(2, 1, ie.NewUpdateFAR(ie.NewFARID(9), ie.NewUpdateForwardingParameters(parameters...)))
-			reply, _, err := HandlePfcpSessionModificationRequest(conn, request, assocID)
+			reply, _, err := handleFrom(HandlePfcpSessionModificationRequest, conn, request, assocID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -198,7 +198,7 @@ func TestEndMarkerRetainsTunnelInterfaceThroughRuleTransactions(t *testing.T) {
 		ie.NewNodeIDFQDN("synthetic.example"), ie.NewFSEID(77, net.IPv4(127, 0, 0, 1), nil),
 		ie.NewCreateFAR(ie.NewFARID(9), ie.NewApplyAction(2), ie.NewForwardingParameters(
 			ie.NewDestinationInterface(ie.DstInterfaceAccess), ie.NewTGPPInterfaceType(ie.TGPPInterfaceTypeN3ForDataForwarding), ie.NewOuterHeaderCreation(0x100, 200, "127.0.0.30", "", 0, 0, 0))))
-	reply, _, err := HandlePfcpSessionEstablishmentRequest(conn, request, "127.0.0.1")
+	reply, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, conn, request, "127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +215,7 @@ func TestEndMarkerRetainsTunnelInterfaceThroughRuleTransactions(t *testing.T) {
 	if !original.InterfaceTypePresent || original.InterfaceType != ie.TGPPInterfaceTypeN3ForDataForwarding {
 		t.Fatal("creation discarded the tunnel interface")
 	}
-	result, _, err := HandlePfcpSessionModificationRequest(conn, message.NewSessionModificationRequest(fseid.SEID, 3,
+	result, _, err := handleFrom(HandlePfcpSessionModificationRequest, conn, message.NewSessionModificationRequest(fseid.SEID, 3,
 		ie.NewUpdateFAR(ie.NewFARID(9), ie.NewUpdateForwardingParameters(ie.NewOuterHeaderCreation(0x100, 201, "127.0.0.30", "", 0, 0, 0), ie.NewPFCPSMReqFlags(2)))), "127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
@@ -226,7 +226,7 @@ func TestEndMarkerRetainsTunnelInterfaceThroughRuleTransactions(t *testing.T) {
 	if got := assoc.Sessions[fseid.SEID].FARs[9]; got.FarInfo.Teid != 201 || got.InterfaceType != original.InterfaceType {
 		t.Fatal("inactive switch lost the new tunnel or interface")
 	}
-	result, _, err = HandlePfcpSessionModificationRequest(conn, message.NewSessionModificationRequest(fseid.SEID, 4,
+	result, _, err = handleFrom(HandlePfcpSessionModificationRequest, conn, message.NewSessionModificationRequest(fseid.SEID, 4,
 		ie.NewUpdateFAR(ie.NewFARID(9), ie.NewUpdateForwardingParameters(ie.New(ie.TGPPInterfaceType, nil)))), "127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
@@ -366,7 +366,7 @@ func TestEndMarkerSourceReadFailureRejectsPathSwitch(t *testing.T) {
 	before := old.FARs[1]
 	request = message.NewSessionModificationRequest(1, 2, ie.NewUpdateFAR(ie.NewFARID(1), ie.NewUpdateForwardingParameters(
 		ie.NewOuterHeaderCreation(0x100, 201, "127.0.0.30", "", 0, 0, 0), ie.NewPFCPSMReqFlags(2))))
-	reply, _, handlerErr := HandlePfcpSessionModificationRequest(conn, request, "127.0.0.1")
+	reply, _, handlerErr := handleFrom(HandlePfcpSessionModificationRequest, conn, request, "127.0.0.1")
 	if handlerErr != nil {
 		t.Fatal(handlerErr)
 	}

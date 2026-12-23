@@ -20,8 +20,8 @@ import (
 
 var errTransactionCapacity = errors.New("PFCP transaction capacity exhausted")
 
-// transportState owns reliable-delivery state under mu. No network I/O occurs
-// under mu. The connection receive loop calls serviceTransactions; it does not
+// transportState owns reliable delivery and serializes invalidation with the
+// nonblocking reply syscall. The receive loop calls serviceTransactions and does not
 // create a goroutine or timer for each request. TS 29.244 V20.2.0 clause 6.4.
 type transportState struct {
 	replay          *service.ReplayBudget
@@ -102,6 +102,9 @@ func (conn *PfcpConnection) prepareRequestContext(msg message.Message, peer *net
 }
 
 func (conn *PfcpConnection) prepareRequestLocked(msg message.Message, peer *net.UDPAddr, trace bool, socket *net.UDPConn, entity string, association *NodeAssociation, localSEID uint64) ([]byte, error) {
+	if peer == nil || !peer.AddrPort().IsValid() {
+		return nil, errors.New("invalid PFCP transport endpoint")
+	}
 	state := &conn.transport
 	if conn.isClosed() {
 		return nil, net.ErrClosed
@@ -151,6 +154,7 @@ func (conn *PfcpConnection) prepareRequestLocked(msg message.Message, peer *net.
 	} else if association != nil {
 		if session := association.Sessions[localSEID]; session != nil {
 			request.binding = conn.bindSessionLocked(association, session)
+			request.entity = entityAddresses(session.CPFSEIDIPv4, session.CPFSEIDIPv6, association.Addr)
 			request.reportBufferState = session.downlink
 			request.reportBufferRevision = session.bufferControlRevision
 			if session.downlink != nil {
@@ -186,14 +190,17 @@ func (conn *PfcpConnection) replayByteLimit() int {
 // matchResponse removes only a response for the same remote endpoint, sequence
 // and procedure. Malformed matched responses also stop retries (clause 7.6.1).
 func (conn *PfcpConnection) matchResponse(typ uint8, seq uint32, peer *net.UDPAddr) bool {
-	return conn.takeResponse(typ, seq, peer) != nil
+	return conn.takeResponse(typ, seq, peer, nil) != nil
 }
-func (conn *PfcpConnection) takeResponse(typ uint8, seq uint32, peer *net.UDPAddr) *pendingRequest {
+func (conn *PfcpConnection) takeResponse(typ uint8, seq uint32, peer *net.UDPAddr, msg message.Message) *pendingRequest {
 	state := &conn.transport
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	req := state.pending[seq]
 	if req == nil || req.peer.String() != peer.String() || (typ != req.typ+1 && typ != message.MsgTypeVersionNotSupportedResponse) {
+		return nil
+	}
+	if !conn.permitsResponse(req, msg, peer.AddrPort().Addr().Unmap()) {
 		return nil
 	}
 	state.deletePending(seq)
@@ -425,7 +432,10 @@ func responseResult(msg message.Message, err error) requestResult {
 // TS 29.244 V20.2.0 clause 6.4: every outcome remains protected for
 // the entire operator-configured peer retransmission window.
 const responseMetadataBytes = 640
-const responseReservation = 65535 + responseMetadataBytes + 512
+
+// A final-usage IE with URR ID, sequence, trigger, timestamps and volume
+// occupies at least 64 bytes. Reserve one 24-byte window per possible IE.
+const responseReservation = 65535 + responseMetadataBytes + 512 + 1024*24
 
 type responseBudget struct {
 	host    string // Association Node ID; host only in isolated index tests.
@@ -436,6 +446,9 @@ type responseIndex struct {
 	key                        requestKey
 	wire                       []byte
 	pending                    *usageResponse
+	association                *NodeAssociation
+	generation                 uint64
+	delivery                   usageDelivery
 	entity                     string
 	created, expires           time.Time
 	budget                     *responseBudget
@@ -508,6 +521,7 @@ func (state *transportState) removeResponse(e *responseIndex) {
 	state.unlinkResponse(e)
 }
 func (state *transportState) unlinkResponse(e *responseIndex) {
+	e.delivery.recordLoss("reply expired or invalidated before delivery")
 	state.bytes -= e.size
 	delete(state.responses, e.key)
 	if e.pending == nil {
@@ -537,17 +551,22 @@ func responseOwner(key requestKey, owners []string) string {
 	host, _, _ := net.SplitHostPort(key.peer)
 	return host
 }
-func (conn *PfcpConnection) cachedReply(key requestKey, digest [32]byte, owners ...string) ([]byte, bool, error) {
+func (conn *PfcpConnection) cachedReply(key requestKey, digest [32]byte, owners ...string) (*responseIndex, bool, error) {
 	return conn.cachedReplyAt(key, digest, time.Now(), owners...)
 }
-func (conn *PfcpConnection) cachedReplyAt(key requestKey, digest [32]byte, now time.Time, owners ...string) ([]byte, bool, error) {
+func (conn *PfcpConnection) cachedReplyAt(key requestKey, digest [32]byte, now time.Time, owners ...string) (*responseIndex, bool, error) {
 	state := &conn.transport
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	conn.expireResponsesLocked(now)
 	key.digest = digest
 	if entry, ok := state.responses[key]; ok {
-		return entry.wire, true, nil
+		if entry.association != nil && !entry.current(conn) {
+			// TS 29.244 V20.2.0 §6.4. Keep suppressing identical Setup
+			// retransmissions until expiry, even after the endpoint moves.
+			return nil, true, net.ErrClosed
+		}
+		return entry, true, nil
 	}
 	owner := responseOwner(key, owners)
 	if owner == "" {
@@ -561,38 +580,47 @@ func (conn *PfcpConnection) cachedReplyAt(key requestKey, digest [32]byte, now t
 	// Reserve before executing: independent endpoints cannot overbook the shared
 	// budget while another endpoint is building its response.
 	conn.cacheReplyLocked(key, nil, "", owner, true)
-	return nil, false, nil
+	return state.responses[key], false, nil
+}
+
+func (entry *responseIndex) current(conn *PfcpConnection) bool {
+	return entry.generation == conn.socketGeneration && entry.association != nil &&
+		activeAssociation(conn.associationByID(entry.budget.host)) == entry.association
 }
 
 // The retransmission window starts when final usage is ready (TS 29.244
 // §6.4). Keep the original charge and duplicate lookup live during the wait.
-func (conn *PfcpConnection) deferReply(key requestKey, entity string, response *usageResponse) {
+func (conn *PfcpConnection) deferReply(ctx RequestContext, response *usageResponse) *responseIndex {
 	state := &conn.transport
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	entry := state.responses[key]
-	if entry == nil || entry.pending != nil || entry.wire != nil || entry.budget.host != response.binding.association.ID {
-		return
+	entry := state.responses[ctx.replayKey]
+	if entry == nil || entry != ctx.replayEntry || entry.pending != nil || entry.wire != nil || entry.budget.host != ctx.nodeID {
+		return nil
 	}
 	state.responseExpiry.remove(entry, true)
-	entry.pending, entry.entity = response, entity
+	entry.pending, entry.entity = response, ctx.entity
+	entry.association, entry.generation = ctx.association, ctx.socketGeneration
+	return entry
 }
 
 // A restart or socket change can invalidate this transaction and admit the
 // same key again. Only the original waiter may consume its reservation.
-func (conn *PfcpConnection) completeDeferredReply(key requestKey, response *usageResponse, wire []byte) bool {
+func (conn *PfcpConnection) completeDeferredReply(ctx RequestContext, response *usageResponse, wire []byte) bool {
 	state := &conn.transport
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	entry := state.responses[key]
-	if entry == nil || entry.pending != response {
+	entry := state.responses[ctx.replayKey]
+	if entry == nil || entry != ctx.replayEntry || entry.pending != response {
 		return false
 	}
 	if wire == nil {
 		state.removeResponse(entry)
 		return false
 	}
-	conn.cacheReplyLocked(key, wire, entry.entity, entry.budget.host, false)
+	entry.delivery = response.usage.delivery
+	response.usage.delivery = usageDelivery{}
+	conn.cacheReplyLocked(ctx.replayKey, wire, entry.entity, entry.budget.host, false)
 	return true
 }
 
@@ -615,6 +643,13 @@ func (conn *PfcpConnection) cacheReply(key requestKey, digest [32]byte, wire []b
 	conn.cacheReplyLocked(key, wire, entity, owner, false)
 }
 
+func (conn *PfcpConnection) replayWindow() time.Duration {
+	if conn.responseRetention <= 0 {
+		return time.Minute
+	}
+	return conn.responseRetention
+}
+
 func (conn *PfcpConnection) cacheReplyLocked(key requestKey, wire []byte, entity, owner string, reserved bool) {
 	state := &conn.transport
 	budgetAccount := conn.replayBudgetLocked()
@@ -624,16 +659,15 @@ func (conn *PfcpConnection) cacheReplyLocked(key requestKey, wire []byte, entity
 	if state.responseBudgets == nil {
 		state.responseBudgets = make(map[string]*responseBudget)
 	}
-	ttl := conn.responseRetention
-	if ttl <= 0 {
-		ttl = time.Minute
-	}
+	ttl := conn.replayWindow()
 	now := time.Now()
 	cost := len(wire) + len(key.peer) + len(entity) + responseMetadataBytes
 	if wire == nil {
 		cost = responseReservation
 	}
 	if old, ok := state.responses[key]; ok {
+		old.association, old.generation = conn.associationByID(owner), conn.socketGeneration
+		cost += 24 * cap(old.delivery.windows)
 		delta := cost - old.size
 		budgetAccount.Change(state.replayOwner(owner), 0, delta)
 		state.bytes += delta
@@ -735,9 +769,13 @@ func (conn *PfcpConnection) finishProbeLocked(req *pendingRequest) {
 	assoc.heartbeatInFlight = false
 	assoc.nextHeartbeat = time.Now().Add(conn.heartbeatInterval())
 }
-func (conn *PfcpConnection) failResponse(typ uint8, seq uint32, peer *net.UDPAddr, err error) {
+func (conn *PfcpConnection) failResponse(ctx RequestContext, typ uint8, seq uint32, peer *net.UDPAddr, err error) {
 	conn.stateMu.Lock()
-	req := conn.takeResponse(typ, seq, peer)
+	if !ctx.currentSocket(conn) {
+		conn.stateMu.Unlock()
+		return
+	}
+	req := conn.takeResponse(typ, seq, peer, nil)
 	conn.completeRequestLocked(req, requestResult{outcome: requestInvalid, err: err})
 	conn.stateMu.Unlock()
 }

@@ -276,7 +276,7 @@ func FuzzSessionInactivityTimerUpdate(f *testing.F) {
 		assoc.Sessions[11] = original
 		conn.NodeAssociations[assoc.ID] = assoc
 		request := message.NewSessionModificationRequest(11, 1, ie.New(ie.UserPlaneInactivityTimer, payload))
-		response, _, err := HandlePfcpSessionModificationRequest(conn, request, assoc.ID)
+		response, _, err := handleFrom(HandlePfcpSessionModificationRequest, conn, request, assoc.Addr)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -299,5 +299,17 @@ func FuzzSessionInactivityTimerUpdate(f *testing.F) {
 func forceInactivityPoll(conn *PfcpConnection) {
 	for seid, assoc := range conn.activitySessions {
 		conn.activityDirty[seid] = assoc
+	}
+}
+
+func TestInactivityReleaseWithoutPeer(t *testing.T) {
+	conn, assoc, session, plane, _ := inactivityFixture(t, 0, time.Second)
+	session.CPFSEIDIPv4 = net.IPv4zero
+	session.activity.last = time.Now().Add(-2 * time.Second)
+	forceInactivityPoll(conn)
+	conn.serviceInactivity(time.Now())
+	conn.serviceLocalSessionReleases()
+	if conn.FatalError() != nil || len(assoc.Sessions) != 0 || len(plane.released) != 1 || len(conn.localReleases) != 0 || len(conn.transport.pending) != 0 {
+		t.Fatal("unaddressable inactivity report blocked local release")
 	}
 }

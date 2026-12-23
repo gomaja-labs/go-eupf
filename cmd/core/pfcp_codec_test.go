@@ -77,7 +77,7 @@ func TestPFCPResponseCauseRanges(t *testing.T) {
 func TestPFCPSetupAcceptsUnrecognizedAcceptance(t *testing.T) {
 	conn := newProtocolConnection(t)
 	response := message.NewAssociationSetupResponse(1, ie.NewNodeIDFQDN("cp.example"), ie.NewCause(63), ie.NewRecoveryTimeStamp(conn.RecoveryTimestamp))
-	if _, _, err := HandlePfcpAssociationSetupResponse(conn, response, "127.0.0.2"); err != nil || conn.associationByID("cp.example") == nil {
+	if _, _, err := handleFrom(HandlePfcpAssociationSetupResponse, conn, response, "127.0.0.2"); err != nil || conn.associationByID("cp.example") == nil {
 		t.Fatalf("setup failed for acceptance cause 63: %v", err)
 	}
 	response.NodeID = nil

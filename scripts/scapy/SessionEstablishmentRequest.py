@@ -29,7 +29,8 @@ pfcpSESReqNoSDF = PFCP(version=1, S=1, seq=2, seid=0, spare_oct=0) / \
              IE_FAR_Id(id=1),
              IE_OuterHeaderRemoval(header="GTP-U/UDP/IPv4"),
              IE_PDI(IE_list=[
-                 IE_FTEID(V4=1, TEID=0x104c9033, ipv4="172.18.1.2"),
+                 # TS 29.244 V20.2.0 §5.5.1 and §8.2.3. Let the UPF allocate the tunnel.
+                 IE_FTEID(V4=1, CH=1),
                  IE_NetworkInstance(instance="access"),
                  IE_SourceInterface(interface="Access"),
              ]),
@@ -46,10 +47,17 @@ conf.L3socket=L3RawSocket
 
 target = IP(dst="127.0.0.1")/UDP(sport=33100,dport=8805)
 
-print ("Sending PFCP Association Setup Request")
-ans = sr1(target/pfcpASReq, iface='lo')
-print(ans.show())
 
-print ("Sending PFCP Session Setup Request without SDF")
-ans = sr1(target/pfcpSESReqNoSDF, iface='lo')
-print(ans.show())
+def exchange(packet, expected):
+    answer = sr1(target / packet, iface="lo", timeout=3)
+    if answer is None:
+        raise SystemExit("No PFCP response")
+    answer.show()
+    if not answer.haslayer(expected) or answer[PFCP].seq != packet.seq or answer[IE_Cause].cause != 1:
+        raise SystemExit("PFCP request was not accepted")
+    return answer
+
+
+exchange(pfcpASReq, PFCPAssociationSetupResponse)
+ans = exchange(pfcpSESReqNoSDF, PFCPSessionEstablishmentResponse)
+print(f"UP F-SEID {ans[IE_FSEID].seid}")

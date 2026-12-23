@@ -37,7 +37,7 @@ func TestPFCPInterfacesSerializeSharedReservationViews(t *testing.T) {
 		conn.ResourceManager = resources
 		req := message.NewSessionEstablishmentRequest(0, uint32(index+1), ie.NewNodeIDFQDN("test"), ie.NewFSEID(uint64(index+1), net.ParseIP(peer), nil), ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(2), ie.NewForwardingParameters(ie.NewDestinationInterface(0), ie.NewOuterHeaderCreation(0x100, 100, "198.51.100.1", "", 0, 0, 0))), ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(100), ie.NewPDI(ie.NewSourceInterface(1), ie.NewUEIPAddress(20, "", "", 0, 0)), ie.NewFARID(1)))
 		conn.stateMu.Lock()
-		reply, _, err := HandlePfcpSessionEstablishmentRequest(conn, req, peer)
+		reply, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, conn, req, peer)
 		conn.stateMu.Unlock()
 		if err != nil {
 			t.Error(err)

@@ -34,7 +34,7 @@ func TestGeneratedMarkerCoversEveryERAB(t *testing.T) {
 			ie.NewOuterHeaderRemoval(0), ie.NewFARID(1), ie.NewQERID(1)),
 		ie.NewCreatePDR(ie.NewPDRID(2), ie.NewPrecedence(2), ie.NewPDI(ie.NewSourceInterface(ie.SrcInterfaceAccess), ie.NewFTEID(5, 0, nil, nil, 0)),
 			ie.NewOuterHeaderRemoval(0), ie.NewFARID(1), ie.NewQERID(2)))
-	reply, _, err := HandlePfcpSessionEstablishmentRequest(conn, req, "127.0.0.1")
+	reply, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, conn, req, "127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func TestGeneratedMarkerCoversEveryERAB(t *testing.T) {
 	}
 	mod := message.NewSessionModificationRequest(fseid.SEID, 3, ie.NewUpdateFAR(ie.NewFARID(1),
 		ie.NewUpdateForwardingParameters(ie.NewOuterHeaderCreation(0x100, 201, remote.String(), "", 0, 0, 0), ie.NewPFCPSMReqFlags(2))))
-	reply, _, err = HandlePfcpSessionModificationRequest(conn, mod, "127.0.0.1")
+	reply, _, err = handleFrom(HandlePfcpSessionModificationRequest, conn, mod, "127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -18,7 +18,7 @@ func TestRejectedModificationKeepsAllSessionState(t *testing.T) {
 	request := message.NewSessionModificationRequest(2, 1,
 		ie.NewRemoveFAR(ie.NewFARID(1)),
 		ie.NewCreatePDR(ie.NewPDRID(9), ie.NewPDI(ie.NewUEIPAddress(6, "192.0.2.9", "", 0, 0), ie.NewTrafficEndpointID(1))))
-	response, _, err := HandlePfcpSessionModificationRequest(conn, request, peer)
+	response, _, err := handleFrom(HandlePfcpSessionModificationRequest, conn, request, peer)
 	if err != nil {
 		t.Fatal(err)
 	}

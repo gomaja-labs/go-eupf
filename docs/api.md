@@ -251,7 +251,22 @@ Method | URL                              | Description                         
 Method   | URL                     | Description                                                                                                                                                | Example
 -------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -----------------------------------------------
 `GET`    | `/api/v1/pfcp_sessions` | Lists one page of sessions matching all supplied filters. | `/api/v1/pfcp_sessions?ip=192.168.1.1&teid=123`
-`DELETE` | `/api/v1/pfcp_sessions` | Deletes a PFCP session by IMSI, MSISDN or session ID. Exactly one parameter required. Returns status message.                                             | `/api/v1/pfcp_sessions?imsi=123456789012345`
+`DELETE` | `/api/v1/pfcp_sessions` | Deletes a PFCP session by IMSI, MSISDN or session ID. Exactly one parameter required. Returns a `SessionReleaseResult`. | `/api/v1/pfcp_sessions?imsi=123456789012345`
+
+#### PFCP session identifiers
+
+Sessions in `GET /api/v1/pfcp_sessions` and `GET /api/v1/pfcp_associations/full`
+include `localSEIDString` and `remoteSEIDString` with the exact unsigned decimal
+values. Clients that support unsigned 64-bit JSON integers can keep using
+`localSEID` and `remoteSEID`. These numeric keys now match the lower camel case
+in Swagger. Case-sensitive clients reading `LocalSEID` or `RemoteSEID` must
+update those names.
+
+JavaScript clients should read the strings directly. Adjacent local IDs such as
+`"7730941132800000002"` and `"7730941132800000003"` round to the same JavaScript
+`Number`. A remote ID can reach `"18446744073709551615"`. Pass the local string
+unchanged to `DELETE /api/v1/pfcp_sessions?id=7730941132800000002`. A successful
+release returns `seidString`, the numeric `seid` and the boolean `epfar`.
 
 ### - Subscriber tracing
 
@@ -286,7 +301,7 @@ The API listens on loopback by default. A non-loopback bind requires `UPF_API_TO
 curl -H "Authorization: Bearer $UPF_API_TOKEN" http://127.0.0.1:8080/api/v1/config
 ```
 
-An empty session page returns `[]`. Session deletion takes exactly one query key (`imsi`, `msisdn` or `id`) and returns `seid` and `epfar` on success. A session ID must be a positive decimal uint64.
+An empty session page returns `[]`. Session deletion takes exactly one query key (`imsi`, `msisdn` or `id`) and returns `seid`, `seidString` and `epfar` on success. A session ID must be a positive decimal uint64.
 All trace methods reject simultaneous `imsi` and `msisdn` with HTTP 400. Trace
 creation returns empty HTTP 201. A lookup with no matches returns empty HTTP
 404. Concurrent association releases coalesce into one follow-up pass after

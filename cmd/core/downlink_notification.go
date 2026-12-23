@@ -6,7 +6,6 @@ package core
 import (
 	"errors"
 	"math"
-	"net"
 	"time"
 
 	"github.com/gomaja-labs/go-eupf/cmd/ebpf"
@@ -274,7 +273,7 @@ func (conn *PfcpConnection) serviceDownlinkNotifications(now time.Time) {
 			}
 			children = append(children, ie.NewDownlinkDataServiceInformation(true, notice.qfiPresent, notice.dscp, qfi))
 			report := message.NewSessionReportRequest(session.RemoteSEID, 0, ie.NewReportType(ie.ReportTypeDLDR), ie.NewDownlinkDataReport(children...))
-			peer := &net.UDPAddr{IP: cloneIP(session.controlIP(conn)), Port: 8805}
+			peer := session.reportPeer(conn)
 			socket := conn.socket()
 			wire, err := conn.prepareRequestContext(report, peer, session.Traced, socket, assoc.sessionEntities[id], assoc, id)
 			if err != nil {

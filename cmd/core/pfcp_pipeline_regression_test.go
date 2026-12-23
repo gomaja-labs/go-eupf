@@ -2,6 +2,7 @@ package core
 
 import (
 	"net"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -18,31 +19,22 @@ func TestReportUsesUniqueLocalSessionIdentity(t *testing.T) {
 	cp := identityPeer(t, "127.0.0.2", 0)
 	entityA := identityPeer(t, "127.0.0.6", 8805)
 	entityB := identityPeer(t, "127.0.0.7", 8805)
+	endpoint := identityPeer(t, "127.0.0.2", 8805)
 	pipelineSetup(t, conn, cp, ie.NewNodeIDFQDN("cp.example"), 1)
 	seidA := pipelineEstablish(t, conn, cp, "cp.example", 77, "127.0.0.6", 17, 2)
 	seidB := pipelineEstablish(t, conn, cp, "cp.example", 77, "127.0.0.7", 18, 3)
-	misrouted, delivered := 0, 0
-	for i := 0; i < 16; i++ {
-		SendSessionReportUsage(conn, seidB, 0, "cp.example", 9, 0, 1, 0, time.Now(), false)
-		if m := pipelineRead(t, entityB, 100*time.Millisecond); m != nil {
-			delivered++
-		}
-		if m := pipelineRead(t, entityA, 100*time.Millisecond); m != nil {
-			misrouted++
-		}
-	}
-	conn.transport.mu.Lock()
-	boundToA := 0
-	for _, req := range conn.transport.pending {
-		if req.typ == message.MsgTypeSessionReportRequest && req.localSEID == seidA {
-			boundToA++
+	for _, dest := range []struct {
+		seid   uint64
+		socket *net.UDPConn
+	}{{seidA, entityA}, {seidB, entityB}} {
+		SendSessionReportUsage(conn, dest.seid, 0, "cp.example", 9, 0, 1, 0, time.Now(), false)
+		report := identityRead(t, dest.socket).(*message.SessionReportRequest)
+		if report.SEID() != 77 || conn.transport.pending[report.Sequence()].localSEID != dest.seid {
+			t.Fatalf("report lost identity for session %d", dest.seid)
 		}
 	}
-	conn.transport.mu.Unlock()
-	t.Logf("16 UP-initiated release reports for session B (UP SEID %d, CP F-SEID 77@127.0.0.7): %d reached 127.0.0.7:8805, %d reached session A's entity 127.0.0.6:8805; %d pending reports bound to session A (UP SEID %d)",
-		seidB, delivered, misrouted, boundToA, seidA)
-	if misrouted != 0 || boundToA != 0 {
-		t.Errorf("reports for session B were sent to session A's CP entity and bound to session A")
+	if pipelineRead(t, endpoint, 10*time.Millisecond) != nil {
+		t.Fatal("session report sent to association endpoint")
 	}
 }
 
@@ -66,7 +58,7 @@ func TestUPInitiatedSetupPreservesEstablishedSessions(t *testing.T) {
 				}
 			}
 			before := len(conn.associationByID("first.example").Sessions)
-			conn.SetRemoteNodes([]AssociationConnector{&DefaultAssociationConnector{address: "127.0.0.2"}})
+			conn.SetRemoteNodes([]AssociationConnector{&DefaultAssociationConnector{endpoint: netip.MustParseAddrPort("127.0.0.2:8805")}})
 			conn.RefreshAssociations()
 			req, ok := pipelineRead(t, pfcpPort, 300*time.Millisecond).(*message.AssociationSetupRequest)
 			if !ok {
@@ -178,7 +170,7 @@ func TestReplayRetentionProtectsDelayedRetransmissions(t *testing.T) {
 	for k, v := range pfcpHandlers {
 		conn.pfcpHandlerMap[k] = v
 	}
-	conn.pfcpHandlerMap[message.MsgTypeSessionDeletionRequest] = func(c *PfcpConnection, m message.Message, addr string) (message.Message, bool, error) {
+	conn.pfcpHandlerMap[message.MsgTypeSessionDeletionRequest] = func(c *PfcpConnection, m message.Message, addr RequestContext) (message.Message, bool, error) {
 		if m.Sequence() == 2 {
 			executions++
 		}
@@ -247,7 +239,7 @@ func TestEverySessionOriginatorUsesLocalIdentity(t *testing.T) {
 			conn := identityConnection(t)
 			cp := identityPeer(t, "127.0.0.2", 0)
 			first := identityPeer(t, "127.0.0.6", 8805)
-			second := identityPeer(t, "127.0.0.7", 8805)
+			endpoint := identityPeer(t, "127.0.0.7", 8805)
 			pipelineSetup(t, conn, cp, ie.NewNodeIDFQDN("cp.example"), 1)
 			pipelineEstablish(t, conn, cp, "cp.example", 77, "127.0.0.6", 17, 2)
 			seid := pipelineEstablish(t, conn, cp, "cp.example", 77, "127.0.0.7", 18, 3)
@@ -271,7 +263,7 @@ func TestEverySessionOriginatorUsesLocalIdentity(t *testing.T) {
 			case "queued":
 				conn.sendQueued([]queuedMessage{{msg: message.NewSessionReportRequest(77, 0, ie.NewReportType(ie.ReportTypeDLDR)), association: assoc.ID, localSEID: seid}})
 			}
-			report := identityRead(t, second)
+			report := identityRead(t, endpoint)
 			if report.MessageType() != message.MsgTypeSessionReportRequest || report.SEID() != 77 {
 				t.Fatalf("wrong report %T", report)
 			}
@@ -279,7 +271,7 @@ func TestEverySessionOriginatorUsesLocalIdentity(t *testing.T) {
 				t.Fatal("report sent to another CP entity")
 			}
 			req := conn.transport.pending[report.Sequence()]
-			if req == nil || req.localSEID != seid {
+			if req == nil || req.localSEID != seid || req.entity != "127.0.0.7" {
 				t.Fatal("completion bound to another session")
 			}
 		})

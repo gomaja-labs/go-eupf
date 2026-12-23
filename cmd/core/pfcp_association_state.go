@@ -4,10 +4,12 @@
 package core
 
 import (
+	"container/list"
 	"errors"
 	"fmt"
 	"maps"
 	"net"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -22,7 +24,8 @@ import (
 // replaceAssociation is called under stateMu. An association is identified by
 // Node ID, even when Setup arrives from a different PFCP entity/IP address.
 // TS 29.244 V20.2.0 clause 6.2.6.2.2 and Table 7.4.4.1-2.
-func (conn *PfcpConnection) replaceAssociation(id, addr string, retention, features *ie.IE) (bool, error) {
+func (conn *PfcpConnection) replaceAssociation(id string, source netip.Addr, retention, features *ie.IE) (bool, error) {
+	addr := source.String()
 	var retainedEntities []string
 	if retention != nil {
 		fields, err := retention.PFCPSessionRetentionInformation()
@@ -43,8 +46,10 @@ func (conn *PfcpConnection) replaceAssociation(id, addr string, retention, featu
 		}
 	}
 	destination := addr
-	if ip := net.ParseIP(id); ip != nil {
-		destination = ip.String()
+	// An IP Node ID carries no zone (TS 29.244 V20.2.0 §8.2.38).
+	// Keep the incoming interface when the destination is the source.
+	if ip, err := netip.ParseAddr(id); err == nil && ip.Unmap() != source.WithZone("") {
+		destination = ip.Unmap().String()
 	}
 	fresh := NewNodeAssociation(id, destination)
 	fresh.setupSource = addr
@@ -52,7 +57,6 @@ func (conn *PfcpConnection) replaceAssociation(id, addr string, retention, featu
 	if value, err := features.CPFunctionFeatures(); err == nil {
 		fresh.CPFeatures = append([]byte(nil), value...)
 	}
-	fresh.endpoint = net.JoinHostPort(destination, "8805")
 	fresh.nextHeartbeat = time.Now().Add(conn.heartbeatInterval())
 	replaces := false
 	for _, old := range conn.NodeAssociations {
@@ -87,12 +91,9 @@ func (conn *PfcpConnection) replaceAssociation(id, addr string, retention, featu
 			if keep && !old.cleaning {
 				conn.moveSessionLocked(old, fresh, seid, false)
 				for address := range strings.SplitSeq(entity, " ") {
-					if stamp := old.recoveries[address]; !stamp.IsZero() {
-						fresh.recoveries[address] = stamp
+					if stamp, ok := old.recoveries[address]; ok {
+						fresh.recoveries[address] = recoveryEntry{stamp: stamp.stamp}
 					}
-				}
-				if entityContains(entity, addr) {
-					fresh.RecoveryTimestamp = old.RecoveryTimestamp
 				}
 				retained = true
 			} else {
@@ -116,36 +117,77 @@ func (conn *PfcpConnection) replaceAssociation(id, addr string, retention, featu
 	return retained || (replaces && retention != nil), nil
 }
 
-// observeRecovery compares only heartbeat timestamps; Setup timestamps are
-// explicitly ignored. A smaller value is a reordered stale message, not another
-// restart. TS 23.007 V19.2.0 clause 19A; TS 23.527 V20.0.0 clauses 4.2 and 4.4.2.
-func (conn *PfcpConnection) observeRecovery(addr string, stamp time.Time) bool {
-	if assoc := conn.GetAssociation(addr); assoc != nil {
-		return conn.observeEntityRecovery(assoc.ID, assoc.Addr, stamp)
+const maxIdleRecoveries = 1024
+
+func (conn *PfcpConnection) recoveryNow() time.Time {
+	if conn.recoveryClock != nil {
+		return conn.recoveryClock()
 	}
-	return true
+	return time.Now()
 }
-func (conn *PfcpConnection) observeEntityRecovery(addr, entity string, stamp time.Time, establishing ...bool) bool {
+
+// TS 23.007 V19.2.0 §19A. Only unreferenced addresses enter the idle
+// queue. Active history is bounded by association and session admission.
+func (conn *PfcpConnection) trackRecovery(assoc *NodeAssociation, address string, entry recoveryEntry) {
+	if entry.idle != nil {
+		assoc.idleRecoveries.Remove(entry.idle)
+		entry.idle = nil
+	}
+	if address != assoc.Addr && address != assoc.setupSource && conn.addressIndex[address][assoc] == 0 {
+		entry.idleSince = conn.recoveryNow()
+		entry.idle = assoc.idleRecoveries.PushBack(address)
+	}
+	assoc.recoveries[address] = entry
+}
+
+func (conn *PfcpConnection) pruneIdleRecoveries(assoc *NodeAssociation) {
+	now := conn.recoveryNow()
+	for front := assoc.idleRecoveries.Front(); front != nil; front = assoc.idleRecoveries.Front() {
+		address := front.Value.(string)
+		if assoc.idleRecoveries.Len() <= maxIdleRecoveries && now.Sub(assoc.recoveries[address].idleSince) < conn.replayWindow() {
+			break
+		}
+		assoc.idleRecoveries.Remove(front)
+		delete(assoc.recoveries, address)
+	}
+}
+
+func (assoc *NodeAssociation) recoveryStamp(entity string) time.Time {
+	return assoc.recoveries[entity].stamp
+}
+
+// TS 23.007 V19.2.0 §19A and TS 23.527 V20.0.0 §§4.2, 4.4.2.
+// Only an authorized heartbeat with a non-stale timestamp confirms liveness.
+// Setup timestamps never advance an entity's baseline.
+func (conn *PfcpConnection) observeEntityRecovery(addr, entity string, stamp time.Time) bool {
 	assoc := conn.GetAssociation(addr)
 	if assoc == nil || assoc.cleaning {
 		return true
 	}
+	conn.pruneIdleRecoveries(assoc)
 	_, remembered := assoc.recoveries[entity]
-	known := remembered || entity == assoc.Addr || entity == assoc.setupSource || len(establishing) > 0 && establishing[0]
+	known := remembered || entity == assoc.Addr || entity == assoc.setupSource
 	known = known || conn.addressIndex[entity][assoc] > 0
 	if !known {
 		return true
 	} // Unknown entities receive replies without allocating state.
-	if assoc.recoveries == nil {
-		assoc.recoveries = make(map[string]time.Time)
-	}
-	previous := assoc.recoveries[entity]
-	if entity == assoc.Addr && !assoc.RecoveryTimestamp.IsZero() {
-		previous = assoc.RecoveryTimestamp
-	}
-	if stamp.Before(previous) {
+	if stamp.Before(assoc.recoveryStamp(entity)) {
 		return false
 	}
+	conn.applyEntityRecovery(assoc, entity, stamp)
+	if entity == assoc.Addr || entity == assoc.setupSource {
+		assoc.failedAt = time.Time{}
+	}
+	conn.pruneIdleRecoveries(assoc)
+	return true
+}
+
+// The caller checks all addresses for stale stamps before retiring any sessions.
+func (conn *PfcpConnection) applyEntityRecovery(assoc *NodeAssociation, entity string, stamp time.Time) {
+	if assoc.recoveries == nil {
+		assoc.recoveries = make(map[string]recoveryEntry)
+	}
+	previous := assoc.recoveryStamp(entity)
 	if !previous.IsZero() && stamp.After(previous) {
 		retired := NewNodeAssociation(assoc.ID, assoc.Addr)
 		for seid := range assoc.Sessions {
@@ -161,12 +203,7 @@ func (conn *PfcpConnection) observeEntityRecovery(addr, entity string, stamp tim
 		conn.retireAssociationLocked(retired)
 		conn.forgetEntityTransactions(assoc.ID, entity)
 	}
-	assoc.recoveries[entity] = stamp
-	if entity == assoc.Addr {
-		assoc.RecoveryTimestamp = stamp
-	}
-	assoc.failedAt = time.Time{}
-	return true
+	conn.trackRecovery(assoc, entity, recoveryEntry{stamp: stamp, idle: assoc.recoveries[entity].idle})
 }
 
 func (conn *PfcpConnection) heartbeatInterval() time.Duration {
@@ -253,9 +290,10 @@ func (conn *PfcpConnection) forgetPeerTransactions(id string, keepSetup bool, en
 		// A report may predate a CP F-SEID change. Invalidation of its
 		// current lifetime also cancels delivery to the former entity.
 		if request.associationID() == id && (entity == "" || entityContains(request.entity, entity) || request.retiredSession()) {
-			// A retained report keeps its original wire, sequence and retry
-			// budget. Its terminal outcome still belongs to this lifetime.
-			if replacement != nil && request.binding.current() != nil && request.binding.association == replacement {
+			// Retain the outstanding transaction only at the same endpoint.
+			// On a move, completion queues the original report information
+			// for a new procedure at the new peer (TS 29.244 §6.4).
+			if replacement != nil && request.binding.current() != nil && request.binding.association == replacement && conn.reportAddressCurrent(request, request.binding.current()) {
 				continue
 			}
 			conn.completeRequestLocked(request, requestResult{outcome: requestCanceled, err: errors.New("PFCP association context invalidated")})
@@ -267,9 +305,6 @@ func (conn *PfcpConnection) forgetPeerTransactions(id string, keepSetup bool, en
 		for element := budget.entries.Front(); element != nil; {
 			next := element.ownerNext
 			keep := keepSetup && element.key.typ == message.MsgTypeAssociationSetupRequest
-			if pending := element.pending; pending != nil && replacement != nil {
-				keep = pending.binding.current() != nil && pending.binding.association == replacement
-			}
 			if !keep && (entity == "" || entityContains(element.entity, entity)) {
 				removed++
 				bytes += element.size
@@ -286,15 +321,6 @@ func (conn *PfcpConnection) forgetPeerTransactions(id string, keepSetup bool, en
 	}
 }
 
-func (conn *PfcpConnection) peerAddress(addr string) string {
-	conn.stateMu.RLock()
-	defer conn.stateMu.RUnlock()
-	if assoc := conn.GetAssociation(addr); assoc != nil && assoc.endpoint != "" {
-		return assoc.endpoint
-	}
-	return net.JoinHostPort(addr, "8805")
-}
-
 // AssociationSnapshots returns independent values, including session rule maps
 // and IP byte slices, so JSON encoding never walks live state after unlocking.
 func (conn *PfcpConnection) AssociationSnapshots() map[string]*NodeAssociation {
@@ -309,7 +335,9 @@ func (conn *PfcpConnection) AssociationSnapshots() map[string]*NodeAssociation {
 		copy.cleanupError = nil
 		copy.sessionIDs = nil
 		copy.sessionEntities = nil
+		copy.RecoveryTimestamp = assoc.recoveryStamp(assoc.Addr)
 		copy.recoveries = nil
+		copy.idleRecoveries = list.List{}
 		copy.Sessions = make(map[uint64]*Session, len(assoc.Sessions))
 		for seid, session := range assoc.Sessions {
 			copy.Sessions[seid] = snapshotSession(session)
@@ -564,18 +592,6 @@ func (conn *PfcpConnection) sessionAssociation(seid uint64) *NodeAssociation {
 	return nil
 }
 
-// controlIP chooses an advertised CP F-SEID family usable by the local socket.
-// Both addresses remain stored; TS 29.244 V20.2.0 clause 4.3.2.
-func (s *Session) controlIP(conn *PfcpConnection) net.IP {
-	if conn.nodeAddrV4.Addr().Is6() && s.CPFSEIDIPv6 != nil {
-		return s.CPFSEIDIPv6
-	}
-	if s.CPFSEIDIPv4 != nil {
-		return s.CPFSEIDIPv4
-	}
-	return s.CPFSEIDIPv6
-}
-
 // responseSEID also resolves requests from a different admitted CP address.
 // TS 29.244 V20.2.0 clause 7.2.2.4.2: unknown session context uses zero.
 func (conn *PfcpConnection) responseSEID(request message.Message, peer string) uint64 {
@@ -594,7 +610,6 @@ func activeAssociation(assoc *NodeAssociation) *NodeAssociation {
 
 // Admission keeps the explicit Node ID/session context through reliable delivery;
 // several associations can share an IP, so the destination cannot recover it.
-// TS 29.244 V20.2.0 clauses 4.2.2, 4.3.2 and 5.8.1.
 func (conn *PfcpConnection) sendAssociationRequest(msg message.Message, id string, trace bool, localSEID uint64) error {
 	conn.stateMu.Lock()
 	assoc := activeAssociation(conn.GetAssociation(id))
@@ -602,16 +617,13 @@ func (conn *PfcpConnection) sendAssociationRequest(msg message.Message, id strin
 		conn.stateMu.Unlock()
 		return errNoEstablishedAssociation
 	}
-	endpoint := assoc.endpoint
-	if endpoint == "" {
-		endpoint = net.JoinHostPort(assoc.Addr, "8805")
-	}
 	entity := assoc.Addr
+	peer := assoc.peer()
 	if localSEID != 0 {
 		// TS 29.244 V20.2.0 clauses 5.6.2, 5.22.2 and 4.3.2:
 		// CP SEID values can collide between entities of the same SMF set.
 		session := assoc.Sessions[localSEID]
-		if session == nil || len(session.controlIP(conn)) == 0 {
+		if session == nil {
 			conn.stateMu.Unlock()
 			return ErrSessionNotFound
 		}
@@ -621,13 +633,8 @@ func (conn *PfcpConnection) sendAssociationRequest(msg message.Message, id strin
 			return fmt.Errorf("unsupported session originator %T", msg)
 		}
 		report.Header.SEID = session.RemoteSEID
-		endpoint = net.JoinHostPort(session.controlIP(conn).String(), "8805")
 		entity = assoc.sessionEntities[localSEID]
-	}
-	peer, err := net.ResolveUDPAddr("udp", endpoint)
-	if err != nil {
-		conn.stateMu.Unlock()
-		return err
+		peer = session.reportPeer(conn)
 	}
 	socket := conn.socket()
 	wire, err := conn.prepareRequestContext(msg, peer, trace, socket, entity, assoc, localSEID)

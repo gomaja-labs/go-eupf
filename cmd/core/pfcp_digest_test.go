@@ -27,10 +27,12 @@ func TestStandaloneReplayKeyDoesNotReencodeDecodedRequest(t *testing.T) {
 	request := message.NewSessionModificationRequest(11, 1)
 	wire := protocolWire(t, request)
 	calls := 0
-	handlers := PfcpHandlerMap{message.MsgTypeSessionModificationRequest: func(_ *PfcpConnection, msg message.Message, _ string) (message.Message, bool, error) {
+	handlers := PfcpHandlerMap{message.MsgTypeSessionModificationRequest: func(_ *PfcpConnection, msg message.Message, _ RequestContext) (message.Message, bool, error) {
 		return message.NewSessionModificationResponse(77, msg.Sequence(), ie.NewCause(ie.CauseRequestAccepted)), false, nil
 	}}
-	if err := handlers.handleMessage(conn, encodingCountMessage{request, &calls}, wire, cp.LocalAddr().(*net.UDPAddr), conn.nodeAddrV4); err != nil {
+	ctx := conn.receiveContext()
+	ctx.peer = cp.LocalAddr().(*net.UDPAddr).AddrPort()
+	if err := handlers.handleMessage(conn, encodingCountMessage{request, &calls}, wire, cp.LocalAddr().(*net.UDPAddr), ctx, nil); err != nil {
 		t.Fatal(err)
 	}
 	_ = identityRead(t, cp)
@@ -46,7 +48,7 @@ func TestStandaloneReplayStillIgnoresSpareHeaderBits(t *testing.T) {
 	assoc.Sessions[11] = NewSession(11, 77, "", "", false)
 	conn.NodeAssociations[assoc.ID] = assoc
 	executions := 0
-	conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeSessionModificationRequest: func(_ *PfcpConnection, msg message.Message, _ string) (message.Message, bool, error) {
+	conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeSessionModificationRequest: func(_ *PfcpConnection, msg message.Message, _ RequestContext) (message.Message, bool, error) {
 		executions++
 		return message.NewSessionModificationResponse(77, msg.Sequence(), ie.NewCause(ie.CauseRequestAccepted)), false, nil
 	}}
@@ -74,7 +76,7 @@ func TestNodeReplayIgnoresSpareOctet(t *testing.T) {
 	assoc := NewNodeAssociation("digest.example", cp.LocalAddr().(*net.UDPAddr).IP.String())
 	conn.NodeAssociations[assoc.ID] = assoc
 	executions := 0
-	conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeAssociationUpdateRequest: func(_ *PfcpConnection, msg message.Message, _ string) (message.Message, bool, error) {
+	conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeAssociationUpdateRequest: func(_ *PfcpConnection, msg message.Message, _ RequestContext) (message.Message, bool, error) {
 		executions++
 		return message.NewAssociationUpdateResponse(msg.Sequence(), ie.NewNodeIDFQDN("up.example"), ie.NewCause(ie.CauseRequestAccepted)), false, nil
 	}}
@@ -96,7 +98,7 @@ func TestReplayPriorityIgnoresOnlySpareBits(t *testing.T) {
 	assoc.Sessions[11] = NewSession(11, 77, "", "", false)
 	conn.NodeAssociations[assoc.ID] = assoc
 	executions := 0
-	conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeSessionModificationRequest: func(_ *PfcpConnection, msg message.Message, _ string) (message.Message, bool, error) {
+	conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeSessionModificationRequest: func(_ *PfcpConnection, msg message.Message, _ RequestContext) (message.Message, bool, error) {
 		executions++
 		return message.NewSessionModificationResponse(77, msg.Sequence(), ie.NewCause(ie.CauseRequestAccepted)), false, nil
 	}}

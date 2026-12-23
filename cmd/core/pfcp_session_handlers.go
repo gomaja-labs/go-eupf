@@ -29,9 +29,9 @@ import (
 var errNoEstablishedAssociation = fmt.Errorf("no established association")
 var errNotAllowedNetworkInstance = fmt.Errorf("not allowed network instance")
 
-func HandlePfcpSessionEstablishmentRequest(conn *PfcpConnection, msg message.Message, addr string) (result message.Message, tracedResult bool, handlerErr error) {
+func HandlePfcpSessionEstablishmentRequest(conn *PfcpConnection, msg message.Message, ctx RequestContext) (result message.Message, tracedResult bool, handlerErr error) {
 	req := msg.(*message.SessionEstablishmentRequest)
-	log.Debug().Msgf("Got Session Establishment Request from: %s.", addr)
+	log.Debug().Msgf("Got Session Establishment Request from: %s.", ctx.peer)
 
 	imsi, msisdn := conn.profile.ParseSubscriberData(req.OtherIEs)
 	isTraced := conn.NeedSessionTrace(imsi, msisdn)
@@ -42,12 +42,12 @@ func HandlePfcpSessionEstablishmentRequest(conn *PfcpConnection, msg message.Mes
 	}
 	if failure != nil {
 		PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(failure.cause)).Inc()
-		return conn.errorResponse(message.MsgTypeSessionEstablishmentResponse, conn.peerSEID(req, addr), req.Sequence(), failure.cause, ie.NewOffendingIE(failure.offending)), isTraced, nil
+		return conn.errorResponse(message.MsgTypeSessionEstablishmentResponse, conn.peerSEID(req, ctx.nodeID), req.Sequence(), failure.cause, ie.NewOffendingIE(failure.offending)), isTraced, nil
 	}
 
-	association := conn.associationForMessage(req, addr)
+	association := ctx.association
 	if association == nil {
-		log.Warn().Msgf("Rejecting Session Establishment Request from: %s (no association)", addr)
+		log.Warn().Msgf("Rejecting Session Establishment Request from: %s (no association)", ctx.peer)
 		PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(ie.CauseNoEstablishedPFCPAssociation)).Inc()
 		return message.NewSessionEstablishmentResponse(0, req.Sequence(), conn.profile.NodeID(conn.nodeId), ie.NewCause(ie.CauseNoEstablishedPFCPAssociation)), isTraced, nil
 	}
@@ -59,24 +59,17 @@ func HandlePfcpSessionEstablishmentRequest(conn *PfcpConnection, msg message.Mes
 	// CP F-SEID IP address, not necessarily the datagram's source address.
 	if req.RecoveryTimeStamp != nil {
 		if stamp, err := req.RecoveryTimeStamp.RecoveryTimeStamp(); err == nil {
-			entity := sessionEntity(req, addr)
-			missing := 0
-			for address := range strings.SplitSeq(entity, " ") {
-				if _, exists := association.recoveries[address]; !exists {
-					missing++
-				}
-			}
-			if len(association.recoveries)+missing > 1024 {
-				return message.NewSessionEstablishmentResponse(remoteSEID.SEID, req.Sequence(), ie.NewCause(ie.CauseNoResourcesAvailable)), isTraced, nil
-			}
-			for address := range strings.SplitSeq(entity, " ") {
-				previous := association.recoveries[address]
-				if !conn.observeEntityRecovery(association.ID, address, stamp, true) {
-					if stamp.After(previous) {
-						return message.NewSessionEstablishmentResponse(remoteSEID.SEID, req.Sequence(), ie.NewCause(ie.CauseSystemFailure)), isTraced, nil
-					}
+			conn.pruneIdleRecoveries(association)
+			defer conn.pruneIdleRecoveries(association)
+			// A stale IPv6 stamp must not invalidate sessions through the IPv4
+			// half of the same F-SEID, or vice versa (TS 23.007 §19A).
+			for address := range strings.SplitSeq(ctx.entity, " ") {
+				if stamp.Before(association.recoveryStamp(address)) {
 					return nil, isTraced, nil
 				}
+			}
+			for address := range strings.SplitSeq(ctx.entity, " ") {
+				conn.applyEntityRecovery(association, address, stamp)
 			}
 		}
 	}
@@ -138,7 +131,7 @@ func HandlePfcpSessionEstablishmentRequest(conn *PfcpConnection, msg message.Mes
 
 	conn.stagePacketBuffering(association, nil, session, createSessionMutation, false)
 	if err := operationPool.Commit(); err != nil {
-		logger.Warn().Msgf("Session Establishment Request from %s failed, rolling back", addr)
+		logger.Warn().Msgf("Session Establishment Request from %s failed, rolling back", ctx.peer)
 		logger.Debug().Msgf("session rules after failed commit: \n\tQER%+v, \n\tFAR%+v, \n\tURR%+v, \n\tPDR%+v", session.QERs, session.FARs, session.URRs, session.PDRs)
 		return message.NewSessionEstablishmentResponse(remoteSEID.SEID, req.Sequence(), append([]*ie.IE{conn.profile.NodeID(conn.nodeId)}, ruleFailureIEs(err)...)...), isTraced, nil
 	}
@@ -173,18 +166,18 @@ func HandlePfcpSessionEstablishmentRequest(conn *PfcpConnection, msg message.Mes
 	}
 
 	PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(ie.CauseRequestAccepted)).Inc()
-	logger.Debug().Msgf("Session Establishment Request from %s accepted.", addr)
+	logger.Debug().Msgf("Session Establishment Request from %s accepted.", ctx.peer)
 
 	return estResp, isTraced, nil
 }
 
-func HandlePfcpSessionDeletionRequest(conn *PfcpConnection, msg message.Message, addr string) (result message.Message, tracedResult bool, handlerErr error) {
+func HandlePfcpSessionDeletionRequest(conn *PfcpConnection, msg message.Message, ctx RequestContext) (result message.Message, tracedResult bool, handlerErr error) {
 	req := msg.(*message.SessionDeletionRequest)
-	log.Debug().Msgf("Got Session Deletion Request from: %s. \n", addr)
+	log.Debug().Msgf("Got Session Deletion Request from: %s. \n", ctx.peer)
 
-	association := conn.associationForMessage(req, addr)
+	association := ctx.association
 	if association == nil {
-		log.Warn().Msgf("Rejecting Session Deletion Request from: %s (no association)", addr)
+		log.Warn().Msgf("Rejecting Session Deletion Request from: %s (no association)", ctx.peer)
 		PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(ie.CauseNoEstablishedPFCPAssociation)).Inc()
 		return message.NewSessionDeletionResponse(0, req.Sequence(), ie.NewCause(ie.CauseNoEstablishedPFCPAssociation)), false, nil
 	}
@@ -194,7 +187,7 @@ func HandlePfcpSessionDeletionRequest(conn *PfcpConnection, msg message.Message,
 
 	before, ok := association.Sessions[req.SEID()]
 	if !ok {
-		log.Warn().Msgf("Rejecting Session Deletion Request from: %s (unknown SEID)", addr)
+		log.Warn().Msgf("Rejecting Session Deletion Request from: %s (unknown SEID)", ctx.peer)
 		PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(ie.CauseSessionContextNotFound)).Inc()
 		return message.NewSessionDeletionResponse(0, req.Sequence(), ie.NewCause(ie.CauseSessionContextNotFound)), false, nil
 	}
@@ -216,20 +209,20 @@ func HandlePfcpSessionDeletionRequest(conn *PfcpConnection, msg message.Message,
 
 	operationPool := NewOperationPool()
 	operationPool.Before = start
-	deletedURRs := make([]*ie.IE, 0, len(session.URRs))
+	var deletedURRs detachedUsage
 	pdrContext := NewPDRCreationContext(session, conn.sessionResources())
 	pdrContext.N3Address, pdrContext.N9Address = conn.sessionN3Address(session), cloneIP(conn.n9Address)
 
 	err := processDeletionRequestRules(conn, logger, operationPool, pdrContext, session, &deletedURRs)
 	if err != nil {
-		logger.Warn().Msgf("Session Deletion Request from %s failed, rolling back", addr)
+		logger.Warn().Msgf("Session Deletion Request from %s failed, rolling back", ctx.peer)
 		PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(ie.CauseRuleCreationModificationFailure)).Inc()
 		return message.NewSessionDeletionResponse(session.RemoteSEID, req.Sequence(), ruleFailureIEs(err)...), traced, nil
 	}
 
 	conn.stagePacketBuffering(association, before, session, deleteSessionMutation, false)
 	if err := operationPool.Commit(); err != nil {
-		logger.Warn().Msgf("Session Deletion Request from %s failed, rolling back", addr)
+		logger.Warn().Msgf("Session Deletion Request from %s failed, rolling back", ctx.peer)
 		PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(ie.CauseRuleCreationModificationFailure)).Inc()
 		return message.NewSessionDeletionResponse(session.RemoteSEID, req.Sequence(), ruleFailureIEs(err)...), traced, nil
 	}
@@ -250,17 +243,17 @@ func HandlePfcpSessionDeletionRequest(conn *PfcpConnection, msg message.Message,
 	PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(ie.CauseRequestAccepted)).Inc()
 	delResp := message.NewSessionDeletionResponse(session.RemoteSEID, req.Sequence(), additionalIEs...)
 
-	return conn.deferredUsageResponse(binding, delResp, func() { delResp.UsageReport = deletedURRs }), traced, nil
+	return conn.deferredUsageResponse(ctx, binding, delResp, &deletedURRs), traced, nil
 }
 
-func HandlePfcpSessionModificationRequest(conn *PfcpConnection, msg message.Message, addr string) (result message.Message, tracedResult bool, handlerErr error) {
+func HandlePfcpSessionModificationRequest(conn *PfcpConnection, msg message.Message, ctx RequestContext) (result message.Message, tracedResult bool, handlerErr error) {
 	req := msg.(*message.SessionModificationRequest)
-	log.Debug().Msgf("Got Session Modification Request from: %s. \n", addr)
+	log.Debug().Msgf("Got Session Modification Request from: %s. \n", ctx.peer)
 
-	log.Debug().Msgf("Finding association for %s", addr)
-	association := conn.associationForMessage(req, addr)
+	log.Debug().Msgf("Finding association for %s", ctx.peer)
+	association := ctx.association
 	if association == nil {
-		log.Warn().Msgf("Rejecting Session Modification Request from: %s (no association)", addr)
+		log.Warn().Msgf("Rejecting Session Modification Request from: %s (no association)", ctx.peer)
 		PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(ie.CauseNoEstablishedPFCPAssociation)).Inc()
 		return message.NewSessionModificationResponse(req.SEID(), req.Sequence(), ie.NewCause(ie.CauseNoEstablishedPFCPAssociation)), false, nil
 	}
@@ -268,7 +261,7 @@ func HandlePfcpSessionModificationRequest(conn *PfcpConnection, msg message.Mess
 	log.Debug().Msgf("Finding session %d", req.SEID())
 	session, ok := association.Sessions[req.SEID()]
 	if !ok {
-		log.Warn().Msgf("Rejecting Session Modification Request from: %s (unknown SEID)", addr)
+		log.Warn().Msgf("Rejecting Session Modification Request from: %s (unknown SEID)", ctx.peer)
 		PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(ie.CauseSessionContextNotFound)).Inc()
 		return message.NewSessionModificationResponse(0, req.Sequence(), ie.NewCause(ie.CauseSessionContextNotFound)), false, nil
 	}
@@ -310,7 +303,7 @@ func HandlePfcpSessionModificationRequest(conn *PfcpConnection, msg message.Mess
 
 	createdPDRs := make([]SPDRInfo, 0, len(req.CreatePDR))
 	updatedPDRs := make([]SPDRInfo, 0, len(req.UpdatePDR))
-	removedURRs := make([]*ie.IE, 0, len(req.RemoveURR))
+	var removedURRs detachedUsage
 	pdrContext := NewPDRCreationContext(session, conn.sessionResources())
 	pdrContext.N3Address, pdrContext.N9Address = conn.sessionN3Address(session), cloneIP(conn.n9Address)
 	operationPool := NewOperationPool()
@@ -418,7 +411,7 @@ func HandlePfcpSessionModificationRequest(conn *PfcpConnection, msg message.Mess
 	modResp := message.NewSessionModificationResponse(session.RemoteSEID, req.Sequence(), additionalIEs...)
 	PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(ie.CauseRequestAccepted)).Inc()
 
-	return conn.deferredUsageResponse(binding, modResp, func() { modResp.UsageReport = removedURRs }), traced, nil
+	return conn.deferredUsageResponse(ctx, binding, modResp, &removedURRs), traced, nil
 }
 
 // ruleFailure identifies a rule that could not be stored or applied.
@@ -722,9 +715,9 @@ func updateUrr(info *ebpf.UrrInfo, rule *ie.IE) {
 	}
 }
 
-func HandlePfcpSessionReportResponse(conn *PfcpConnection, msg message.Message, addr string) (message.Message, bool, error) {
+func HandlePfcpSessionReportResponse(conn *PfcpConnection, msg message.Message, ctx RequestContext) (message.Message, bool, error) {
 	srr := msg.(*message.SessionReportResponse)
-	log.Debug().Msgf("Got Session Report Response from: %s.", addr)
+	log.Debug().Msgf("Got Session Report Response from: %s.", ctx.peer)
 
 	if zerolog.GlobalLevel() <= zerolog.DebugLevel {
 		printSessionReportResponse(srr)
@@ -789,7 +782,7 @@ func processDeletionRequestRules(
 	operationPool *OperationPool,
 	pdrContext *PDRCreationContext,
 	session *Session,
-	deletedURRs *[]*ie.IE,
+	deletedURRs *detachedUsage,
 ) error {
 	mapOperations := conn.mapOperations
 
@@ -830,11 +823,10 @@ func processDeletionRequestRules(
 			Detach: func() error { return mapOperations.DetachRule(3, urr.GlobalId) },
 			Retire: func(urrID uint32, urr SUrrInfo) func() error {
 				return func() error {
+					collect := deletedURRs.detach(urrID, urr)
 					return deferUsage(mapOperations, urr.GlobalId, func(data ebpf.UrrInfo) {
 
-						uplink := data.UplinkVolume - urr.UrrInfo.UplinkVolume + urr.UnreportedUplink
-						downlink := data.DownlinkVolume - urr.UrrInfo.DownlinkVolume + urr.UnreportedDownlink
-
+						uplink, downlink := collect(data)
 						deletionReportIEs := append([]*ie.IE{
 							ie.NewURRID(urrID),
 							conn.profile.URSEQN(urr.ReportSeqNumber),
@@ -846,7 +838,7 @@ func processDeletionRequestRules(
 						}, conn.profile.UsageReportDeletionVendorIEs()...)
 						report := ie.NewUsageReportWithinSessionDeletionResponse(deletionReportIEs...)
 
-						*deletedURRs = append(*deletedURRs, report)
+						deletedURRs.reports = append(deletedURRs.reports, report)
 
 					})
 				}
@@ -865,7 +857,7 @@ func processModificationRequestRules(
 	req *message.SessionModificationRequest,
 	createdPDRs *[]SPDRInfo,
 	updatedPDRs *[]SPDRInfo,
-	removedURRs *[]*ie.IE,
+	removedURRs *detachedUsage,
 	session *Session,
 	farUpdates *[]farUpdate,
 ) error {
@@ -1438,7 +1430,7 @@ func removeURRs(
 	session *Session,
 	operationPool *OperationPool,
 	logger zerolog.Logger,
-	removedURRs *[]*ie.IE,
+	removedURRs *detachedUsage,
 	profile PfcpProfile,
 ) error {
 	for _, urr := range URRs {
@@ -1458,10 +1450,9 @@ func removeURRs(
 		operationPool.AddRule(ie.RuleIDTypeURR, urrID, Operation{
 			Detach: func() error { return mapOperations.DetachRule(3, oldUrr.GlobalId) },
 			Retire: func() error {
+				collect := removedURRs.detach(urrID, oldUrr)
 				return deferUsage(mapOperations, oldUrr.GlobalId, func(newReport ebpf.UrrInfo) {
-					uplink := newReport.UplinkVolume - oldUrr.UrrInfo.UplinkVolume + oldUrr.UnreportedUplink
-					downlink := newReport.DownlinkVolume - oldUrr.UrrInfo.DownlinkVolume + oldUrr.UnreportedDownlink
-
+					uplink, downlink := collect(newReport)
 					report := ie.NewUsageReportWithinSessionModificationResponse(
 						ie.NewURRID(urrID),
 						profile.URSEQN(oldUrr.ReportSeqNumber),
@@ -1476,7 +1467,7 @@ func removeURRs(
 							0, 0, 0),
 					)
 
-					*removedURRs = append(*removedURRs, report)
+					removedURRs.reports = append(removedURRs.reports, report)
 				})
 			},
 		})

@@ -72,7 +72,7 @@ func TestSwapQERAtSessionLimit(t *testing.T) {
 	for id := uint32(1); id <= ebpf.MaxRulesPerSession; id++ {
 		req.CreateQER = append(req.CreateQER, create(id))
 	}
-	reply, _, err := HandlePfcpSessionEstablishmentRequest(conn, req, peer)
+	reply, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, conn, req, peer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestSwapQERAtSessionLimit(t *testing.T) {
 	fseid, _ := accepted.UPFSEID.FSEID()
 	modify := func(seq uint32, want uint8, rules ...*ie.IE) {
 		t.Helper()
-		reply, _, err := HandlePfcpSessionModificationRequest(conn, message.NewSessionModificationRequest(fseid.SEID, seq, rules...), peer)
+		reply, _, err := handleFrom(HandlePfcpSessionModificationRequest, conn, message.NewSessionModificationRequest(fseid.SEID, seq, rules...), peer)
 		if err != nil {
 			t.Fatal(err)
 		}

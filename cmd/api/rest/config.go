@@ -293,6 +293,24 @@ func decodeSection(body []byte, section any) error {
 // Revalidate against the latest snapshot after waiting for any intervening
 // edit. Only this transaction holds editMu, never the request or response I/O.
 func (h *ApiHandler) applySection(ctx context.Context, section any) (int, error) {
+	// Resolve connectors before taking editMu. Publication and persistence
+	// still use the same serialized transaction as other configuration edits.
+	var apply func(func() error) error
+	var err error
+	switch v := section.(type) {
+	case *PFCPN4Config:
+		apply, err = core.PreparePFCPUpdate(h.pfcpSrv, core.N4PFCPKeyName, v.PFCPAddress, v.PFCPNodeID, v.PFCPRemoteNode)
+	case *PFCPSxaConfig:
+		apply, err = core.PreparePFCPUpdate(h.pfcpSrv, core.SxaPFCPKeyName, v.SXAAddress, v.SXANodeID, v.SXARemoteNode)
+	case *PFCPSxbConfig:
+		apply, err = core.PreparePFCPUpdate(h.pfcpSrv, core.SxbPFCPKeyName, v.SXBAddress, v.SXBNodeID, v.SXBRemoteNode)
+	}
+	if errors.Is(err, core.ErrNonePFCPConn) {
+		return http.StatusBadRequest, err
+	}
+	if err != nil {
+		return http.StatusInternalServerError, err
+	}
 	h.editMu.Lock()
 	defer h.editMu.Unlock()
 	if h.stopping.Load() || ctx.Err() != nil {
@@ -311,11 +329,8 @@ func (h *ApiHandler) applySection(ctx context.Context, section any) (int, error)
 		h.cfgMu.Unlock()
 		return nil
 	}
-	endpoint := func(key, addr, node string, peers []string) (int, error) {
-		if h.pfcpSrv[key] == nil {
-			return http.StatusBadRequest, fmt.Errorf("PFCP connection for %s not found", key)
-		}
-		if err := core.UpdatePFCPConnectionsAndPersist(h.pfcpSrv, key, addr, node, peers, persist); err != nil {
+	if apply != nil {
+		if err := apply(persist); err != nil {
 			return http.StatusInternalServerError, err
 		}
 		return http.StatusOK, nil
@@ -341,12 +356,6 @@ func (h *ApiHandler) applySection(ctx context.Context, section any) (int, error)
 		if err := h.applyAddresses(next); err != nil {
 			return http.StatusInternalServerError, err
 		}
-	case *PFCPN4Config:
-		return endpoint(core.N4PFCPKeyName, v.PFCPAddress, v.PFCPNodeID, v.PFCPRemoteNode)
-	case *PFCPSxaConfig:
-		return endpoint(core.SxaPFCPKeyName, v.SXAAddress, v.SXANodeID, v.SXARemoteNode)
-	case *PFCPSxbConfig:
-		return endpoint(core.SxbPFCPKeyName, v.SXBAddress, v.SXBNodeID, v.SXBRemoteNode)
 	case *PFCPTimersConfig:
 		core.UpdateAssociationSetupTimeout(h.pfcpSrv, v.AssociationSetupTimeout)
 		core.UpdateHeartbeatTimeout(h.pfcpSrv, v.HeartbeatTimeout)

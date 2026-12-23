@@ -2,6 +2,15 @@ basePath: /api/v1
 consumes:
 - application/json
 definitions:
+  config.PFCPPeerConfig:
+    properties:
+      addresses:
+        items:
+          type: string
+        type: array
+      node_id:
+        type: string
+    type: object
   config.UpfConfig:
     properties:
       allowed_apns:
@@ -99,6 +108,10 @@ definitions:
       pfcp_peer_allow_list:
         items:
           type: string
+        type: array
+      pfcp_peers:
+        items:
+          $ref: '#/definitions/config.PFCPPeerConfig'
         type: array
       pfcp_profile:
         type: string
@@ -285,9 +298,6 @@ definitions:
         type: string
       Is5G:
         type: boolean
-      LocalSEID:
-        format: int64
-        type: integer
       MSISDN:
         type: string
       PDRs:
@@ -298,22 +308,40 @@ definitions:
         additionalProperties:
           $ref: '#/definitions/core.SQerInfo'
         type: object
-      RemoteSEID:
-        format: int64
-        type: integer
       Traced:
         type: boolean
       URRs:
         additionalProperties:
           $ref: '#/definitions/core.SUrrInfo'
         type: object
+      localSEID:
+        format: uint64
+        minimum: 0
+        type: integer
+      localSEIDString:
+        description: Decimal strings preserve all 64 bits for clients using binary64
+          numbers.
+        example: "7730941132800000002"
+        type: string
+      remoteSEID:
+        format: uint64
+        minimum: 0
+        type: integer
+      remoteSEIDString:
+        example: "18446744073709551615"
+        type: string
     type: object
   core.SessionReleaseResult:
     properties:
       epfar:
         type: boolean
       seid:
+        format: uint64
+        minimum: 0
         type: integer
+      seidString:
+        example: "7730941132800000002"
+        type: string
     type: object
   ebpf.FarInfo:
     properties:
@@ -1350,7 +1378,7 @@ paths:
         in: query
         name: msisdn
         type: string
-      - description: ID of the session to delete
+      - description: Unsigned decimal localSEIDString returned by GET
         in: query
         name: id
         type: string
@@ -1387,7 +1415,8 @@ paths:
     get:
       description: Filters may match different PDRs of the same session. IPv6 uses
         the assigned UE prefix. Results are ordered by interface, peer and local SEID.
-        Empty pages return an empty array.
+        Empty pages return an empty array. Use localSEIDString and remoteSEIDString
+        for lossless unsigned 64-bit identifiers.
       parameters:
       - description: UE address or overlapping CIDR prefix
         in: query

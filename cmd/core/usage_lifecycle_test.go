@@ -54,7 +54,7 @@ func TestUsageReportsIncludeMeasurementStart(t *testing.T) {
 				if kind == "last PDR" {
 					remove = ie.NewRemovePDR(ie.NewPDRID(1))
 				}
-				reply, _, err := HandlePfcpSessionModificationRequest(conn, message.NewSessionModificationRequest(2, 2, remove), "127.0.0.1")
+				reply, _, err := handleFrom(HandlePfcpSessionModificationRequest, conn, message.NewSessionModificationRequest(2, 2, remove), "127.0.0.1")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -68,7 +68,7 @@ func TestUsageReportsIncludeMeasurementStart(t *testing.T) {
 				}
 				start, end = fields.StartTime, fields.EndTime
 			case "delete session":
-				reply, _, err := HandlePfcpSessionDeletionRequest(conn, message.NewSessionDeletionRequest(2, 2), "127.0.0.1")
+				reply, _, err := handleFrom(HandlePfcpSessionDeletionRequest, conn, message.NewSessionDeletionRequest(2, 2), "127.0.0.1")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -215,7 +215,7 @@ func TestFinalUsageReportsStartAtZeroPerURR(t *testing.T) {
 		session.NewUrr(11, 1, ebpf.UrrInfo{})
 		session.NewUrr(22, 2, ebpf.UrrInfo{})
 		conn.GetAssociation(peer).Sessions[2] = session
-		reply, _, err := HandlePfcpSessionDeletionRequest(conn, message.NewSessionDeletionRequest(2, 1), peer)
+		reply, _, err := handleFrom(HandlePfcpSessionDeletionRequest, conn, message.NewSessionDeletionRequest(2, 1), peer)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -321,7 +321,7 @@ func TestLastPDRRemovalReportsAndResetsRetainedURR(t *testing.T) {
 	s.PutPDR(1, SPDRInfo{PdrID: 1, Teid: 10, URRIDs: []uint32{11}, PdrInfo: ebpf.PdrInfo{SessionID: 2, PdrID: 1, UrrIDs: []uint32{1}}})
 	conn.GetAssociation(peer).Sessions[2] = s
 	beforeReset := time.Now()
-	reply, _, err := HandlePfcpSessionModificationRequest(conn, message.NewSessionModificationRequest(2, 1, ie.NewRemovePDR(ie.NewPDRID(1))), peer)
+	reply, _, err := handleFrom(HandlePfcpSessionModificationRequest, conn, message.NewSessionModificationRequest(2, 1, ie.NewRemovePDR(ie.NewPDRID(1))), peer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,7 +353,7 @@ func TestActivatingVolumeTriggerRequiresThreshold(t *testing.T) {
 	s.CPFSEIDIPv4 = net.ParseIP("127.0.0.1")
 	s.NewUrr(11, 1, ebpf.UrrInfo{})
 	conn.GetAssociation(peer).Sessions[2] = s
-	reply, _, err := HandlePfcpSessionModificationRequest(conn, message.NewSessionModificationRequest(2, 1, ie.NewUpdateURR(ie.NewURRID(11), ie.NewReportingTriggers(2, 0))), peer)
+	reply, _, err := handleFrom(HandlePfcpSessionModificationRequest, conn, message.NewSessionModificationRequest(2, 1, ie.NewUpdateURR(ie.NewURRID(11), ie.NewReportingTriggers(2, 0))), peer)
 	if err != nil {
 		t.Fatal(err)
 	}

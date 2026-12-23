@@ -10,6 +10,7 @@ import (
 
 	"github.com/cilium/ebpf/link"
 	"github.com/gin-gonic/gin"
+	"github.com/gomaja-labs/go-eupf/cmd/config"
 	"github.com/rs/zerolog"
 )
 
@@ -19,8 +20,10 @@ func TestConfigurationEditsDoNotMutateStartupConfig(t *testing.T) {
 	t.Chdir(t.TempDir())
 	startup := validEditConfig()
 	startup.InterfaceName = []string{"original"}
+	startup.PfcpPeers = []config.PFCPPeerConfig{{NodeID: "5gc.example", Addresses: []string{"192.0.2.1"}}}
 	h := NewApiHandler(nil, nil, nil, &startup, nil, nil, nil)
 	h.Cfg.InterfaceName[0] = "api-owned"
+	h.Cfg.PfcpPeers[0].Addresses[0] = "192.0.2.2"
 	router := h.InitRoutes()
 	var wg sync.WaitGroup
 	wg.Go(func() {
@@ -39,10 +42,10 @@ func TestConfigurationEditsDoNotMutateStartupConfig(t *testing.T) {
 		for range 40 {
 			out := httptest.NewRecorder()
 			router.ServeHTTP(out, httptest.NewRequest(http.MethodGet, "http://localhost/api/v1/config", nil))
-			if out.Code != 200 {
-				t.Errorf("read status=%d", out.Code)
+			if out.Code != 200 || !strings.Contains(out.Body.String(), "192.0.2.2") {
+				t.Errorf("peer policy missing from config read (status=%d)", out.Code)
 			}
-			if startup.LoggingLevel != "info" || startup.InterfaceName[0] != "original" {
+			if startup.LoggingLevel != "info" || startup.InterfaceName[0] != "original" || startup.PfcpPeers[0].Addresses[0] != "192.0.2.1" {
 				t.Error("runtime edit mutated shared startup config")
 			}
 		}

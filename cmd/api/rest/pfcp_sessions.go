@@ -25,7 +25,7 @@ import (
 //	@Produce	json
 //	@Param		imsi	query		string	false	"IMSI of the session to delete"
 //	@Param		msisdn	query		string	false	"MSISDN of the session to delete"
-//	@Param		id		query		string	false	"ID of the session to delete"
+//	@Param		id		query		string	false	"Unsigned decimal localSEIDString returned by GET"
 //	@Success	200		{object}	core.SessionReleaseResult
 //	@Failure	400		{object}	map[string]string
 //	@Failure	404		{object}	map[string]string
@@ -88,7 +88,7 @@ func (h *ApiHandler) deletePfcpSessions(c *gin.Context) {
 
 // ListPfcpSessionsFiltered godoc
 // @Summary List PFCP sessions matching all supplied filters
-// @Description Filters may match different PDRs of the same session. IPv6 uses the assigned UE prefix. Results are ordered by interface, peer and local SEID. Empty pages return an empty array.
+// @Description Filters may match different PDRs of the same session. IPv6 uses the assigned UE prefix. Results are ordered by interface, peer and local SEID. Empty pages return an empty array. Use localSEIDString and remoteSEIDString for lossless unsigned 64-bit identifiers.
 // @Tags PFCP
 // @Produce json
 // @Param ip query string false "UE address or overlapping CIDR prefix"

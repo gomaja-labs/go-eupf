@@ -3,8 +3,8 @@ package core
 import (
 	"errors"
 	"fmt"
-	"net"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/gomaja-labs/go-eupf/cmd/config"
@@ -16,8 +16,9 @@ import (
 // SessionReleaseResult describes a committed local deletion. Report delivery
 // continues independently; EPFAR reports whether both functions negotiated PSDBU.
 type SessionReleaseResult struct {
-	SEID  uint64 `json:"seid"`
-	EPFAR bool   `json:"epfar"`
+	SEID       uint64 `json:"seid" format:"uint64" minimum:"0"`
+	SEIDString string `json:"seidString" example:"7730941132800000002"`
+	EPFAR      bool   `json:"epfar"`
 }
 
 type localSessionRelease struct {
@@ -62,6 +63,7 @@ func (conn *PfcpConnection) beginLocalSessionReleaseLocked(assoc *NodeAssociatio
 		entity = entityAddresses(session.CPFSEIDIPv4, session.CPFSEIDIPv6, assoc.Addr)
 	}
 	binding := conn.bindSessionLocked(assoc, session)
+	usage.delivery.seid = session.LocalSEID
 	release := &localSessionRelease{binding: binding, entity: entity, usage: usage, ready: usage.ready == nil, charge: charge, generations: make(map[uint32]uint64, len(session.URRs))}
 	for id, urr := range session.URRs {
 		release.generations[id] = urr.generation
@@ -105,7 +107,7 @@ func (conn *PfcpConnection) beginLocalSessionReleaseLocked(assoc *NodeAssociatio
 	// Keep only the addressing metadata while final usage is outstanding.
 	binding.session = metadata
 	conn.indexLocalRelease(release, 1)
-	return SessionReleaseResult{SEID: session.LocalSEID, EPFAR: associationEPFAR(assoc)}, nil
+	return SessionReleaseResult{SEID: session.LocalSEID, SEIDString: strconv.FormatUint(session.LocalSEID, 10), EPFAR: associationEPFAR(assoc)}, nil
 }
 
 func (conn *PfcpConnection) completeLocalReleaseRequestLocked(request *pendingRequest, result requestResult) {
@@ -266,6 +268,7 @@ func (conn *PfcpConnection) serviceLocalSessionReleases() {
 				release.ready = true
 				if err != nil {
 					release.failure = err
+					release.usage.delivery.recordLoss("local release counter failure")
 					conn.terminalError = errors.Join(conn.terminalError, fmt.Errorf("final local-release usage: %w", err))
 					if conn.failures == nil {
 						conn.failures = make(chan error, 1)
@@ -298,12 +301,18 @@ func (conn *PfcpConnection) serviceLocalSessionReleases() {
 				continue
 			}
 		}
-		if release.canceled || conn.associationByID(assoc.ID) != assoc || assoc.cleaning || conn.isClosed() {
+		peer := session.reportPeer(conn)
+		if peer == nil || release.canceled || conn.associationByID(assoc.ID) != assoc || assoc.cleaning || conn.isClosed() {
+			reason := "association removed during local release"
+			if peer == nil {
+				reason = "no usable CP F-SEID address during local release"
+				PfcpReportFailures.WithLabelValues("missing_address").Inc()
+			}
 			for _, report := range release.reports[release.next:] {
 				fields, _ := report.UsageReportWithinSessionReportRequest()
 				volume, _ := fields.VolumeMeasurement.VolumeMeasurement()
 				id, _ := fields.URRID.URRID()
-				recordUndeliveredUsage(&pendingRequest{localSEID: session.LocalSEID, usage: []reportedUsage{{id: id, uplink: volume.UplinkVolume, downlink: volume.DownlinkVolume}}}, "association removed during local release")
+				recordUndeliveredUsage(&pendingRequest{localSEID: session.LocalSEID, usage: []reportedUsage{{id: id, uplink: volume.UplinkVolume, downlink: volume.DownlinkVolume}}}, reason)
 			}
 			conn.finishLocalReleaseLocked(release)
 			continue
@@ -332,7 +341,6 @@ func (conn *PfcpConnection) serviceLocalSessionReleases() {
 			ies = append(ies, ie.NewPFCPSRReqFlags(1))
 		}
 		report := message.NewSessionReportRequest(session.RemoteSEID, 0, ies...)
-		peer := &net.UDPAddr{IP: cloneIP(session.controlIP(conn)), Port: 8805}
 		socket := conn.socket()
 		wire, err := conn.prepareRequestContext(report, peer, session.Traced, socket, release.entity, assoc, session.LocalSEID)
 		if err != nil {

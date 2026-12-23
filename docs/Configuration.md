@@ -43,6 +43,7 @@ Rule map sizes are admission capacities, with extra physical slots described bel
 | `buffer_packets` | `UPF_BUFFER_PACKETS` | `--buffer-packets` | `4096` | 0 selects 4096; 1–65536 | Restart | defaultEnv.UPF_BUFFER_PACKETS = 4096 | Process-wide retained Ethernet-frame slots (2048 bytes per frame). |
 | `buffer_per_session` | `UPF_BUFFER_PER_SESSION` | `--buffer-per-session` | `4` | 0 selects 4; 1–64 and no greater than buffer_packets | Restart | defaultEnv.UPF_BUFFER_PER_SESSION = 4 | Retained-packet ceiling per session across its FARs. |
 | `buffer_retention_seconds` | `UPF_BUFFER_RETENTION_SECONDS` | `--buffer-retention-seconds` | `30` | 0 selects 30; 1–86400 seconds | Restart | defaultEnv.UPF_BUFFER_RETENTION_SECONDS = 30 | Ordinary buffering and output-retry retention. |
+| `pfcp_peers` | `UPF_PFCP_PEERS` | `--pfcp-peers` | `[]` | Array of `node_id` and `addresses` bindings | Restart | env | Restrict each Node ID to its configured IPs and CIDRs. Use a JSON array for environment and flag values. See [peer policy](pfcp-transport.md#peer-identity-and-routing). |
 | `pfcp_peer_allow_list` | `UPF_PFCP_PEER_ALLOW_LIST` | `--pfcp-peer-allow-list` | `[]` | IP address / CIDR list | Restart | env | Required for non-loopback N4, Sxa or Sxb unless explicitly opted out. Applied before PFCP decoding. |
 | `pfcp_allow_any_peer` | `UPF_PFCP_ALLOW_ANY_PEER` | `--pfcp-allow-any-peer` | `false` | boolean | Restart | env | Permit an empty list off loopback. A configured list still applies. |
 | `pfcp_request_timeout` | `UPF_PFCP_REQUEST_TIMEOUT` | `--pfcp-request-timeout` | `5` | 0 selects 5; 1–3600 seconds | Restart | env | T1 for originated requests other than heartbeats. |
@@ -60,13 +61,13 @@ Rule map sizes are admission capacities, with extra physical slots described bel
 | `api_token` | `UPF_API_TOKEN` | `--api-token` | `""` | Empty only on loopback; otherwise HTTP token68 characters | Restart | api.token / api.existingSecret (generated when unset) | Bearer token for management and Swagger routes; health is public. |
 | `api_allowed_origins` | `UPF_API_ALLOWED_ORIGINS` | `--api-allowed-origins` | `[]` | Explicit HTTP(S) origin list, no wildcards, paths, queries or credentials | Restart | env | Explicit management API CORS allow list. |
 | `api_address` | `UPF_API_ADDRESS` | `--aaddr` | `127.0.0.1:8080` | host:port | Restart | defaultEnv.UPF_API_ADDRESS = :8080 | Management REST listener. |
-| `pfcp_address` | `UPF_PFCP_ADDRESS` | `--paddr` | `127.0.0.1:8805` | host:port | REST PFCP section or restart | defaultEnv.UPF_PFCP_ADDRESS = 127.0.0.1:8805 | N4 PFCP listener. |
+| `pfcp_address` | `UPF_PFCP_ADDRESS` | `--paddr` | `127.0.0.1:8805` | IP:port, :port or localhost:port | REST PFCP section or restart | defaultEnv.UPF_PFCP_ADDRESS = 127.0.0.1:8805 | N4 PFCP listener. |
 | `pfcp_node_id` | `UPF_PFCP_NODE_ID` | `--nodeid` | `127.0.0.1` | Hostname or IP address | REST PFCP section or restart | defaultEnv.UPF_PFCP_NODE_ID = pod IP | N4 Node ID. |
 | `pfcp_remote_node` | `UPF_PFCP_REMOTE_NODE` | `--pfcprnode` | `[]` | Hostname / IP address list; empty starts no outgoing associations | REST PFCP section or restart | env | Remote N4 peers for UP-initiated association setup. |
 | `sxa_remote_node` | `UPF_SXA_REMOTE_NODE` | `--sxanode` | `[]` | Hostname / IP address list; empty starts no outgoing associations | REST PFCP section or restart | env | Remote Sxa peers for UP-initiated association setup. |
 | `sxb_remote_node` | `UPF_SXB_REMOTE_NODE` | `--sxbnode` | `[]` | Hostname / IP address list; empty starts no outgoing associations | REST PFCP section or restart | env | Remote Sxb peers for UP-initiated association setup. |
-| `sxa_address` | `UPF_SXA_ADDRESS` | `--sxaaddr` | `""` | host:port, or empty to disable endpoint | REST PFCP section or restart | env | Sxa PFCP listener. |
-| `sxb_address` | `UPF_SXB_ADDRESS` | `--sxbaddr` | `""` | host:port, or empty to disable endpoint | REST PFCP section or restart | env | Sxb PFCP listener. |
+| `sxa_address` | `UPF_SXA_ADDRESS` | `--sxaaddr` | `""` | IP:port, :port or localhost:port, or empty to disable endpoint | REST PFCP section or restart | env | Sxa PFCP listener. |
+| `sxb_address` | `UPF_SXB_ADDRESS` | `--sxbaddr` | `""` | IP:port, :port or localhost:port, or empty to disable endpoint | REST PFCP section or restart | env | Sxb PFCP listener. |
 | `sxa_node_id` | `UPF_SXA_NODE_ID` | `--sxanodeid` | `127.0.0.2` | Hostname or IP address, or empty | REST PFCP section or restart | env | Sxa Node ID. |
 | `sxb_node_id` | `UPF_SXB_NODE_ID` | `--sxbnodeid` | `127.0.0.3` | Hostname or IP address, or empty | REST PFCP section or restart | env | Sxb Node ID. |
 | `association_setup_timeout` | `UPF_ASSOCIATION_SETUP_TIMEOUT` | `--astimeout` | `5` | 1–1048576 seconds | REST section or restart | env | Timeout between Association Setup Requests initiated by UPF |

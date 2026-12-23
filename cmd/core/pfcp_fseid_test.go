@@ -79,7 +79,7 @@ func TestInactivityReportFailureIsLocal(t *testing.T) {
 			}
 			session.activity.last = time.Now().Add(-time.Minute)
 			failures := conn.Failures()
-			initial := counterValue(t, inactivitySendErrors)
+			initial := counterValue(t, PfcpReportFailures.WithLabelValues("missing_address"))
 			forceInactivityPoll(conn)
 			conn.serviceInactivity(time.Now())
 			if err := conn.FatalError(); err != nil || conn.isClosed() {
@@ -90,8 +90,8 @@ func TestInactivityReportFailureIsLocal(t *testing.T) {
 				t.Fatal(err)
 			default:
 			}
-			if target == "IPv6 on IPv4 socket" && (session.inactivityArmed || counterValue(t, inactivitySendErrors) != initial+1) {
-				t.Fatal("expected a failed UDP write after report admission")
+			if session.inactivityArmed || counterValue(t, PfcpReportFailures.WithLabelValues("missing_address")) != initial+1 || len(conn.transport.pending) != 0 {
+				t.Fatal("unreachable CP entity admitted for report delivery")
 			}
 			if got := sessionLimitExchange(t, conn, peer, message.NewHeartbeatRequest(4, ie.NewRecoveryTimeStamp(time.Unix(1700000000, 0)), nil)); got.MessageType() != message.MsgTypeHeartbeatResponse {
 				t.Fatalf("connection failed to answer heartbeat: %T", got)

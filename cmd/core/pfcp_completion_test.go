@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/binary"
 	"net"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -18,7 +19,7 @@ func TestOriginatingProceduresReceiveOneTerminalResult(t *testing.T) {
 				peer := identityPeer(t, "127.0.0.2", 8805)
 				address := peer.LocalAddr().(*net.UDPAddr)
 				assoc := NewNodeAssociation("cp.example", "127.0.0.2")
-				assoc.endpoint = address.String()
+				assoc.endpoint = address.AddrPort()
 				session := NewSession(11, 77, "", "", false)
 				session.CPFSEIDIPv4 = net.ParseIP("127.0.0.2")
 				assoc.Sessions[11] = session
@@ -26,7 +27,7 @@ func TestOriginatingProceduresReceiveOneTerminalResult(t *testing.T) {
 				conn.heartbeatTimeout = time.Millisecond
 				conn.requestTimeout = time.Millisecond
 				conn.setupEvery = time.Second
-				conn.SetRemoteNodes([]AssociationConnector{&DefaultAssociationConnector{address: "127.0.0.2"}})
+				conn.SetRemoteNodes([]AssociationConnector{&DefaultAssociationConnector{endpoint: netip.MustParseAddrPort("127.0.0.2:8805")}})
 				var request message.Message
 				switch procedure {
 				case "heartbeat":

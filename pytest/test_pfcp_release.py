@@ -10,7 +10,7 @@ import pytest
 from scapy.contrib import pfcp
 
 from conftest import DESTINATION, Peer, TunnelTraffic, get_json, uplink_far, uplink_pdr
-from test_pfcp_transport import management_request
+from test_pfcp_transport import heartbeat, management_request
 
 
 def children(payload):
@@ -74,6 +74,41 @@ def authenticated_api(path, method="GET", token=None):
         return response.status, json.load(response)
 
 
+@pytest.mark.parametrize("address", ["127.0.0.6", "::1", "0.0.0.0"])
+def test_wildcard_rest_release(server, address):
+    remote = Peer(server(("--paddr", ":8805", "--pfcp-peer-allow-list", "127.0.0.2")))
+    try:
+        remote.associate()
+        assert remote.request(heartbeat()).message_type == 2
+        entity = (pfcp.IE_FSEID(v6=1, seid=77, ipv6=address) if ":" in address
+                  else pfcp.IE_FSEID(v4=1, seid=77, ipv4=address))
+        response = remote.request(pfcp.PFCPSessionEstablishmentRequest(IE_list=[
+            pfcp.IE_NodeId(id_type=0, ipv4=remote.node_address), entity,
+            uplink_far(), uplink_pdr()]), seid=0)
+        assert response[pfcp.IE_Cause].cause == 1
+        seid = str(response[pfcp.IE_FSEID].seid)
+        full = get_json("/api/v1/pfcp_associations/full")[remote.node_address]
+        assert full["RecoveryTimestamp"] == "2023-08-02T21:20:00Z"
+        for row in (full["Sessions"][seid], get_json("/api/v1/pfcp_sessions")[0]):
+            assert row["localSEIDString"] == seid and row["remoteSEIDString"] == "77"
+        status, result = authenticated_api(f"pfcp_sessions?id={seid}", "DELETE")
+        assert status == 200 and result["seidString"] == seid
+        # HTTP success precedes report delivery. Wait for the maintenance loop.
+        metric = ('upf_pfcp_report_failures_total{outcome="missing_address"} 1'
+                  if address == "0.0.0.0" else 'upf_pfcp_tx{message_name="Session Report Request"} 1')
+        deadline = time.monotonic() + 3
+        while True:
+            with urllib.request.urlopen("http://127.0.0.1:19090/metrics", timeout=2) as metrics:
+                if metric in metrics.read().decode().splitlines():
+                    break
+            assert time.monotonic() < deadline, "final report did not reach a delivery decision"
+            time.sleep(.02)
+        assert get_json("/api/v1/pfcp_sessions") == []
+        assert remote.request(heartbeat()).message_type == 2
+    finally:
+        remote.close()
+
+
 @pytest.mark.parametrize("usage,cause", [(False, 1), (True, 77)])
 def test_authenticated_rest_release_is_locally_final(server, usage, cause):
     # This fixture's credential is synthetic and has no use outside this process.
@@ -93,8 +128,12 @@ def test_authenticated_rest_release_is_locally_final(server, usage, cause):
         assert denied.value.code == 401
         traffic = TunnelTraffic(response[pfcp.IE_FTEID].TEID)
         octets = traffic.send("final-local-usage") if usage else 0
-        status, result = authenticated_api(f"pfcp_sessions?id={seid}", "DELETE", token)
-        assert status == 200 and result == {"seid": seid, "epfar": False}
+        status, sessions = authenticated_api("pfcp_sessions", token=token)
+        assert status == 200 and len(sessions) == 1
+        decimal = sessions[0]["localSEIDString"]
+        assert decimal == str(seid) and sessions[0]["localSEID"] == seid
+        status, result = authenticated_api(f"pfcp_sessions?id={decimal}", "DELETE", token)
+        assert status == 200 and result == {"seid": seid, "seidString": decimal, "epfar": False}
         wire = entity.recvfrom(65535)[0]
         request = pfcp.PFCP(wire)
         terminal_report(request, octets)

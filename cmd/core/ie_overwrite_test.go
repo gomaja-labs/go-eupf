@@ -130,7 +130,7 @@ func TestSessionOverwrite(t *testing.T) {
 		ie.NewRecoveryTimeStamp(time.Now()),
 	)
 	remoteIP := "127.0.0.1"
-	response, _, err := HandlePfcpAssociationSetupRequest(&pfcpConn, asReq, remoteIP)
+	response, _, err := handleFrom(HandlePfcpAssociationSetupRequest, &pfcpConn, asReq, remoteIP)
 	if err != nil {
 		t.Errorf("Error handling association setup request: %s", err)
 	}
@@ -182,27 +182,27 @@ func TestSessionOverwrite(t *testing.T) {
 	)
 
 	// Send first request
-	_, _, err = HandlePfcpSessionEstablishmentRequest(&pfcpConn, seReq1, remoteIP)
+	_, _, err = handleFrom(HandlePfcpSessionEstablishmentRequest, &pfcpConn, seReq1, remoteIP)
 	if err != nil {
 		t.Errorf("Error handling session establishment request: %s", err)
 	}
 
 	// Send second request
-	_, _, err = HandlePfcpSessionEstablishmentRequest(&pfcpConn, seReq2, remoteIP)
+	_, _, err = handleFrom(HandlePfcpSessionEstablishmentRequest, &pfcpConn, seReq2, remoteIP)
 	if err != nil {
 		t.Errorf("Error handling session establishment request: %s", err)
 	}
 
 	// Check that session PDRs are correct
-	if pfcpConn.GetAssociation(remoteIP).Sessions[2].PDRs[1].Ipv4.String() != "1.1.1.1" {
+	if pfcpConn.GetAssociation(remoteIP).Sessions[testSEID(pfcpConn.ResourceManager, 2)].PDRs[1].Ipv4.String() != "1.1.1.1" {
 		t.Errorf("Session 1, got broken")
 	}
-	if pfcpConn.GetAssociation(remoteIP).Sessions[3].PDRs[1].Ipv4.String() != "2.2.2.2" {
+	if pfcpConn.GetAssociation(remoteIP).Sessions[testSEID(pfcpConn.ResourceManager, 3)].PDRs[1].Ipv4.String() != "2.2.2.2" {
 		t.Errorf("Session 2, got broken")
 	}
 
 	// Send Session Modification Request, create FAR
-	smReq := message.NewSessionModificationRequest(2, 1,
+	smReq := message.NewSessionModificationRequest(testSEID(pfcpConn.ResourceManager, 2), 1,
 		ie.NewNodeIDFQDN("test"),
 		ie.NewFSEID(2, net.ParseIP(remoteIP), nil),
 		ie.NewCreateFAR(
@@ -216,16 +216,16 @@ func TestSessionOverwrite(t *testing.T) {
 	)
 
 	// Send modification request
-	_, _, err = HandlePfcpSessionModificationRequest(&pfcpConn, smReq, remoteIP)
+	_, _, err = handleFrom(HandlePfcpSessionModificationRequest, &pfcpConn, smReq, remoteIP)
 	if err != nil {
 		t.Errorf("Error handling session modification request: %s", err)
 	}
 
 	// Check that session PDRs are correct
-	if pfcpConn.GetAssociation(remoteIP).Sessions[2].PDRs[1].Ipv4.String() != "1.1.1.1" {
+	if pfcpConn.GetAssociation(remoteIP).Sessions[testSEID(pfcpConn.ResourceManager, 2)].PDRs[1].Ipv4.String() != "1.1.1.1" {
 		t.Errorf("Session 1, got broken")
 	}
-	if pfcpConn.GetAssociation(remoteIP).Sessions[3].PDRs[1].Ipv4.String() != "2.2.2.2" {
+	if pfcpConn.GetAssociation(remoteIP).Sessions[testSEID(pfcpConn.ResourceManager, 3)].PDRs[1].Ipv4.String() != "2.2.2.2" {
 		t.Errorf("Session 2, got broken")
 	}
 }

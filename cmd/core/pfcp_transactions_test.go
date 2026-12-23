@@ -36,7 +36,7 @@ func TestRetransmittedRequestExecutesOnce(t *testing.T) {
 	peer := transactionPeer(t)
 	associationSetup(t, conn, "127.0.0.1", 100)
 	calls := 0
-	conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeAssociationSetupRequest: func(_ *PfcpConnection, m message.Message, _ string) (message.Message, bool, error) {
+	conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeAssociationSetupRequest: func(_ *PfcpConnection, m message.Message, _ RequestContext) (message.Message, bool, error) {
 		calls++
 		return message.NewAssociationSetupResponse(m.Sequence(), ie.NewCause(ie.CauseRequestAccepted), ie.NewRecoveryTimeStamp(time.Unix(int64(calls), 0))), false, nil
 	}}
@@ -127,7 +127,7 @@ func TestResponseCacheBoundsAndExpiry(t *testing.T) {
 	digest := [32]byte{1}
 	wire := []byte{1, 2}
 	conn.cacheReply(key, digest, wire)
-	if got, found, err := conn.cachedReply(key, digest); err != nil || !found || !bytes.Equal(got, wire) {
+	if got, found, err := conn.cachedReply(key, digest); err != nil || !found || !bytes.Equal(got.wire, wire) {
 		t.Fatalf("cached reply=%v,%t,%v", got, found, err)
 	}
 	if _, _, err := conn.cachedReply(key, [32]byte{2}); err == nil {
@@ -150,7 +150,7 @@ func TestResponseCacheCapacityRejectsWithoutExecuting(t *testing.T) {
 	peer := transactionPeer(t)
 	associationSetup(t, conn, "127.0.0.1", 100)
 	calls := 0
-	conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeAssociationUpdateRequest: func(_ *PfcpConnection, msg message.Message, _ string) (message.Message, bool, error) {
+	conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeAssociationUpdateRequest: func(_ *PfcpConnection, msg message.Message, _ RequestContext) (message.Message, bool, error) {
 		calls++
 		return message.NewAssociationUpdateResponse(msg.Sequence(), ie.NewNodeIDFQDN("upf.example"), ie.NewCause(ie.CauseRequestAccepted)), false, nil
 	}}
@@ -220,7 +220,7 @@ func TestMalformedMatchedReportResponseDoesNotReachApplication(t *testing.T) {
 	conn := newProtocolConnection(t)
 	peer := transactionPeer(t)
 	called := false
-	conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeSessionReportResponse: func(_ *PfcpConnection, _ message.Message, _ string) (message.Message, bool, error) {
+	conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeSessionReportResponse: func(_ *PfcpConnection, _ message.Message, _ RequestContext) (message.Message, bool, error) {
 		called = true
 		return nil, false, nil
 	}}
@@ -266,7 +266,7 @@ func TestResponseCacheEncodedByteBudget(t *testing.T) {
 	peer := transactionPeer(t)
 	associationSetup(t, conn, "127.0.0.1", 100)
 	calls := 0
-	conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeAssociationUpdateRequest: func(_ *PfcpConnection, msg message.Message, _ string) (message.Message, bool, error) {
+	conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeAssociationUpdateRequest: func(_ *PfcpConnection, msg message.Message, _ RequestContext) (message.Message, bool, error) {
 		calls++
 		return message.NewAssociationUpdateResponse(msg.Sequence(), ie.NewNodeIDFQDN("upf.example"), ie.NewCause(ie.CauseRequestAccepted), ie.New(4000, make([]byte, 60000))), false, nil
 	}}
@@ -289,7 +289,7 @@ func TestCompletedSequenceCanCarryDifferentRequest(t *testing.T) {
 	peer := transactionPeer(t)
 	associationSetup(t, conn, "127.0.0.1", 100)
 	calls := 0
-	conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeAssociationUpdateRequest: func(_ *PfcpConnection, msg message.Message, _ string) (message.Message, bool, error) {
+	conn.pfcpHandlerMap = PfcpHandlerMap{message.MsgTypeAssociationUpdateRequest: func(_ *PfcpConnection, msg message.Message, _ RequestContext) (message.Message, bool, error) {
 		calls++
 		return message.NewAssociationUpdateResponse(msg.Sequence(), ie.NewNodeIDFQDN(fmt.Sprintf("result-%d.example", calls)), ie.NewCause(ie.CauseRequestAccepted)), false, nil
 	}}

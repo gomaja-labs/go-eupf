@@ -32,7 +32,7 @@ func TestAllMovingPDRsPublishNewPrefixBeforeDetachment(t *testing.T) {
 	for _, id := range []uint16{1, 2} {
 		request.CreatePDR = append(request.CreatePDR, ie.NewCreatePDR(ie.NewPDRID(id), ie.NewPrecedence(100), ie.NewPDI(ie.NewSourceInterface(1), ie.NewUEIPAddress(5, "", "2001:db8::1", 0, 0)), ie.NewFARID(1)))
 	}
-	reply, _, err := HandlePfcpSessionEstablishmentRequest(conn, request, peer)
+	reply, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, conn, request, peer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestAllMovingPDRsPublishNewPrefixBeforeDetachment(t *testing.T) {
 	for _, id := range []uint16{1, 2} {
 		update.UpdatePDR = append(update.UpdatePDR, ie.NewUpdatePDR(ie.NewPDRID(id), ie.NewPDI(ie.NewSourceInterface(1), ie.NewUEIPAddress(69, "", "2001:db8::1", 0, 128))))
 	}
-	changed, _, err := HandlePfcpSessionModificationRequest(conn, update, peer)
+	changed, _, err := handleFrom(HandlePfcpSessionModificationRequest, conn, update, peer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestCanonicalPDRSharedPrefixAndIIDChange(t *testing.T) {
 		ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(1)),
 		ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(1), pdi("2001:db8:1::1"), ie.NewFARID(1)),
 		ie.NewCreatePDR(ie.NewPDRID(2), ie.NewPrecedence(2), pdi("2001:db8:1::2"), ie.NewFARID(1)))
-	reply, _, err := HandlePfcpSessionEstablishmentRequest(conn, req, peer)
+	reply, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, conn, req, peer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestCanonicalPDRSharedPrefixAndIIDChange(t *testing.T) {
 	}
 	move := func(seq uint32, id uint16, ip string) {
 		t.Helper()
-		reply, _, err := HandlePfcpSessionModificationRequest(conn, message.NewSessionModificationRequest(fseid.SEID, seq, ie.NewUpdatePDR(ie.NewPDRID(id), pdi(ip))), peer)
+		reply, _, err := handleFrom(HandlePfcpSessionModificationRequest, conn, message.NewSessionModificationRequest(fseid.SEID, seq, ie.NewUpdatePDR(ie.NewPDRID(id), pdi(ip))), peer)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -134,7 +134,7 @@ func TestXDPDuplicateURRCountsOnceAndFirstQERSelectsQFI(t *testing.T) {
 		capacityCreateRule(ie.RuleIDTypeURR, 7),
 		ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(1), ie.NewPDI(ie.NewSourceInterface(1), ie.NewUEIPAddress(6, "198.51.100.2", "", 0, 0)), ie.NewFARID(1),
 			ie.NewQERID(20), ie.NewQERID(10), ie.NewQERID(20), ie.NewURRID(7), ie.NewURRID(7)))
-	reply, _, err := HandlePfcpSessionEstablishmentRequest(conn, req, peer)
+	reply, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, conn, req, peer)
 	if err != nil {
 		t.Fatal(err)
 	}

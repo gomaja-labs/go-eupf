@@ -18,7 +18,7 @@ func TestLocalSEIDUniqueAcrossAssociations(t *testing.T) {
 	for _, addr := range []string{peer, other, peer, other} {
 		req := message.NewSessionEstablishmentRequest(0, 1,
 			ie.NewNodeIDFQDN(conn.GetAssociation(addr).ID), ie.NewFSEID(42, net.ParseIP(addr), nil))
-		response, _, err := HandlePfcpSessionEstablishmentRequest(conn, req, addr)
+		response, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, conn, req, addr)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -38,7 +38,7 @@ func TestLocalSEIDResolvesOwnerFromAnyAdmittedAddress(t *testing.T) {
 	other := "127.0.0.3"
 	conn.NodeAssociations[other] = NewNodeAssociation("other", other)
 	for _, addr := range []string{peer, other} {
-		_, _, err := HandlePfcpSessionEstablishmentRequest(conn, message.NewSessionEstablishmentRequest(0, 1,
+		_, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, conn, message.NewSessionEstablishmentRequest(0, 1,
 			ie.NewNodeIDFQDN(conn.GetAssociation(addr).ID), ie.NewFSEID(42, net.ParseIP(addr), nil)), addr)
 		if err != nil {
 			t.Fatal(err)
@@ -48,7 +48,7 @@ func TestLocalSEIDResolvesOwnerFromAnyAdmittedAddress(t *testing.T) {
 	for id := range conn.GetAssociation(peer).Sessions {
 		seid = id
 	}
-	response, _, err := HandlePfcpSessionDeletionRequest(conn, message.NewSessionDeletionRequest(seid, 2), other)
+	response, _, err := handleFrom(HandlePfcpSessionDeletionRequest, conn, message.NewSessionDeletionRequest(seid, 2), other)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,13 +61,12 @@ func TestLocalSEIDResolvesOwnerFromAnyAdmittedAddress(t *testing.T) {
 	}
 }
 
-func TestLocalSEIDWrapSkipsLiveSessions(t *testing.T) {
+func TestLocalSEIDSkipsLiveSessions(t *testing.T) {
 	conn, peer := PreparePfcpConnection(t)
-	conn.nextSessionID = ^uint64(0)
-	conn.GetAssociation(peer).Sessions[1] = NewSession(1, 10, "", "", false)
-	conn.GetAssociation(peer).Sessions[2] = NewSession(2, 20, "", "", false)
-	if got := conn.newLocalSEID(); got != 3 {
-		t.Fatalf("wrapped SEID=%d, want first unused nonzero SEID 3", got)
+	id := testSEID(conn.ResourceManager, 2)
+	conn.GetAssociation(peer).Sessions[id] = NewSession(id, 20, "", "", false)
+	if got := conn.newLocalSEID(); got != id+1 {
+		t.Fatalf("allocated %d, want %d", got, id+1)
 	}
 }
 
@@ -77,7 +76,7 @@ func TestLocalSEIDUniqueAcrossPFCPInterfaces(t *testing.T) {
 	for range 3 {
 		conn, peer := PreparePfcpConnection(t)
 		conn.ResourceManager = shared
-		reply, _, err := HandlePfcpSessionEstablishmentRequest(conn, message.NewSessionEstablishmentRequest(0, 1, ie.NewNodeIDFQDN(conn.GetAssociation(peer).ID), ie.NewFSEID(42, net.ParseIP(peer), nil)), peer)
+		reply, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, conn, message.NewSessionEstablishmentRequest(0, 1, ie.NewNodeIDFQDN(conn.GetAssociation(peer).ID), ie.NewFSEID(42, net.ParseIP(peer), nil)), peer)
 		if err != nil {
 			t.Fatal(err)
 		}
