@@ -1,10 +1,11 @@
 package domain
 
-import (
-	"time"
+import "time"
 
-	"github.com/gomaja-labs/go-eupf/cmd/config"
-)
+type PFCPPeerConfig struct {
+	NodeID    string   `json:"node_id" yaml:"node_id"`
+	Addresses []string `json:"addresses" yaml:"addresses"`
+}
 
 type TraceRecord struct {
 	Imsi      string    `json:"imsi"`
@@ -19,7 +20,7 @@ type BackupRecord struct {
 }
 
 type UpfConfig struct {
-	PfcpPeers []config.PFCPPeerConfig `json:"pfcp_peers" yaml:"pfcp_peers"`
+	PfcpPeers []PFCPPeerConfig `json:"pfcp_peers" yaml:"pfcp_peers"`
 
 	InactivityReleaseTimeout  uint32   `json:"inactivity_release_timeout" yaml:"inactivity_release_timeout"`
 	PfcpAllowAnyPeer          bool     `json:"pfcp_allow_any_peer" yaml:"pfcp_allow_any_peer"`
