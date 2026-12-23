@@ -74,7 +74,7 @@ def authenticated_api(path, method="GET", token=None):
         return response.status, json.load(response)
 
 
-@pytest.mark.parametrize("address", ["127.0.0.6", "::1", "0.0.0.0"])
+@pytest.mark.parametrize("address", ["127.0.0.6", "::1", "0.0.0.0"], ids=["ipv4", "ipv6", "unspecified"])
 def test_wildcard_rest_release(server, address):
     remote = Peer(server(("--paddr", ":8805", "--pfcp-peer-allow-list", "127.0.0.2")))
     try:
