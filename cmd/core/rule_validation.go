@@ -19,7 +19,7 @@ type ruleChange struct {
 	rule   *ie.IE
 }
 
-func readRuleChange(value *ie.IE) (ruleChange, error) {
+func readRuleChange(value *ie.IE, views *ruleViews) (ruleChange, error) {
 	change := ruleChange{}
 	var idType ie.IEType
 	switch value.Type {
@@ -38,21 +38,32 @@ func readRuleChange(value *ie.IE) (ruleChange, error) {
 	default:
 		return change, fmt.Errorf("unsupported rule IE %d", value.Type)
 	}
-	children, err := value.ValueAsGrouped()
-	if err != nil {
-		return change, err
-	}
 	change.rule = value
+	if views != nil {
+		if id, ok := views.ids[value]; ok {
+			change.key.id = id
+			return change, nil
+		}
+	}
+	children := value.ChildIEs
+	if children == nil {
+		var err error
+		children, err = value.ValueAsGrouped()
+		if err != nil {
+			return change, err
+		}
+	}
 	for _, child := range children {
 		if child.Type != idType {
 			continue
 		}
 		if idType == ie.PDRID {
-			id, err := child.PDRID()
+			id, err := cachedRuleView(views, child, (*ie.IE).PDRID)
 			change.key.id = uint32(id)
 			return change, err
 		}
-		change.key.id, err = child.ValueAsUint32()
+		id, err := cachedRuleView(views, child, (*ie.IE).ValueAsUint32)
+		change.key.id = id
 		return change, err
 	}
 	return change, fmt.Errorf("missing rule ID IE %d: %w", idType, ie.ErrIENotFound)
@@ -79,7 +90,7 @@ func validateSessionRuleIDs(session *Session, views *ruleViews, lists ...[]*ie.I
 	var changes []ruleChange
 	for _, list := range lists {
 		for _, value := range list {
-			change, err := readRuleChange(value)
+			change, err := readRuleChange(value, views)
 			if err != nil {
 				return &ruleFailure{change.key.kind, change.key.id, err}
 			}
@@ -134,7 +145,7 @@ func validateSessionRuleIDs(session *Session, views *ruleViews, lists ...[]*ie.I
 		}
 		// TS 29.244 V20.2.0 §7.6.10 selects the first singular FAR ID.
 		if far := refs.far; far != nil && (change.create || !isNullIE(far)) {
-			id, err := far.FARID()
+			id, err := cachedRuleView(views, far, (*ie.IE).FARID)
 			if err != nil {
 				return &ruleFailure{change.key.kind, change.key.id, err}
 			}

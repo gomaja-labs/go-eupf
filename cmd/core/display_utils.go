@@ -19,32 +19,12 @@ func writeLineTabbed(sb *strings.Builder, s string, tab int) {
 	sb.WriteString("\n")
 }
 
-func printAssociationSetupRequest(req *message.AssociationSetupRequest) {
-	var sb strings.Builder
-	sb.WriteString("\n")
-	writeLineTabbed(&sb, "Association Setup Request:", 0)
-	nodeId, err := req.NodeID.NodeID()
-	if err == nil {
-		writeLineTabbed(&sb, fmt.Sprintf("Node ID: %s", nodeIDText(nodeId)), 1)
-	}
-	if req.RecoveryTimeStamp != nil {
-		recoveryTime, err := req.RecoveryTimeStamp.RecoveryTimeStamp()
-		if err == nil {
-			writeLineTabbed(&sb, fmt.Sprintf("Recovery Time: %s", recoveryTime.String()), 1)
-		}
-	}
-	log.Info().Msg(sb.String())
+func (v *validatedRequest) printAssociationSetupRequest() {
+	log.Info().Str("node_id", v.nodeID).Time("recovery_time", v.recovery).Msg("Association Setup Request")
 }
 
-func printAssociationUpdateRequest(req *message.AssociationUpdateRequest) {
-	var sb strings.Builder
-	sb.WriteString("\n")
-	writeLineTabbed(&sb, "Association Update Request:", 0)
-	nodeId, err := req.NodeID.NodeID()
-	if err == nil {
-		writeLineTabbed(&sb, fmt.Sprintf("Node ID: %s", nodeIDText(nodeId)), 1)
-	}
-	log.Info().Msg(sb.String())
+func (v *validatedRequest) printAssociationUpdateRequest() {
+	log.Info().Str("node_id", v.nodeID).Msg("Association Update Request")
 }
 
 func GetFSEID(CPFSEID *ie.IE) uint64 {
@@ -56,37 +36,37 @@ func GetFSEID(CPFSEID *ie.IE) uint64 {
 	return 0
 }
 
-func printSessionEstablishmentRequest(req *message.SessionEstablishmentRequest, profile PfcpProfile) {
+func (v *validatedRequest) printSessionEstablishmentRequest(req *message.SessionEstablishmentRequest) {
 	var sb strings.Builder
 	sb.WriteString("\n")
-	writeLineTabbed(&sb, fmt.Sprintf("%s( SEID: %#016x, F-SEID: %#016x ):", req.MessageTypeName(), req.SEID(), GetFSEID(req.CPFSEID)), 0)
+	writeLineTabbed(&sb, fmt.Sprintf("%s( SEID: %#016x, F-SEID: %#016x ):", req.MessageTypeName(), req.SEID(), v.cpSEID()), 0)
 
 	for _, pdr := range req.CreatePDR {
 		sb.WriteString("  Create")
-		displayPdr(&sb, pdr)
+		v.displayPdr(&sb, pdr)
 	}
 
 	for _, far := range req.CreateFAR {
 		sb.WriteString("  Create")
-		displayFar(&sb, far, profile)
+		v.displayFar(&sb, far)
 	}
 
 	for _, qer := range req.CreateQER {
 		sb.WriteString("  Create")
-		displayQer(&sb, qer, profile)
+		v.displayQer(&sb, qer)
 	}
 
 	for _, urr := range req.CreateURR {
 		sb.WriteString("  Create")
-		displayUrr(&sb, urr)
+		v.displayUrr(&sb, urr)
 	}
 
 	if req.CreateBAR != nil {
 		sb.WriteString("  Create")
-		displayBar(&sb, req.CreateBAR)
+		v.displayBar(&sb, req.CreateBAR)
 	}
 
-	if imsi, msisdn := profile.ParseSubscriberData(req.OtherIEs); imsi != "" || msisdn != "" {
+	if imsi, msisdn := v.imsi, v.msisdn; imsi != "" || msisdn != "" {
 		if imsi != "" {
 			writeLineTabbed(&sb, fmt.Sprintf("IMSI: %s ", imsi), 1)
 		}
@@ -96,7 +76,7 @@ func printSessionEstablishmentRequest(req *message.SessionEstablishmentRequest, 
 	}
 
 	if req.UserID != nil {
-		if userID, err := req.UserID.UserID(); err == nil {
+		if userID, err := cachedRuleView(&v.views, req.UserID, (*ie.IE).UserID); err == nil {
 			if (userID.Flags & 0x01) == 0x01 {
 				writeLineTabbed(&sb, fmt.Sprintf("IMSI: %s ", userID.IMSI), 1)
 			}
@@ -112,13 +92,13 @@ func printSessionEstablishmentRequest(req *message.SessionEstablishmentRequest, 
 	}
 
 	if req.APNDNN != nil {
-		if apn, err := req.APNDNN.APNDNN(); err == nil {
+		if apn, err := cachedRuleView(&v.views, req.APNDNN, (*ie.IE).APNDNN); err == nil {
 			writeLineTabbed(&sb, fmt.Sprintf("APN/DNN: %s ", apn), 1)
 		}
 	}
 
 	if req.SNSSAI != nil {
-		if snssai, err := req.SNSSAI.SNSSAI(); err == nil && len(snssai) == 4 {
+		if snssai, err := cachedRuleView(&v.views, req.SNSSAI, (*ie.IE).SNSSAI); err == nil && len(snssai) == 4 {
 			writeLineTabbed(&sb, fmt.Sprintf("S-NSSAI: SST: %d SD: %x ", snssai[0], snssai[1:3]), 1)
 		}
 	}
@@ -127,74 +107,74 @@ func printSessionEstablishmentRequest(req *message.SessionEstablishmentRequest, 
 }
 
 // IE Contents of Create/Update/Remove are mostly the same
-func printSessionModificationRequest(req *message.SessionModificationRequest, profile PfcpProfile) {
+func (v *validatedRequest) printSessionModificationRequest(req *message.SessionModificationRequest) {
 	var sb strings.Builder
 	sb.WriteString("\n")
-	writeLineTabbed(&sb, fmt.Sprintf("%s( SEID: %#016x, F-SEID: %#016x ):", req.MessageTypeName(), req.SEID(), GetFSEID(req.CPFSEID)), 0)
+	writeLineTabbed(&sb, fmt.Sprintf("%s( SEID: %#016x, F-SEID: %#016x ):", req.MessageTypeName(), req.SEID(), v.cpSEID()), 0)
 	for _, pdr := range req.CreatePDR {
 		sb.WriteString("  Create")
-		displayPdr(&sb, pdr)
+		v.displayPdr(&sb, pdr)
 	}
 
 	for _, far := range req.CreateFAR {
 		sb.WriteString("  Create")
-		displayFar(&sb, far, profile)
+		v.displayFar(&sb, far)
 	}
 
 	for _, qer := range req.CreateQER {
 		sb.WriteString("  Create")
-		displayQer(&sb, qer, profile)
+		v.displayQer(&sb, qer)
 	}
 
 	for _, urr := range req.CreateURR {
 		sb.WriteString("  Create")
-		displayUrr(&sb, urr)
+		v.displayUrr(&sb, urr)
 	}
 
 	if req.CreateBAR != nil {
 		sb.WriteString("  Create")
-		displayBar(&sb, req.CreateBAR)
+		v.displayBar(&sb, req.CreateBAR)
 	}
 
 	for _, pdr := range req.UpdatePDR {
 		sb.WriteString("  Update")
-		displayPdr(&sb, pdr)
+		v.displayPdr(&sb, pdr)
 	}
 
 	for _, far := range req.UpdateFAR {
 		sb.WriteString("  Update")
-		displayFar(&sb, far, profile)
+		v.displayFar(&sb, far)
 	}
 
 	for _, qer := range req.UpdateQER {
 		sb.WriteString("  Update")
-		displayQer(&sb, qer, profile)
+		v.displayQer(&sb, qer)
 	}
 
 	for _, urr := range req.UpdateURR {
 		sb.WriteString("  Update")
-		displayUrr(&sb, urr)
+		v.displayUrr(&sb, urr)
 	}
 
 	if req.UpdateBAR != nil {
-		updateBAR, err := req.UpdateBAR.UpdateBARWithinSessionModificationRequest()
+		updateBAR, err := cachedRuleView(&v.views, req.UpdateBAR, (*ie.IE).UpdateBARWithinSessionModificationRequest)
 		if err != nil {
 			return
 		}
 		writeLineTabbed(&sb, "Update BAR:", 1)
-		barId, err := updateBAR.BARID.BARID()
+		barId, err := cachedRuleView(&v.views, updateBAR.BARID, (*ie.IE).BARID)
 		if err == nil {
 			writeLineTabbed(&sb, fmt.Sprintf("BAR ID: %d ", barId), 2)
 		}
-		downlink, err := updateBAR.DownlinkDataNotificationDelay.DownlinkDataNotificationDelay()
+		downlink, err := cachedRuleView(&v.views, updateBAR.DownlinkDataNotificationDelay, (*ie.IE).DownlinkDataNotificationDelay)
 		if err == nil {
 			writeLineTabbed(&sb, fmt.Sprintf("Downlink Data Notification Delay: %s ", downlink), 2)
 		}
-		suggestedBufferingPackets, err := updateBAR.SuggestedBufferingPacketsCount.SuggestedBufferingPacketsCount()
+		suggestedBufferingPackets, err := cachedRuleView(&v.views, updateBAR.SuggestedBufferingPacketsCount, (*ie.IE).SuggestedBufferingPacketsCount)
 		if err == nil {
 			writeLineTabbed(&sb, fmt.Sprintf("Suggested Buffering Packets Count: %d ", suggestedBufferingPackets), 2)
 		}
-		mtEdtControl, err := updateBAR.MTEDTControlInformation.MTEDTControlInformation()
+		mtEdtControl, err := cachedRuleView(&v.views, updateBAR.MTEDTControlInformation, (*ie.IE).MTEDTControlInformation)
 		if err == nil {
 			writeLineTabbed(&sb, fmt.Sprintf("MT EDI: %d ", mtEdtControl), 2)
 		}
@@ -203,37 +183,37 @@ func printSessionModificationRequest(req *message.SessionModificationRequest, pr
 	//log.Println("------ Remove:")
 	for _, pdr := range req.RemovePDR {
 		sb.WriteString("  Remove")
-		displayPdr(&sb, pdr)
+		v.displayPdr(&sb, pdr)
 	}
 
 	for _, far := range req.RemoveFAR {
 		sb.WriteString("  Remove")
-		displayFar(&sb, far, profile)
+		v.displayFar(&sb, far)
 	}
 
 	for _, qer := range req.RemoveQER {
 		sb.WriteString("  Remove")
-		displayQer(&sb, qer, profile)
+		v.displayQer(&sb, qer)
 	}
 
 	for _, urr := range req.RemoveURR {
 		sb.WriteString("  Remove")
-		displayUrr(&sb, urr)
+		v.displayUrr(&sb, urr)
 	}
 
 	if req.RemoveBAR != nil {
-		removeBAR, err := req.RemoveBAR.RemoveBAR()
+		removeBAR, err := cachedRuleView(&v.views, req.RemoveBAR, (*ie.IE).RemoveBAR)
 		if err != nil {
 			return
 		}
 		writeLineTabbed(&sb, "Remove BAR:", 1)
-		barId, err := removeBAR.BARID.BARID()
+		barId, err := cachedRuleView(&v.views, removeBAR.BARID, (*ie.IE).BARID)
 		if err == nil {
 			writeLineTabbed(&sb, fmt.Sprintf("BAR ID: %d ", barId), 2)
 		}
 	}
 
-	if imsi, msisdn := profile.ParseSubscriberData(req.OtherIEs); imsi != "" || msisdn != "" {
+	if imsi, msisdn := v.imsi, v.msisdn; imsi != "" || msisdn != "" {
 		if imsi != "" {
 			writeLineTabbed(&sb, fmt.Sprintf("IMSI: %s ", imsi), 1)
 		}
@@ -252,23 +232,23 @@ func printSessionDeleteRequest(req *message.SessionDeletionRequest) {
 	log.Debug().Msg(sb.String())
 }
 
-func displayBar(sb *strings.Builder, bar *ie.IE) {
+func (v *validatedRequest) displayBar(sb *strings.Builder, bar *ie.IE) {
 	var fieldBARID, fieldDownlinkDataNotificationDelay, fieldSuggestedBufferingPacketsCount, fieldMTEDTControlInformation *ie.IE
 	switch bar.Type {
 	case ie.CreateBAR:
-		f, err := bar.CreateBAR()
+		f, err := cachedRuleView(&v.views, bar, (*ie.IE).CreateBAR)
 		if err != nil {
 			return
 		}
 		fieldBARID, fieldDownlinkDataNotificationDelay, fieldSuggestedBufferingPacketsCount, fieldMTEDTControlInformation = f.BARID, f.DownlinkDataNotificationDelay, f.SuggestedBufferingPacketsCount, f.MTEDTControlInformation
 	case ie.UpdateBARWithinSessionModificationRequest:
-		f, err := bar.UpdateBARWithinSessionModificationRequest()
+		f, err := cachedRuleView(&v.views, bar, (*ie.IE).UpdateBARWithinSessionModificationRequest)
 		if err != nil {
 			return
 		}
 		fieldBARID, fieldDownlinkDataNotificationDelay, fieldSuggestedBufferingPacketsCount, fieldMTEDTControlInformation = f.BARID, f.DownlinkDataNotificationDelay, f.SuggestedBufferingPacketsCount, f.MTEDTControlInformation
 	case ie.RemoveBAR:
-		f, err := bar.RemoveBAR()
+		f, err := cachedRuleView(&v.views, bar, (*ie.IE).RemoveBAR)
 		if err != nil {
 			return
 		}
@@ -277,40 +257,40 @@ func displayBar(sb *strings.Builder, bar *ie.IE) {
 		return
 	}
 
-	barId, _ := fieldBARID.BARID()
+	barId, _ := cachedRuleView(&v.views, fieldBARID, (*ie.IE).BARID)
 	fmt.Fprintf(sb, "BAR ID: %d\n", barId)
 
-	downlink, err := fieldDownlinkDataNotificationDelay.DownlinkDataNotificationDelay()
+	downlink, err := cachedRuleView(&v.views, fieldDownlinkDataNotificationDelay, (*ie.IE).DownlinkDataNotificationDelay)
 	if err == nil {
 		writeLineTabbed(sb, fmt.Sprintf("Downlink Data Notification Delay: %s ", downlink), 2)
 	}
-	suggestedBufferingPackets, err := fieldSuggestedBufferingPacketsCount.SuggestedBufferingPacketsCount()
+	suggestedBufferingPackets, err := cachedRuleView(&v.views, fieldSuggestedBufferingPacketsCount, (*ie.IE).SuggestedBufferingPacketsCount)
 	if err == nil {
 		writeLineTabbed(sb, fmt.Sprintf("Suggested Buffering Packets Count: %d ", suggestedBufferingPackets), 2)
 	}
-	mtEdtControl, err := fieldMTEDTControlInformation.MTEDTControlInformation()
+	mtEdtControl, err := cachedRuleView(&v.views, fieldMTEDTControlInformation, (*ie.IE).MTEDTControlInformation)
 	if err == nil {
 		writeLineTabbed(sb, fmt.Sprintf("MT EDI: %d ", mtEdtControl), 2)
 	}
 }
 
-func displayUrr(sb *strings.Builder, urr *ie.IE) {
+func (v *validatedRequest) displayUrr(sb *strings.Builder, urr *ie.IE) {
 	var fieldURRID, fieldMeasurementMethod, fieldVolumeThreshold, fieldTimeThreshold, fieldMonitoringTime *ie.IE
 	switch urr.Type {
 	case ie.CreateURR:
-		f, err := urr.CreateURR()
+		f, err := cachedRuleView(&v.views, urr, (*ie.IE).CreateURR)
 		if err != nil {
 			return
 		}
 		fieldURRID, fieldMeasurementMethod, fieldVolumeThreshold, fieldTimeThreshold, fieldMonitoringTime = f.URRID, f.MeasurementMethod, f.VolumeThreshold, f.TimeThreshold, f.MonitoringTime
 	case ie.UpdateURR:
-		f, err := urr.UpdateURR()
+		f, err := cachedRuleView(&v.views, urr, (*ie.IE).UpdateURR)
 		if err != nil {
 			return
 		}
 		fieldURRID, fieldMeasurementMethod, fieldVolumeThreshold, fieldTimeThreshold, fieldMonitoringTime = f.URRID, f.MeasurementMethod, f.VolumeThreshold, f.TimeThreshold, f.MonitoringTime
 	case ie.RemoveURR:
-		f, err := urr.RemoveURR()
+		f, err := cachedRuleView(&v.views, urr, (*ie.IE).RemoveURR)
 		if err != nil {
 			return
 		}
@@ -319,13 +299,13 @@ func displayUrr(sb *strings.Builder, urr *ie.IE) {
 		return
 	}
 
-	urrId, _ := fieldURRID.URRID()
+	urrId, _ := cachedRuleView(&v.views, fieldURRID, (*ie.IE).URRID)
 	fmt.Fprintf(sb, "URR ID: %d \n", urrId)
 
-	if measurementMethod, err := fieldMeasurementMethod.MeasurementMethod(); err == nil {
+	if measurementMethod, err := cachedRuleView(&v.views, fieldMeasurementMethod, (*ie.IE).MeasurementMethod); err == nil {
 		writeLineTabbed(sb, fmt.Sprintf("Measurement Method: %d ", measurementMethod), 2)
 	}
-	if volumeThreshold, err := fieldVolumeThreshold.VolumeThreshold(); err == nil {
+	if volumeThreshold, err := cachedRuleView(&v.views, fieldVolumeThreshold, (*ie.IE).VolumeThreshold); err == nil {
 		writeLineTabbed(sb, fmt.Sprintf("Volume Threshold: %+v ", volumeThreshold), 2)
 	}
 	if timeThreshold, err := fieldTimeThreshold.TimeThreshold(); err == nil {
@@ -336,23 +316,23 @@ func displayUrr(sb *strings.Builder, urr *ie.IE) {
 	}
 }
 
-func displayQer(sb *strings.Builder, qer *ie.IE, profile PfcpProfile) {
+func (v *validatedRequest) displayQer(sb *strings.Builder, qer *ie.IE) {
 	var fieldQERID, fieldGateStatus, fieldMBR *ie.IE
 	switch qer.Type {
 	case ie.CreateQER:
-		f, err := qer.CreateQER()
+		f, err := cachedRuleView(&v.views, qer, (*ie.IE).CreateQER)
 		if err != nil {
 			return
 		}
 		fieldQERID, fieldGateStatus, fieldMBR = f.QERID, f.GateStatus, f.MaximumBitrate
 	case ie.UpdateQER:
-		f, err := qer.UpdateQER()
+		f, err := cachedRuleView(&v.views, qer, (*ie.IE).UpdateQER)
 		if err != nil {
 			return
 		}
 		fieldQERID, fieldGateStatus, fieldMBR = f.QERID, f.GateStatus, f.MaximumBitrate
 	case ie.RemoveQER:
-		f, err := qer.RemoveQER()
+		f, err := cachedRuleView(&v.views, qer, (*ie.IE).RemoveQER)
 		if err != nil {
 			return
 		}
@@ -361,22 +341,26 @@ func displayQer(sb *strings.Builder, qer *ie.IE, profile PfcpProfile) {
 		return
 	}
 
-	qerId, _ := fieldQERID.QERID()
+	qerId, _ := cachedRuleView(&v.views, fieldQERID, (*ie.IE).QERID)
 	fmt.Fprintf(sb, "QER ID: %d \n", qerId)
 
-	if gateStatusDL, err := fieldGateStatus.GateStatusDL(); err == nil {
+	if gate, err := cachedRuleView(&v.views, fieldGateStatus, (*ie.IE).GateStatus); err == nil {
+		gateStatusDL := gate & 3
 		writeLineTabbed(sb, fmt.Sprintf("Gate Status DL: %d ", gateStatusDL), 2)
 	}
-	if gateStatusUL, err := fieldGateStatus.GateStatusUL(); err == nil {
+	if gate, err := cachedRuleView(&v.views, fieldGateStatus, (*ie.IE).GateStatus); err == nil {
+		gateStatusUL := gate >> 2
 		writeLineTabbed(sb, fmt.Sprintf("Gate Status UL: %d ", gateStatusUL), 2)
 	}
-	if maxBitrateDL, err := fieldMBR.MBRDL(); err == nil {
+	if rates, err := cachedRuleView(&v.views, fieldMBR, decodeBitrates); err == nil {
+		maxBitrateDL := rates.dl
 		writeLineTabbed(sb, fmt.Sprintf("Max Bitrate DL: %d ", uint32(maxBitrateDL)), 2)
 	}
-	if maxBitrateUL, err := fieldMBR.MBRUL(); err == nil {
+	if rates, err := cachedRuleView(&v.views, fieldMBR, decodeBitrates); err == nil {
+		maxBitrateUL := rates.ul
 		writeLineTabbed(sb, fmt.Sprintf("Max Bitrate UL: %d ", uint32(maxBitrateUL)), 2)
 	}
-	switch qfi := profile.ParseQFI(qer); qfi.Kind {
+	switch qfi := v.views.qfi(qer, v.profile); qfi.Kind {
 	case QFIStandard:
 		writeLineTabbed(sb, fmt.Sprintf("QFI: %d ", qfi.Value), 2)
 	case QFIVendorQCI:
@@ -384,25 +368,25 @@ func displayQer(sb *strings.Builder, qer *ie.IE, profile PfcpProfile) {
 	}
 }
 
-func displayFar(sb *strings.Builder, far *ie.IE, profile PfcpProfile) {
+func (v *validatedRequest) displayFar(sb *strings.Builder, far *ie.IE) {
 	var id, action, bar, forwardIE *ie.IE
 	var update bool
 	switch far.Type {
 	case ie.CreateFAR:
-		f, err := far.CreateFAR()
+		f, err := cachedRuleView(&v.views, far, (*ie.IE).CreateFAR)
 		if err != nil {
 			return
 		}
 		id, action, bar, forwardIE = f.FARID, f.ApplyAction, f.BARID, f.ForwardingParameters
 	case ie.UpdateFAR:
-		f, err := far.UpdateFAR()
+		f, err := cachedRuleView(&v.views, far, (*ie.IE).UpdateFAR)
 		if err != nil {
 			return
 		}
 		id, action, bar, forwardIE = f.FARID, f.ApplyAction, f.BARID, f.UpdateForwardingParameters
 		update = true
 	case ie.RemoveFAR:
-		f, err := far.RemoveFAR()
+		f, err := cachedRuleView(&v.views, far, (*ie.IE).RemoveFAR)
 		if err != nil {
 			return
 		}
@@ -410,33 +394,33 @@ func displayFar(sb *strings.Builder, far *ie.IE, profile PfcpProfile) {
 	default:
 		return
 	}
-	farId, _ := id.FARID()
+	farId, _ := cachedRuleView(&v.views, id, (*ie.IE).FARID)
 	fmt.Fprintf(sb, "FAR ID: %d \n", farId)
 
-	applyAction, err := action.ApplyAction()
+	applyAction, err := cachedRuleView(&v.views, action, (*ie.IE).ApplyAction)
 	if err == nil {
 		writeLineTabbed(sb, fmt.Sprintf("Apply Action: %+v ", applyAction), 2)
 	}
 	var network, outer, redirect, enrichment, marking *ie.IE
 	if forwardIE != nil {
 		if update {
-			f, err := forwardIE.UpdateForwardingParameters()
+			f, err := cachedRuleView(&v.views, forwardIE, (*ie.IE).UpdateForwardingParameters)
 			if err != nil {
 				return
 			}
 			network, outer, redirect, enrichment, marking = f.NetworkInstance, f.OuterHeaderCreation, f.RedirectInformation, f.HeaderEnrichment, f.TransportLevelMarking
 		} else {
-			f, err := forwardIE.ForwardingParameters()
+			f, err := cachedRuleView(&v.views, forwardIE, (*ie.IE).ForwardingParameters)
 			if err != nil {
 				return
 			}
 			network, outer, redirect, enrichment, marking = f.NetworkInstance, f.OuterHeaderCreation, f.RedirectInformation, f.HeaderEnrichment, f.TransportLevelMarking
 		}
-		if value, err := network.NetworkInstance(); err == nil {
+		if value, err := cachedRuleView(&v.views, network, (*ie.IE).NetworkInstanceHeuristic); err == nil {
 			writeLineTabbed(sb, fmt.Sprintf("Network Instance: %s", value), 3)
 		}
 		if outer != nil {
-			if f, err := profile.ParseOuterHeaderCreation(outer); err == nil {
+			if f, err := cachedRuleView(&v.views, outer, v.profile.ParseOuterHeaderCreation); err == nil {
 				writeLineTabbed(sb, fmt.Sprintf("Outer Header Creation: description=%d teid=%d ipv4=%v ipv6=%v port=%d ctag=%d stag=%d", f.Description, f.Teid, f.IPv4Address, f.IPv6Address, f.PortNumber, f.CTag, f.STag), 3)
 			}
 		}
@@ -447,11 +431,11 @@ func displayFar(sb *strings.Builder, far *ie.IE, profile PfcpProfile) {
 			writeLineTabbed(sb, fmt.Sprintf("Header Enrichment: %s : %s", value.HeaderFieldName, value.HeaderFieldValue), 3)
 		}
 	}
-	barId, err := bar.BARID()
+	barId, err := cachedRuleView(&v.views, bar, (*ie.IE).BARID)
 	if err == nil {
 		writeLineTabbed(sb, fmt.Sprintf("BAR ID: %d ", barId), 2)
 	}
-	transportLevelMarking, err := marking.TransportLevelMarking()
+	transportLevelMarking, err := cachedRuleView(&v.views, marking, (*ie.IE).TransportLevelMarking)
 	if err == nil {
 		writeLineTabbed(sb, fmt.Sprintf("Transport Level Marking: %d", transportLevelMarking), 2)
 		// DSCP (first octet) and ToS or Traffic Class mask (second octet)
@@ -461,23 +445,23 @@ func displayFar(sb *strings.Builder, far *ie.IE, profile PfcpProfile) {
 	}
 }
 
-func displayPdr(sb *strings.Builder, pdr *ie.IE) {
+func (v *validatedRequest) displayPdr(sb *strings.Builder, pdr *ie.IE) {
 	var id, removal, farID, pdiIE *ie.IE
 	switch pdr.Type {
 	case ie.CreatePDR:
-		f, err := pdr.CreatePDR()
+		f, err := cachedRuleView(&v.views, pdr, (*ie.IE).CreatePDR)
 		if err != nil {
 			return
 		}
 		id, removal, farID, pdiIE = f.PDRID, f.OuterHeaderRemoval, f.FARID, f.PDI
 	case ie.UpdatePDR:
-		f, err := pdr.UpdatePDR()
+		f, err := cachedRuleView(&v.views, pdr, (*ie.IE).UpdatePDR)
 		if err != nil {
 			return
 		}
 		id, removal, farID, pdiIE = f.PDRID, f.OuterHeaderRemoval, f.FARID, f.PDI
 	case ie.RemovePDR:
-		f, err := pdr.RemovePDR()
+		f, err := cachedRuleView(&v.views, pdr, (*ie.IE).RemovePDR)
 		if err != nil {
 			return
 		}
@@ -486,19 +470,19 @@ func displayPdr(sb *strings.Builder, pdr *ie.IE) {
 		return
 	}
 
-	pdrId, _ := id.PDRID()
+	pdrId, _ := cachedRuleView(&v.views, id, (*ie.IE).PDRID)
 	fmt.Fprintf(sb, "PDR ID: %d \n", pdrId)
 
-	if outerHeaderRemoval, err := removal.OuterHeaderRemovalDescription(); err == nil {
-		writeLineTabbed(sb, fmt.Sprintf("Outer Header Removal: %d ", outerHeaderRemoval), 2)
+	if outerHeaderRemoval, err := cachedRuleView(&v.views, removal, decodeRemoval); err == nil {
+		writeLineTabbed(sb, fmt.Sprintf("Outer Header Removal: %d ", outerHeaderRemoval.description), 2)
 	}
 
-	if farid, err := farID.FARID(); err == nil {
+	if farid, err := cachedRuleView(&v.views, farID, (*ie.IE).FARID); err == nil {
 		writeLineTabbed(sb, fmt.Sprintf("FAR ID: %d ", farid), 2)
 	}
 
 	if pdr.Type != ie.RemovePDR {
-		refs, _ := readPDRReferences(pdr, nil)
+		refs, _ := readPDRReferences(pdr, &v.views)
 		for _, id := range refs.qers {
 			writeLineTabbed(sb, fmt.Sprintf("QER ID: %d", id), 2)
 		}
@@ -507,21 +491,21 @@ func displayPdr(sb *strings.Builder, pdr *ie.IE) {
 		}
 	}
 
-	if pdi, err := pdiIE.PDI(); err == nil {
+	if pdi, err := cachedRuleView(&v.views, pdiIE, (*ie.IE).PDI); err == nil {
 		for _, x := range append(append([]*ie.IE{pdi.SourceInterface, pdi.LocalFTEID, pdi.NetworkInstance}, pdi.UEIPAddress...), pdi.SDFFilter...) {
 			if x == nil {
 				continue
 			}
 			switch x.Type {
 			case 20: // IE Type source interface
-				srcInterface, _ := x.SourceInterface()
+				srcInterface, _ := cachedRuleView(&v.views, x, (*ie.IE).SourceInterface)
 				writeLineTabbed(sb, fmt.Sprintf("Source Interface: %d ", srcInterface), 2)
 			case 21: // IE Type F-TEID
-				if fteid, err := x.FTEID(); err == nil {
+				if fteid, err := cachedRuleView(&v.views, x, (*ie.IE).FTEID); err == nil {
 					writeLineTabbed(sb, fmt.Sprintf("F-TEID: TEID: %d, IPv4: %+v, IPv6: %+v ", fteid.TEID, fteid.IPv4Address, fteid.IPv6Address), 2)
 				}
 			case 93: // IE Type UE IP Address
-				if ueIp, _ := x.UEIPAddress(); ueIp != nil {
+				if ueIp, _ := cachedRuleView(&v.views, x, (*ie.IE).UEIPAddress); ueIp != nil {
 					if ueIp.IPv4Address != nil {
 						writeLineTabbed(sb, fmt.Sprintf("UE IPv4 Address: %s ", ueIp.IPv4Address), 2)
 					}
@@ -530,13 +514,13 @@ func displayPdr(sb *strings.Builder, pdr *ie.IE) {
 					}
 				}
 			case 22: // IE Type Network Instance
-				if ne, err := x.NetworkInstance(); err == nil {
+				if ne, err := cachedRuleView(&v.views, x, (*ie.IE).NetworkInstanceHeuristic); err == nil {
 					writeLineTabbed(sb, fmt.Sprintf("Network Instance: %s ", ne), 2)
 				}
 
 			case 23: // IE Type SDF Filter
-				if sdfFilter, err := x.SDFFilter(); err == nil {
-					writeLineTabbed(sb, fmt.Sprintf("SDF Filter: %s ", sdfFilter.FlowDescription), 2)
+				if sdfFilter, err := cachedRuleView(&v.views, x, decodeSDF); err == nil {
+					writeLineTabbed(sb, fmt.Sprintf("SDF Filter: %s ", sdfFilter.description), 2)
 				}
 			}
 		}

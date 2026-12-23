@@ -137,7 +137,7 @@ func TestEstablishmentCannotBorrowAssociationOfDifferentNode(t *testing.T) {
 	conn := newProtocolConnection(t)
 	peer := identityPeer(t, "127.0.0.2", 0)
 	identitySetup(t, conn, peer, "first.example")
-	request := message.NewSessionEstablishmentRequest(0, 2, ie.NewNodeIDAddress(netip.MustParseAddr("127.0.0.2")), ie.NewFSEID(77, net.ParseIP("127.0.0.2"), nil), ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(1), ie.NewPDI(ie.NewSourceInterface(0))), ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(1)))
+	request := message.NewSessionEstablishmentRequest(0, 2, ie.NewNodeIDAddress(netip.MustParseAddr("127.0.0.2")), ie.NewFSEID(77, net.ParseIP("127.0.0.2"), nil), ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(1), ie.NewPDI(ie.NewSourceInterface(0)), ie.NewFARID(1)), ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(1)))
 	conn.Handle(protocolWire(t, request), peer.LocalAddr().(*net.UDPAddr))
 	response := identityRead(t, peer).(*message.SessionEstablishmentResponse)
 	if cause, _ := response.Cause.Cause(); cause != ie.CauseNoEstablishedPFCPAssociation {
@@ -188,6 +188,19 @@ func testContext(conn *PfcpConnection, source string) RequestContext {
 // Direct rule tests bypass wire validation but use the same identity lookup.
 func handleFrom(handler PfcpFunc, conn *PfcpConnection, msg message.Message, source string) (message.Message, bool, error) {
 	ctx := testContext(conn, source)
+	// Planner fixtures deliberately omit unrelated mandatory rule groups.
+	// Supply their session header here. Protocol tests use conn.Handle.
+	v := &validatedRequest{msg: msg, point: N4PFCPKeyName, profile: conn.profile}
+	switch r := msg.(type) {
+	case *message.SessionEstablishmentRequest:
+		v.establishmentHeader(r)
+		v.hasQFI = requestHasQFI(r.CreateQER)
+		ctx.validated = v
+	case *message.SessionModificationRequest:
+		v.modificationHeader(r)
+		v.hasQFI = requestHasQFI(r.CreateQER) || requestHasQFI(r.UpdateQER)
+		ctx.validated = v
+	}
 	ctx.bind(conn, msg, nil)
 	return handler(conn, msg, ctx)
 }
@@ -219,4 +232,14 @@ func restartTestEndpoint(t *testing.T, conn *PfcpConnection, cp *net.UDPConn, no
 	}
 	t.Cleanup(func() { _ = endpoint.Close() })
 	return endpoint
+}
+
+func requestHasQFI(rules []*ie.IE) bool {
+	for _, rule := range rules {
+		field, _, err := qerQFI(rule)
+		if err == nil && field != nil && !isNullIE(field) {
+			return true
+		}
+	}
+	return false
 }

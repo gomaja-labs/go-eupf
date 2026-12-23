@@ -1,4 +1,4 @@
-package delivery
+package main_test
 
 import (
 	"bytes"
@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/gomaja-labs/go-eupf/cli/config"
+	"github.com/gomaja-labs/go-eupf/cli/eupf/delivery"
 	repository "github.com/gomaja-labs/go-eupf/cli/eupf/repository/http"
 	"github.com/gomaja-labs/go-eupf/cli/eupf/usecase"
 	serverconfig "github.com/gomaja-labs/go-eupf/cmd/config"
@@ -26,7 +27,7 @@ func TestConfigShowPreservesServerFields(t *testing.T) {
 	if initErr != nil {
 		t.Fatal(initErr)
 	}
-	cli := NewCLI(usecase.NewEupf(repo, nil, cfg))
+	cli := delivery.NewCLI(usecase.NewEupf(repo, nil, cfg))
 	var output bytes.Buffer
 	cli.Root.SetOut(&output)
 	cli.Root.SetArgs([]string{"show"})

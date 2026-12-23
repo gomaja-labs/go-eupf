@@ -17,7 +17,7 @@ func retainSessions(t *testing.T, conn *PfcpConnection, old *NodeAssociation) *N
 	t.Helper()
 	conn.stateMu.Lock()
 	defer conn.stateMu.Unlock()
-	retained, err := conn.replaceAssociation(old.ID, old.endpoint.Addr(), ie.NewPFCPSessionRetentionInformation(), nil)
+	retained, err := conn.replaceAssociation(old.ID, old.endpoint.Addr(), []string{}, nil)
 	fresh := conn.associationByID(old.ID)
 	if err != nil || !retained || fresh == old || len(old.Sessions) != 0 {
 		t.Fatalf("retain sessions: retained=%v remaining=%d err=%v", retained, len(old.Sessions), err)

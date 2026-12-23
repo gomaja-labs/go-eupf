@@ -18,7 +18,14 @@ upf_pfcp_rx         | The total number of received PFCP messages                
 upf_pfcp_tx         | The total number of transmitted PFCP messages              | `message_name`
 upf_pfcp_rx_errors  | The total number of received PFCP messages with cause code | `message_name`, `cause_code`
 upf_pfcp_datagram_parse_errors_total | Datagrams with parse errors, counted once even when several frames fail | `reason` (`budget` or `malformed`)
+upf_pfcp_discarded_ies_total | Semantically incorrect optional request IEs discarded under TS 29.244 V20.2.0 §7.6.8 | `ie_type` (decimal)
+upf_pfcp_inapplicable_ies_total | Request IEs discarded because they do not apply to the receiving reference point (§7.6.9) | `ie_type` (decimal)
 upf_pfcp_rx_duration_seconds | PFCP processing duration in seconds (summary)      | `message_type`
+
+Both IE counters count each discarded occurrence. Each warning reports the
+count for one IE type in the request. Replaying a cached response leaves the
+counters unchanged. A malformed SDF Filter also increments
+`upf_ignored_sdf_filters_total` when the filter applies to the interface.
 
 ## XDP Action metrics
 

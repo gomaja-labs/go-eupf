@@ -10,12 +10,12 @@ import (
 
 func TestBufferingApplyActionCombinations(t *testing.T) {
 	for _, flags := range []uint8{1, 2, 4, 12} {
-		if err := validateSupportedAction(ie.NewApplyAction(flags)); err != nil {
+		if err := new(ruleViews).validateSupportedAction(ie.NewApplyAction(flags)); err != nil {
 			t.Errorf("valid Apply Action %d: %v", flags, err)
 		}
 	}
 	for _, flags := range []uint8{0, 3, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15} {
-		if err := validateSupportedAction(ie.NewApplyAction(flags)); err == nil {
+		if err := new(ruleViews).validateSupportedAction(ie.NewApplyAction(flags)); err == nil {
 			t.Errorf("invalid Apply Action %d accepted", flags)
 		}
 	}

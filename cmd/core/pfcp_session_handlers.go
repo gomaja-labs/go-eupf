@@ -30,20 +30,15 @@ var errNoEstablishedAssociation = fmt.Errorf("no established association")
 var errNotAllowedNetworkInstance = fmt.Errorf("not allowed network instance")
 
 func HandlePfcpSessionEstablishmentRequest(conn *PfcpConnection, msg message.Message, ctx RequestContext) (result message.Message, tracedResult bool, handlerErr error) {
-	req := msg.(*message.SessionEstablishmentRequest)
-	log.Debug().Msgf("Got Session Establishment Request from: %s.", ctx.peer)
-
-	imsi, msisdn := conn.profile.ParseSubscriberData(req.OtherIEs)
-	isTraced := conn.NeedSessionTrace(imsi, msisdn)
-
-	remoteSEID, failure := parseCPFSEID(req.CPFSEID)
-	if nodeFailure := requireIEs(requiredIE{ie.NodeID, req.NodeID}); nodeFailure != nil {
-		failure = nodeFailure
-	}
-	if failure != nil {
+	if failure := ctx.validateRequest(conn, msg); failure != nil {
 		PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(failure.cause)).Inc()
-		return conn.errorResponse(message.MsgTypeSessionEstablishmentResponse, conn.peerSEID(req, ctx.nodeID), req.Sequence(), failure.cause, ie.NewOffendingIE(failure.offending)), isTraced, nil
+		return conn.errorResponse(message.MsgTypeSessionEstablishmentResponse, ctx.validated.cpSEID(), msg.Sequence(), failure.cause, ie.NewOffendingIE(failure.offending)), false, nil
 	}
+	v := ctx.validated
+	req := v.msg.(*message.SessionEstablishmentRequest)
+	remoteSEID := v.cp
+	imsi, msisdn := v.imsi, v.msisdn
+	isTraced := conn.NeedSessionTrace(imsi, msisdn)
 
 	association := ctx.association
 	if association == nil {
@@ -57,20 +52,18 @@ func HandlePfcpSessionEstablishmentRequest(conn *PfcpConnection, msg message.Mes
 
 	// TS 23.007 V19.2.0 clause 19A: this timestamp belongs to the
 	// CP F-SEID IP address, not necessarily the datagram's source address.
-	if req.RecoveryTimeStamp != nil {
-		if stamp, err := req.RecoveryTimeStamp.RecoveryTimeStamp(); err == nil {
-			conn.pruneIdleRecoveries(association)
-			defer conn.pruneIdleRecoveries(association)
-			// A stale IPv6 stamp must not invalidate sessions through the IPv4
-			// half of the same F-SEID, or vice versa (TS 23.007 §19A).
-			for address := range strings.SplitSeq(ctx.entity, " ") {
-				if stamp.Before(association.recoveryStamp(address)) {
-					return nil, isTraced, nil
-				}
+	if stamp := v.recovery; !stamp.IsZero() {
+		conn.pruneIdleRecoveries(association)
+		defer conn.pruneIdleRecoveries(association)
+		// A stale IPv6 stamp must not invalidate sessions through the IPv4
+		// half of the same F-SEID, or vice versa (TS 23.007 §19A).
+		for address := range strings.SplitSeq(ctx.entity, " ") {
+			if stamp.Before(association.recoveryStamp(address)) {
+				return nil, isTraced, nil
 			}
-			for address := range strings.SplitSeq(ctx.entity, " ") {
-				conn.applyEntityRecovery(association, address, stamp)
-			}
+		}
+		for address := range strings.SplitSeq(ctx.entity, " ") {
+			conn.applyEntityRecovery(association, address, stamp)
 		}
 	}
 
@@ -86,10 +79,10 @@ func HandlePfcpSessionEstablishmentRequest(conn *PfcpConnection, msg message.Mes
 	session := NewSession(localSEID, remoteSEID.SEID, imsi, msisdn, isTraced)
 	session.CPFSEIDIPv4, session.CPFSEIDIPv6 = slices.Clone(remoteSEID.IPv4Address), slices.Clone(remoteSEID.IPv6Address)
 	if zerolog.GlobalLevel() <= zerolog.DebugLevel {
-		printSessionEstablishmentRequest(req, conn.profile)
+		v.printSessionEstablishmentRequest(req)
 	}
 
-	if req.SNSSAI != nil || requestHasQFI(conn.profile, req.CreateQER) {
+	if req.SNSSAI != nil || v.hasQFI {
 		session.Is5G = true
 	}
 
@@ -107,7 +100,7 @@ func HandlePfcpSessionEstablishmentRequest(conn *PfcpConnection, msg message.Mes
 	createdPDRs := make([]SPDRInfo, 0)
 	pdrContext := NewPDRCreationContext(session, conn.sessionResources())
 	pdrContext.N3Address, pdrContext.N9Address = conn.sessionN3Address(session), cloneIP(conn.n9Address)
-	pdrContext.Restoration = req.PFCPSEReqFlags.HasRESTI()
+	pdrContext.Restoration = v.flags&1 != 0
 	operationPool := NewOperationPool()
 	operationPool.Before = start
 	operationPool.Publish = func() error {
@@ -120,7 +113,7 @@ func HandlePfcpSessionEstablishmentRequest(conn *PfcpConnection, msg message.Mes
 		return conn.bindSessionReplies(session)
 	}
 
-	err := processEstablishmentRequestRules(conn, logger, req, operationPool, pdrContext, session, &createdPDRs)
+	err := processEstablishmentRequestRules(conn, logger, v, operationPool, pdrContext, session, &createdPDRs)
 	if err != nil {
 		logger.Warn().Msgf("Rejecting Session Establishment Request: (error in applying IEs): %s", err)
 		PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(ie.CauseRuleCreationModificationFailure)).Inc()
@@ -144,6 +137,7 @@ func HandlePfcpSessionEstablishmentRequest(conn *PfcpConnection, msg message.Mes
 	}
 
 	conn.indexSession(association, session, 1)
+	association.sessionEntities[localSEID] = entityAddresses(remoteSEID.IPv4Address, remoteSEID.IPv6Address, association.Addr)
 
 	additionalIEs := []*ie.IE{
 		conn.profile.NodeID(conn.nodeId),
@@ -247,7 +241,11 @@ func HandlePfcpSessionDeletionRequest(conn *PfcpConnection, msg message.Message,
 }
 
 func HandlePfcpSessionModificationRequest(conn *PfcpConnection, msg message.Message, ctx RequestContext) (result message.Message, tracedResult bool, handlerErr error) {
-	req := msg.(*message.SessionModificationRequest)
+	if failure := ctx.validateRequest(conn, msg); failure != nil {
+		return conn.errorResponse(message.MsgTypeSessionModificationResponse, ctx.responseSEID(msg), msg.Sequence(), failure.cause, ie.NewOffendingIE(failure.offending)), false, nil
+	}
+	v := ctx.validated
+	req := v.msg.(*message.SessionModificationRequest)
 	log.Debug().Msgf("Got Session Modification Request from: %s. \n", ctx.peer)
 
 	log.Debug().Msgf("Finding association for %s", ctx.peer)
@@ -268,25 +266,14 @@ func HandlePfcpSessionModificationRequest(conn *PfcpConnection, msg message.Mess
 
 	previousSession := session
 	session = cloneSession(session)
-	session.Is5G = session.Is5G || requestHasQFI(conn.profile, req.CreateQER) || requestHasQFI(conn.profile, req.UpdateQER)
+	session.Is5G = session.Is5G || v.hasQFI
 
 	logger := sessionLogger(log.Logger, session)
-
-	// This IE shall be present if the CP function decides to change its F-SEID for the PFCP session. The UP function
-	// shall use the new CP F-SEID for subsequent PFCP Session related messages for this PFCP Session
-	var newFSEID *ie.FSEIDFields
-	if req.CPFSEID != nil {
-		var failure *requestIEError
-		newFSEID, failure = parseCPFSEID(req.CPFSEID)
-		if failure != nil {
-			return sessionFailureResponse(req, session.RemoteSEID, failure), session.IsSessionTraced(), nil
-		}
-	}
 
 	traced := session.IsSessionTraced()
 
 	if zerolog.GlobalLevel() <= zerolog.DebugLevel {
-		printSessionModificationRequest(req, conn.profile)
+		v.printSessionModificationRequest(req)
 	}
 
 	// Only PDR instructions can change tunnel/address ownership (TS 29.244
@@ -319,7 +306,7 @@ func HandlePfcpSessionModificationRequest(conn *PfcpConnection, msg message.Mess
 	}
 
 	var farUpdates []farUpdate
-	err := processModificationRequestRules(conn, logger, operationPool, pdrContext, req, &createdPDRs, &updatedPDRs, &removedURRs, session, &farUpdates)
+	err := processModificationRequestRules(conn, logger, operationPool, pdrContext, v, &createdPDRs, &updatedPDRs, &removedURRs, session, &farUpdates)
 	if err != nil {
 		logger.Warn().Msgf("Rejecting Session Modification Request from: %s (failed to apply rules)", err)
 		PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(ie.CauseRuleCreationModificationFailure)).Inc()
@@ -342,14 +329,7 @@ func HandlePfcpSessionModificationRequest(conn *PfcpConnection, msg message.Mess
 			notifyFARs = append(notifyFARs, update.id)
 		}
 	}
-	dropBuffered := false
-	if req.PFCPSMReqFlags != nil {
-		flags, err := req.PFCPSMReqFlags.PFCPSMReqFlags()
-		if err != nil {
-			return sessionFailureResponse(req, session.RemoteSEID, err), traced, nil
-		}
-		dropBuffered = flags&1 != 0
-	}
+	dropBuffered := v.flags&1 != 0
 	if dropBuffered && session.downlink != nil && session.downlink.generation == math.MaxUint64 {
 		return message.NewSessionModificationResponse(session.RemoteSEID, req.Sequence(), ie.NewCause(ie.CauseSystemFailure)), traced, nil
 	}
@@ -386,7 +366,7 @@ func HandlePfcpSessionModificationRequest(conn *PfcpConnection, msg message.Mess
 
 	// TS 29.244 V20.2.0 clause 6.3.3.3: rejected requests discard every
 	// context update, including the CP F-SEID used for subsequent messages.
-	if newFSEID != nil {
+	if newFSEID := v.cp; newFSEID != nil {
 		session.RemoteSEID = newFSEID.SEID
 		session.CPFSEIDIPv4, session.CPFSEIDIPv6 = slices.Clone(newFSEID.IPv4Address), slices.Clone(newFSEID.IPv6Address)
 	}
@@ -540,14 +520,14 @@ func composeFarInfo(far *ie.IE, farInfo ebpf.FarInfo, profile PfcpProfile) (ebpf
 	default:
 		return farInfo, &ie.InvalidTypeError{Type: far.Type}
 	}
-	return composeDecodedFarInfo(far.Type, action, outer, marking, destination, farInfo, profile)
+	return (*ruleViews)(nil).composeDecodedFarInfo(far.Type, action, outer, marking, destination, farInfo, profile)
 }
 
-func composeDecodedFarInfo(farType ie.IEType, action, outer, marking, destination *ie.IE, farInfo ebpf.FarInfo, profile PfcpProfile) (ebpf.FarInfo, error) {
+func (views *ruleViews) composeDecodedFarInfo(farType ie.IEType, action, outer, marking, destination *ie.IE, farInfo ebpf.FarInfo, profile PfcpProfile) (ebpf.FarInfo, error) {
 	// TS 29.244 V20.2.0 clause 5.4.4: a CP-function source uses the
 	// FAR destination to identify UL versus DL. Absent update fields preserve it.
 	if destination != nil {
-		value, err := destination.DestinationInterface()
+		value, err := cachedRuleView(views, destination, (*ie.IE).DestinationInterface)
 		if err != nil {
 			return farInfo, err
 		}
@@ -555,7 +535,7 @@ func composeDecodedFarInfo(farType ie.IEType, action, outer, marking, destinatio
 	}
 
 	if action != nil {
-		flags, err := action.ApplyAction()
+		flags, err := cachedRuleView(views, action, (*ie.IE).ApplyAction)
 		if err != nil {
 			return farInfo, err
 		}
@@ -566,7 +546,7 @@ func composeDecodedFarInfo(farType ie.IEType, action, outer, marking, destinatio
 		farInfo.OuterHeaderCreation, farInfo.Teid, farInfo.RemoteIP = 0, 0, 0
 		farInfo.RemoteIPv6, farInfo.ECNCapable = [16]byte{}, false
 	} else if outer != nil {
-		fields, err := profile.ParseOuterHeaderCreation(outer)
+		fields, err := cachedRuleView(views, outer, profile.ParseOuterHeaderCreation)
 		if err != nil {
 			return farInfo, err
 		}
@@ -591,7 +571,7 @@ func composeDecodedFarInfo(farType ie.IEType, action, outer, marking, destinatio
 	if farType == ie.UpdateFAR && isNullIE(marking) {
 		farInfo.Dscp, farInfo.DscpPresent = 0, false
 	} else if marking != nil {
-		value, err := marking.TransportLevelMarking()
+		value, err := cachedRuleView(views, marking, (*ie.IE).TransportLevelMarking)
 		if err != nil {
 			return farInfo, err
 		}
@@ -605,18 +585,18 @@ func composeDecodedFarInfo(farType ie.IEType, action, outer, marking, destinatio
 	return farInfo, nil
 }
 
-func updateQer(qerInfo *ebpf.QerInfo, qer *ie.IE, profile PfcpProfile) {
+func (views *ruleViews) updateQer(qerInfo *ebpf.QerInfo, qer *ie.IE, profile PfcpProfile) {
 
 	var gate, mbr, rqi *ie.IE
 	switch qer.Type {
 	case ie.CreateQER:
-		f, err := qer.CreateQER()
+		f, err := cachedRuleView(views, qer, (*ie.IE).CreateQER)
 		if err != nil {
 			return
 		}
 		gate, mbr, rqi = f.GateStatus, f.MaximumBitrate, f.ReflectiveQoS
 	case ie.UpdateQER:
-		f, err := qer.UpdateQER()
+		f, err := cachedRuleView(views, qer, (*ie.IE).UpdateQER)
 		if err != nil {
 			return
 		}
@@ -631,23 +611,13 @@ func updateQer(qerInfo *ebpf.QerInfo, qer *ie.IE, profile PfcpProfile) {
 	if qer.Type == ie.UpdateQER && isNullIE(mbr) {
 		qerInfo.MaxBitrateDL, qerInfo.MaxBitrateUL = 0, 0
 	}
-	gateStatusDL, err := gate.GateStatusDL()
-	if err == nil {
-		qerInfo.GateStatusDL = gateStatusDL
+	if status, err := cachedRuleView(views, gate, (*ie.IE).GateStatus); err == nil {
+		qerInfo.GateStatusDL, qerInfo.GateStatusUL = status&3, status>>2
 	}
-	gateStatusUL, err := gate.GateStatusUL()
-	if err == nil {
-		qerInfo.GateStatusUL = gateStatusUL
+	if rates, err := cachedRuleView(views, mbr, decodeBitrates); err == nil {
+		qerInfo.MaxBitrateDL, qerInfo.MaxBitrateUL = rates.dl*1000, rates.ul*1000
 	}
-	maxBitrateDL, err := mbr.MBRDL()
-	if err == nil {
-		qerInfo.MaxBitrateDL = maxBitrateDL * 1000
-	}
-	maxBitrateUL, err := mbr.MBRUL()
-	if err == nil {
-		qerInfo.MaxBitrateUL = maxBitrateUL * 1000
-	}
-	switch qfi := profile.ParseQFI(qer); qfi.Kind {
+	switch qfi := views.qfi(qer, profile); qfi.Kind {
 	case QFIStandard:
 		qerInfo.Qfi, qerInfo.QFIPresent = qfi.Value, true
 		qerInfo.Dscp, qerInfo.DscpPresent = config.Conf.GetDscpMarkByQci(qfi.Value)
@@ -662,7 +632,7 @@ func updateQer(qerInfo *ebpf.QerInfo, qer *ie.IE, profile PfcpProfile) {
 	if rqi != nil {
 		if isNullIE(rqi) {
 			qerInfo.RQI = 0
-		} else if value, err := rqi.RQI(); err == nil {
+		} else if value, err := cachedRuleView(views, rqi, (*ie.IE).RQI); err == nil {
 			qerInfo.RQI = value
 		}
 	}
@@ -704,29 +674,30 @@ func GetTransportLevelMarking(far *ie.IE) (uint16, error) {
 	}
 }
 
-func updateUrr(info *ebpf.UrrInfo, rule *ie.IE) {
+func (views *ruleViews) updateUrr(info *ebpf.UrrInfo, rule *ie.IE) {
 	var volume, triggers *ie.IE
 	switch rule.Type {
 	case ie.CreateURR:
-		fields, err := rule.CreateURR()
+		fields, err := cachedRuleView(views, rule, (*ie.IE).CreateURR)
 		if err != nil {
 			return
 		}
 		volume, triggers = fields.VolumeThreshold, fields.ReportingTriggers
 	case ie.UpdateURR:
-		fields, err := rule.UpdateURR()
+		fields, err := cachedRuleView(views, rule, (*ie.IE).UpdateURR)
 		if err != nil {
 			return
 		}
 		volume, triggers = fields.VolumeThreshold, fields.ReportingTriggers
 	}
 	if triggers != nil {
-		info.VolumeTrigger = triggers.HasVOLTH()
+		flags, _ := cachedRuleView(views, triggers, (*ie.IE).ReportingTriggers)
+		info.VolumeTrigger = len(flags) > 0 && flags[0]&2 != 0
 	}
 	if volume != nil {
 		if isNullIE(volume) {
 			info.VolumeThreshold = 0
-		} else if value, err := volume.VolumeThreshold(); err == nil {
+		} else if value, err := cachedRuleView(views, volume, (*ie.IE).VolumeThreshold); err == nil {
 			info.VolumeThreshold = value.TotalVolume
 		}
 	}
@@ -746,13 +717,15 @@ func HandlePfcpSessionReportResponse(conn *PfcpConnection, msg message.Message, 
 func processEstablishmentRequestRules(
 	conn *PfcpConnection,
 	logger zerolog.Logger,
-	req *message.SessionEstablishmentRequest,
+	v *validatedRequest,
 	operationPool *OperationPool,
 	pdrContext *PDRCreationContext,
 	session *Session,
 	createdPDRs *[]SPDRInfo,
 ) error {
-	if err := validateSessionCapability(req); err != nil {
+	req := v.msg.(*message.SessionEstablishmentRequest)
+	pdrContext.views = v.views
+	if err := pdrContext.views.validateSessionCapability(req); err != nil {
 		return err
 	}
 	if err := validateSessionRuleIDs(session, &pdrContext.views, req.CreatePDR, req.CreateFAR, req.CreateQER, req.CreateURR); err != nil {
@@ -761,10 +734,10 @@ func processEstablishmentRequestRules(
 	if err := validateRuleNetworkInstances(conn, &pdrContext.views, req.CreatePDR, req.CreateFAR); err != nil {
 		return err
 	}
-	if err := stageSessionBAR(session, req); err != nil {
+	if err := stageValidatedBAR(session, req, &pdrContext.views); err != nil {
 		return err
 	}
-	if err := conn.stageSessionActivity(session, req.UserPlaneInactivityTimer, true); err != nil {
+	if err := conn.stageSessionActivity(session, v.timer); err != nil {
 		return err
 	}
 	mapOperations := conn.mapOperations
@@ -773,17 +746,16 @@ func processEstablishmentRequestRules(
 	if err != nil {
 		return err
 	}
-	err = createQERs(req.CreateQER, mapOperations, session, operationPool, logger, conn.profile)
+	err = createQERs(req.CreateQER, mapOperations, session, operationPool, logger, conn.profile, &pdrContext.views)
 	if err != nil {
 		return err
 	}
-	err = createURRs(req.CreateURR, mapOperations, session, operationPool, logger)
+	err = createURRs(req.CreateURR, mapOperations, session, operationPool, logger, &pdrContext.views)
 	if err != nil {
 		return err
 	}
 
-	imsi, msisdn := conn.profile.ParseSubscriberData(req.OtherIEs)
-	isTraced := conn.NeedSessionTrace(imsi, msisdn)
+	isTraced := session.IsSessionTraced()
 
 	err = createPDRs(req.CreatePDR, session, operationPool, logger, isTraced, conn, pdrContext, createdPDRs)
 	if err != nil {
@@ -871,7 +843,7 @@ func processModificationRequestRules(
 	logger zerolog.Logger,
 	operationPool *OperationPool,
 	pdrContext *PDRCreationContext,
-	req *message.SessionModificationRequest,
+	v *validatedRequest,
 	createdPDRs *[]SPDRInfo,
 	updatedPDRs *[]SPDRInfo,
 	removedURRs *detachedUsage,
@@ -879,7 +851,9 @@ func processModificationRequestRules(
 	farUpdates *[]farUpdate,
 ) error {
 	previousUsageRefs := usageReferences(session)
-	if err := validateSessionCapability(req); err != nil {
+	req := v.msg.(*message.SessionModificationRequest)
+	pdrContext.views = v.views
+	if err := pdrContext.views.validateSessionCapability(req); err != nil {
 		return err
 	}
 	if err := validateSessionRuleIDs(session, &pdrContext.views, req.CreatePDR, req.UpdatePDR, req.RemovePDR,
@@ -890,10 +864,10 @@ func processModificationRequestRules(
 	if err := validateRuleNetworkInstances(conn, &pdrContext.views, req.CreatePDR, req.UpdatePDR, req.CreateFAR, req.UpdateFAR); err != nil {
 		return err
 	}
-	if err := stageSessionBAR(session, req); err != nil {
+	if err := stageValidatedBAR(session, req, &pdrContext.views); err != nil {
 		return err
 	}
-	if err := conn.stageSessionActivity(session, req.UserPlaneInactivityTimer, false); err != nil {
+	if err := conn.stageSessionActivity(session, v.timer); err != nil {
 		return err
 	}
 	mapOperations := conn.mapOperations
@@ -906,39 +880,39 @@ func processModificationRequestRules(
 	if err != nil {
 		return err
 	}
-	err = removeFARs(req.RemoveFAR, mapOperations, session, operationPool, logger)
+	err = removeFARs(req.RemoveFAR, mapOperations, session, operationPool, logger, &pdrContext.views)
 	if err != nil {
 		return err
 	}
 
-	err = createQERs(req.CreateQER, mapOperations, session, operationPool, logger, conn.profile)
+	err = createQERs(req.CreateQER, mapOperations, session, operationPool, logger, conn.profile, &pdrContext.views)
 	if err != nil {
 		return err
 	}
-	err = updateQERs(req.UpdateQER, mapOperations, session, operationPool, logger, conn.profile)
+	err = updateQERs(req.UpdateQER, mapOperations, session, operationPool, logger, conn.profile, &pdrContext.views)
 	if err != nil {
 		return err
 	}
-	err = removeQERs(req.RemoveQER, mapOperations, session, operationPool, logger)
+	err = removeQERs(req.RemoveQER, mapOperations, session, operationPool, logger, &pdrContext.views)
 	if err != nil {
 		return err
 	}
 
-	err = createURRs(req.CreateURR, mapOperations, session, operationPool, logger)
+	err = createURRs(req.CreateURR, mapOperations, session, operationPool, logger, &pdrContext.views)
 	if err != nil {
 		return err
 	}
-	err = updateURRs(req.UpdateURR, mapOperations, session, operationPool, logger, conn.profile)
+	err = updateURRs(req.UpdateURR, mapOperations, session, operationPool, logger, conn.profile, &pdrContext.views)
 	if err != nil {
 		return err
 	}
-	err = removeURRs(req.RemoveURR, mapOperations, session, operationPool, logger, removedURRs, conn.profile)
+	err = removeURRs(req.RemoveURR, mapOperations, session, operationPool, logger, removedURRs, conn.profile, &pdrContext.views)
 	if err != nil {
 		return err
 	}
 
 	// obtain tracing flag from storage by IMSI or MSISDN
-	imsi, msisdn := conn.profile.ParseSubscriberData(req.OtherIEs)
+	imsi, msisdn := v.imsi, v.msisdn
 	isTraced := conn.NeedSessionTrace(imsi, msisdn)
 
 	err = createPDRs(req.CreatePDR, session, operationPool, logger, isTraced, conn, pdrContext, createdPDRs)
@@ -972,7 +946,7 @@ func createFARs(
 		if decodeErr != nil {
 			return decodeErr
 		}
-		farID, err := fields.FARID.FARID()
+		farID, err := cachedRuleView(views, fields.FARID, (*ie.IE).FARID)
 		if err != nil {
 			return err
 		}
@@ -985,7 +959,7 @@ func createFARs(
 			}
 			outer, marking, destination = forwarding.OuterHeaderCreation, forwarding.TransportLevelMarking, forwarding.DestinationInterface
 		}
-		farInfo, err := composeDecodedFarInfo(ie.CreateFAR, fields.ApplyAction, outer, marking, destination, ebpf.FarInfo{}, profile)
+		farInfo, err := views.composeDecodedFarInfo(ie.CreateFAR, fields.ApplyAction, outer, marking, destination, ebpf.FarInfo{}, profile)
 		if err != nil {
 			logger.Warn().Msgf("Error extracting FAR info: %s", err.Error())
 			return &ruleFailure{ie.RuleIDTypeFAR, farID, err}
@@ -995,7 +969,7 @@ func createFARs(
 
 		session.NewFar(farID, 0, farInfo)
 		saved := session.FARs[farID]
-		if err := retainBARReference(fields.BARID, &saved); err != nil {
+		if err := views.retainBARReference(fields.BARID, &saved); err != nil {
 			return &ruleFailure{ie.RuleIDTypeFAR, farID, err}
 		}
 		session.FARs[farID] = saved
@@ -1031,19 +1005,20 @@ func createQERs(
 	operationPool *OperationPool,
 	logger zerolog.Logger,
 	profile PfcpProfile,
+	views *ruleViews,
 ) error {
 	for _, qer := range QERs {
-		fields, decodeErr := qer.CreateQER()
+		fields, decodeErr := cachedRuleView(views, qer, (*ie.IE).CreateQER)
 		if decodeErr != nil {
 			return decodeErr
 		}
-		qerID, err := fields.QERID.QERID()
+		qerID, err := cachedRuleView(views, fields.QERID, (*ie.IE).QERID)
 		if err != nil {
 			return err
 		}
 
 		qerInfo := ebpf.QerInfo{}
-		updateQer(&qerInfo, qer, profile)
+		views.updateQer(&qerInfo, qer, profile)
 		if qerInfo.RQI != 0 && !qerInfo.QFIPresent {
 			return &ruleFailure{ie.RuleIDTypeQER, qerID, unsupportedRuleIE(ie.RQI)}
 		}
@@ -1072,20 +1047,21 @@ func createURRs(
 	session *Session,
 	operationPool *OperationPool,
 	logger zerolog.Logger,
+	views *ruleViews,
 ) error {
 	for _, urr := range URRs {
-		fields, decodeErr := urr.CreateURR()
+		fields, decodeErr := cachedRuleView(views, urr, (*ie.IE).CreateURR)
 		if decodeErr != nil {
 			return decodeErr
 		}
-		urrID, err := fields.URRID.URRID()
+		urrID, err := cachedRuleView(views, fields.URRID, (*ie.IE).URRID)
 		if err != nil {
 			return err
 		}
 
 		urrInfo := ebpf.UrrInfo{}
 
-		updateUrr(&urrInfo, urr)
+		views.updateUrr(&urrInfo, urr)
 		logger.Info().Msgf("Saving URR info to session: %d, %+v", urrID, urrInfo)
 
 		session.NewUrr(urrID, 0, urrInfo)
@@ -1118,14 +1094,13 @@ func createPDRs(
 	mapOperations := conn.mapOperations
 
 	for _, pdr := range PDRs {
-		children, decodeErr := pdr.ValueAsGrouped()
-		if decodeErr != nil {
-			return decodeErr
-		}
-		// PDR should be created last, because we need to reference FARs and QERs global id
-		pdrID, err := firstChild(children, ie.PDRID).PDRID()
+		fields, err := cachedRuleView(&pdrContext.views, pdr, (*ie.IE).CreatePDR)
 		if err != nil {
-			continue
+			return err
+		}
+		pdrID, err := cachedRuleView(&pdrContext.views, fields.PDRID, (*ie.IE).PDRID)
+		if err != nil {
+			return err
 		}
 
 		pdrCopy := pdr
@@ -1194,7 +1169,7 @@ func updateFARs(
 		if forwarding != nil {
 			outer, marking, destination = forwarding.OuterHeaderCreation, forwarding.TransportLevelMarking, forwarding.DestinationInterface
 		}
-		newFarInfo, err := composeDecodedFarInfo(ie.UpdateFAR, fields.ApplyAction, outer, marking, destination, oldFar.FarInfo, profile)
+		newFarInfo, err := views.composeDecodedFarInfo(ie.UpdateFAR, fields.ApplyAction, outer, marking, destination, oldFar.FarInfo, profile)
 		if err != nil {
 			logger.Info().Msgf("Error extracting FAR info: %s", err.Error())
 			return &ruleFailure{ie.RuleIDTypeFAR, farID, err}
@@ -1202,7 +1177,7 @@ func updateFARs(
 
 		newFar := oldFar
 		newFar.FarInfo = newFarInfo
-		if err := retainBARReference(fields.BARID, &newFar); err != nil {
+		if err := views.retainBARReference(fields.BARID, &newFar); err != nil {
 			return &ruleFailure{ie.RuleIDTypeFAR, farID, err}
 		}
 		if forwarding != nil {
@@ -1238,13 +1213,14 @@ func updateQERs(
 	operationPool *OperationPool,
 	logger zerolog.Logger,
 	profile PfcpProfile,
+	views *ruleViews,
 ) error {
 	for _, qer := range QERs {
-		fields, decodeErr := qer.UpdateQER()
+		fields, decodeErr := cachedRuleView(views, qer, (*ie.IE).UpdateQER)
 		if decodeErr != nil {
 			return decodeErr
 		}
-		qerID, err := fields.QERID.QERID()
+		qerID, err := cachedRuleView(views, fields.QERID, (*ie.IE).QERID)
 		if err != nil {
 			logger.Warn().Msgf("Can't get QER ID: %s", err.Error())
 			return err
@@ -1253,7 +1229,7 @@ func updateQERs(
 		oldQer := session.GetQer(qerID)
 
 		newQer := oldQer
-		updateQer(&newQer.QerInfo, qer, profile)
+		views.updateQer(&newQer.QerInfo, qer, profile)
 		if newQer.QerInfo.RQI != 0 && !newQer.QerInfo.QFIPresent {
 			return &ruleFailure{ie.RuleIDTypeQER, qerID, unsupportedRuleIE(ie.RQI)}
 		}
@@ -1287,13 +1263,14 @@ func updateURRs(
 	operationPool *OperationPool,
 	logger zerolog.Logger,
 	profile PfcpProfile,
+	views *ruleViews,
 ) error {
 	for _, urr := range URRs {
-		fields, decodeErr := urr.UpdateURR()
+		fields, decodeErr := cachedRuleView(views, urr, (*ie.IE).UpdateURR)
 		if decodeErr != nil {
 			return decodeErr
 		}
-		urrID, err := fields.URRID.URRID()
+		urrID, err := cachedRuleView(views, fields.URRID, (*ie.IE).URRID)
 		if err != nil {
 			logger.Warn().Msgf("Can't get URR ID: %s", err.Error())
 			return err
@@ -1302,7 +1279,7 @@ func updateURRs(
 		oldUrr := session.GetUrr(urrID)
 
 		newUrr := oldUrr
-		updateUrr(&newUrr.UrrInfo, urr)
+		views.updateUrr(&newUrr.UrrInfo, urr)
 
 		session.URRs[urrID] = newUrr
 		operationPool.AddRule(ie.RuleIDTypeURR, urrID, Operation{
@@ -1331,11 +1308,11 @@ func updatePDRs(
 	mapOperations := conn.mapOperations
 
 	for _, pdr := range PDRs {
-		fields, decodeErr := pdr.UpdatePDR()
+		fields, decodeErr := cachedRuleView(&pdrContext.views, pdr, (*ie.IE).UpdatePDR)
 		if decodeErr != nil {
 			return decodeErr
 		}
-		pdrID, err := fields.PDRID.PDRID()
+		pdrID, err := cachedRuleView(&pdrContext.views, fields.PDRID, (*ie.IE).PDRID)
 		if err != nil {
 			return err
 		}
@@ -1383,13 +1360,14 @@ func removeFARs(
 	session *Session,
 	operationPool *OperationPool,
 	logger zerolog.Logger,
+	views *ruleViews,
 ) error {
 	for _, far := range FARs {
-		fields, decodeErr := far.RemoveFAR()
+		fields, decodeErr := cachedRuleView(views, far, (*ie.IE).RemoveFAR)
 		if decodeErr != nil {
 			return decodeErr
 		}
-		farID, _ := fields.FARID.FARID()
+		farID, _ := cachedRuleView(views, fields.FARID, (*ie.IE).FARID)
 		logger.Info().Msgf("Removing FAR: %d", farID)
 		oldFar, err := session.RemoveFar(farID)
 		if err != nil {
@@ -1415,13 +1393,14 @@ func removeQERs(
 	session *Session,
 	operationPool *OperationPool,
 	logger zerolog.Logger,
+	views *ruleViews,
 ) error {
 	for _, qer := range QERs {
-		fields, decodeErr := qer.RemoveQER()
+		fields, decodeErr := cachedRuleView(views, qer, (*ie.IE).RemoveQER)
 		if decodeErr != nil {
 			return decodeErr
 		}
-		qerID, _ := fields.QERID.QERID()
+		qerID, _ := cachedRuleView(views, fields.QERID, (*ie.IE).QERID)
 		logger.Debug().Msgf("Removing QER: %d", qerID)
 		oldQer, err := session.RemoveQer(qerID)
 		if err != nil {
@@ -1449,13 +1428,14 @@ func removeURRs(
 	logger zerolog.Logger,
 	removedURRs *detachedUsage,
 	profile PfcpProfile,
+	views *ruleViews,
 ) error {
 	for _, urr := range URRs {
-		fields, decodeErr := urr.RemoveURR()
+		fields, decodeErr := cachedRuleView(views, urr, (*ie.IE).RemoveURR)
 		if decodeErr != nil {
 			return decodeErr
 		}
-		urrID, _ := fields.URRID.URRID()
+		urrID, _ := cachedRuleView(views, fields.URRID, (*ie.IE).URRID)
 		logger.Debug().Msgf("Removing URR: %d", urrID)
 		oldUrr, err := session.RemoveUrr(urrID)
 		if err != nil {
@@ -1502,11 +1482,11 @@ func removePDRs(
 	pdrContext *PDRCreationContext,
 ) error {
 	for _, pdr := range PDRs {
-		fields, decodeErr := pdr.RemovePDR()
+		fields, decodeErr := cachedRuleView(&pdrContext.views, pdr, (*ie.IE).RemovePDR)
 		if decodeErr != nil {
 			return decodeErr
 		}
-		pdrID, _ := fields.PDRID.PDRID()
+		pdrID, _ := cachedRuleView(&pdrContext.views, fields.PDRID, (*ie.IE).PDRID)
 		pdrKey := uint32(pdrID)
 
 		oldPdr, err := session.RemovePDR(pdrKey)

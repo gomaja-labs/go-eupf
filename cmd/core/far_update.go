@@ -15,7 +15,7 @@ func decodeFARUpdate(value *ie.IE, views *ruleViews) (farUpdate, error) {
 	if err != nil {
 		return farUpdate{}, err
 	}
-	id, err := fields.FARID.FARID()
+	id, err := cachedRuleView(views, fields.FARID, (*ie.IE).FARID)
 	if err != nil {
 		return farUpdate{}, err
 	}

@@ -19,17 +19,58 @@ DDND, DLBD, UDBC and DBDM advertise the implemented buffering parameters
 (TS 29.244 V20.2.0 table 8.2.25-1). These tables do not claim compatibility
 with every SMF feature.
 
+## Request validation
+
+The receiving listener selects N4, Sxa or Sxb. Combined Sxa/Sxb associations
+(TS 29.244 V20.2.0 §5.2.6) are unsupported. On Sxa, QERs, QER references,
+SDF Filters and UE IP addresses are inapplicable (Tables 7.5.2.1-1,
+7.5.2.2-1, 7.5.2.2-2 and 7.5.4.1-1). QFI applies only on N4.
+
+Framing is checked before
+applicability, including inside optional groups. A broken IE length in a session
+request returns Cause 68 and identifies the offending IE when its type is
+available (TS 29.244 V20.2.0 §7.6.7). A short value inside an intact IE,
+including an inconsistent Flow Description length, is a content error.
+
+| Condition after framing | Result | TS 29.244 V20.2.0 |
+|---|---|---|
+| Missing mandatory IE | Cause 66 | §§7.2.3.2, 7.6.6 |
+| Missing conditional IE whose presence the receiver can verify | Cause 67 | §§7.2.3.2, 7.6.6 |
+| Incorrect mandatory or verifiable conditional IE | Cause 69 | §7.6.8 |
+| Incorrect optional IE | Discard that occurrence and continue | §7.6.8 |
+| IE inapplicable on this reference point | Log and discard the IE, then continue | §7.6.9 |
+| Unknown Outer Header Removal description | Cause 69, IE 95 | §8.2.64 note 7 |
+| CP F-SEID with neither address flag set | Cause 69, IE 57 on both establishment and modification | §8.2.37, Tables 7.5.2.1-1 and 7.5.4.1-1 |
+| PDR left without a local F-TEID or UE address | Cause 73 and Failed Rule ID | Table 7.5.2.2-2, §8.2.1 |
+
+Under §7.2.3.2 a mandatory child of a conditional group is conditional.
+For example, Create PDR is mandatory on establishment and conditional on
+modification. All children of an optional group are optional. On N4 and Sxa,
+an unusable BAR ID discards the entire optional Create BAR on establishment
+and counts one discard of IE 85. During modification a missing BAR ID returns
+67 and an incorrect one returns 69, both with IE 88. Create BAR does not
+apply on Sxb (Tables 7.5.2.1-1, 7.5.2.6-1 and 7.5.4.1-1).
+
+`upf_pfcp_discarded_ies_total` counts incorrect optional IEs and
+`upf_pfcp_inapplicable_ies_total` counts inapplicable IEs. Both use the decimal
+IE type as their only label. Warnings include the SEID, interface and count
+per IE type. On N4 and Sxb, a malformed SDF Filter increments both the IE 23
+counter and `upf_ignored_sdf_filters_total`. Valid siblings remain in force.
+**Discarding the last filter broadens the match to all traffic satisfying the
+remaining PDI.** A well-formed request for unsupported matching features still
+goes through capability checks. A cached reply adds no further discards.
+
 ## PDR
 
 | IE | Treatment | Reason / supported subset | TS 29.244 V20.2.0 table |
 |---|---|---|---|
 | PDR ID | Implemented | Session-local identity. | 7.5.2.2-1, 7.5.4.2-1 |
-| Precedence | Implemented | Lower numeric value wins. | 7.5.2.2-1, 7.5.4.2-1 |
+| Precedence | Implemented | Required in Create PDR on N4 and Sxb. Inapplicable on Sxa. Lower numeric value wins. | 7.5.2.2-1, 7.5.4.2-1 |
 | PDI | Implemented | Complete replacement when supplied in Update PDR. | 7.5.2.2-1, 7.5.4.2-1 |
 | Outer Header Removal | Implemented | GTP-U/UDP removal for IPv4, IPv6 or either IP family, including PDU Session Container deletion for handover relay. | 7.5.2.2-1, 7.5.4.2-1 |
 | FAR ID | Implemented | Session-local forwarding binding. | 7.5.2.2-1, 7.5.4.2-1 |
 | URR ID | Implemented | Up to three session-local usage bindings. | 7.5.2.2-1, 7.5.4.2-1 |
-| QER ID | Implemented | Up to four session-local QoS bindings. | 7.5.2.2-1, 7.5.4.2-1 |
+| QER ID | Implemented | Up to four session-local QoS bindings on N4 and Sxb. | 7.5.2.2-1, 7.5.4.2-1 |
 | Activate Predefined Rules | Rejected | No predefined packet-processing rules are installed. | 7.5.2.2-1, 7.5.4.2-1 |
 | Activation Time | Rejected | Deferred rule activation is not advertised or scheduled. | 7.5.2.2-1, 7.5.4.2-1 |
 | Deactivation Time | Rejected | Deferred rule deactivation is not advertised or scheduled. | 7.5.2.2-1, 7.5.4.2-1 |
@@ -51,15 +92,15 @@ with every SMF feature.
 | Local Ingress Tunnel | Rejected | N4mb generic UDP tunnel handling is not implemented. | 7.5.2.2-2 |
 | Network Instance | Implemented | Admission-policy alias of the sole routing domain; see below. | 7.5.2.2-2 |
 | Redundant Transmission Detection Parameters | Rejected | Duplicate detection and redundant N3/N9 reception are not implemented. | 7.5.2.2-2 |
-| UE IP address | Implemented | One IE, with IPv4 and/or an explicit IPv6 prefix; allocation is IPv4 only. | 7.5.2.2-2 |
+| UE IP address | Implemented | N4 and Sxb only. One IE with IPv4 and/or an explicit IPv6 prefix. Allocation is IPv4 only. | 7.5.2.2-2 |
 | Mapped N6 IP Address | Rejected | Mapped N6 address allocation/NAT is not implemented. | 7.5.2.2-2 |
 | N6 Routing Information | Rejected | HR-SBO N6 tunnel selection is not implemented. | 7.5.2.2-2 |
 | Traffic Endpoint ID | Rejected | PDI optimization/traffic endpoint indirection is not advertised. | 7.5.2.2-2 |
-| SDF Filter | Implemented | Up to five OR alternatives; IP tuple subset including assigned. | 7.5.2.2-2 |
+| SDF Filter | Implemented | N4 and Sxb only. Up to five OR alternatives using the IP tuple subset including assigned. | 7.5.2.2-2 |
 | Application ID | Rejected | Application detection/classification is not implemented. | 7.5.2.2-2 |
 | Ethernet PDU Session Information | Rejected | Ethernet PDU sessions are not advertised. | 7.5.2.2-2 |
 | Ethernet Packet Filter | Rejected | Ethernet PDU filtering is not implemented. | 7.5.2.2-2 |
-| QFI | Implemented | Up to eight OR alternatives, with presence required even for QFI zero. | 7.5.2.2-2 |
+| QFI | Implemented | N4 only. Up to eight OR alternatives, with presence required even for QFI zero. | 7.5.2.2-2 |
 | Framed-Route | Rejected | Framed-route packet matching and route installation are not advertised. | 7.5.2.2-2 |
 | Framed-Routing | Rejected | Framed-routing behavior is not advertised. | 7.5.2.2-2 |
 | Framed-IPv6-Route | Rejected | Framed-route packet matching and route installation are not advertised. | 7.5.2.2-2 |
@@ -114,6 +155,9 @@ with every SMF feature.
 
 ## QER
 
+Create, Update and Remove QER apply on N4 and Sxb only (Tables 7.5.2.1-1
+and 7.5.4.1-1).
+
 | IE | Treatment | Reason / supported subset | TS 29.244 V20.2.0 table |
 |---|---|---|---|
 | QER ID | Implemented | Session-local identity. | 7.5.2.5-1, 7.5.4.5-1 |
@@ -124,8 +168,8 @@ with every SMF feature.
 | Packet Rate | Rejected | Packets-per-time enforcement is not implemented. | 7.5.2.5-1, 7.5.4.5-1 |
 | Packet Rate Status | Rejected | Packet-rate status restoration requires an unsupported packet-rate meter. | 7.5.2.5-1 |
 | DL Flow Level Marking | Rejected | Flow-level marking beyond the supported QFI/RQI and FAR DSCP is not implemented. | 7.5.2.5-1, 7.5.4.5-1 |
-| QoS flow identifier | Implemented | QFI in a 5GS PDU Session Container. | 7.5.2.5-1, 7.5.4.5-1 |
-| Reflective QoS | Implemented | RQI marking; a QFI binding is required. | 7.5.2.5-1, 7.5.4.5-1 |
+| QoS flow identifier | Implemented | N4 only. QFI in a 5GS PDU Session Container. | 7.5.2.5-1, 7.5.4.5-1 |
+| Reflective QoS | Implemented | N4 only. RQI marking requires a QFI binding. | 7.5.2.5-1, 7.5.4.5-1 |
 | Paging Policy Indicator | Rejected | QER-provisioned marking is not implemented (clause 5.36). Downlink Data Service Information separately reports the triggering packet's DSCP under table 7.5.8.2-1. | 7.5.2.5-1, 7.5.4.5-1 |
 | Averaging Window | Rejected | Only the documented fixed burst policy is implemented. | 7.5.2.5-1, 7.5.4.5-1 |
 | QER Control Indications | Rejected | Rate-status control/reporting is not implemented. | 7.5.2.5-1, 7.5.4.5-1 |

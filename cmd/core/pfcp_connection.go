@@ -48,6 +48,7 @@ var pfcpHandlers = PfcpHandlerMap{
 }
 
 type PfcpConnection struct {
+	referencePoint                  string
 	sessionBindings                 map[uint64]*sessionBinding
 	activitySessions, activityDirty map[uint64]*sessionBinding
 	activityQueue                   activityQueue
@@ -136,6 +137,28 @@ func NewPfcpConnection(
 	sdfNotifyC <-chan ebpf.SdfFlowNotification,
 	profile PfcpProfile,
 ) (*PfcpConnection, error) {
+	return NewPfcpConnectionFor(N4PFCPKeyName, addr, nodeId, n3Ip, n9Ip, mapOperations, resourceManager, dumper, sdfNotifyC, profile)
+}
+
+// NewPfcpConnectionFor binds the reference point to the listener, including
+// passive listeners without any configured association connectors.
+func NewPfcpConnectionFor(
+	point string,
+	addr string,
+	nodeId string,
+	n3Ip string,
+	n9Ip string,
+	mapOperations ebpf.ForwardingPlaneController,
+	resourceManager *service.ResourceManager,
+	dumper utils.Dumper,
+	sdfNotifyC <-chan ebpf.SdfFlowNotification,
+	profile PfcpProfile,
+) (*PfcpConnection, error) {
+	switch point {
+	case N4PFCPKeyName, SxaPFCPKeyName, SxbPFCPKeyName:
+	default:
+		return nil, fmt.Errorf("unknown PFCP reference point %q", point)
+	}
 	if err := config.Conf.ValidatePFCP(); err != nil {
 		return nil, err
 	}
@@ -205,6 +228,7 @@ func NewPfcpConnection(
 	pccRule, pccRulesNameLinkURRID := buildPCCRuleMap()
 
 	return &PfcpConnection{
+		referencePoint:           point,
 		udpConn:                  udpConn,
 		peerBindings:             bindings,
 		done:                     make(chan struct{}),

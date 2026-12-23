@@ -142,8 +142,10 @@ type ParsedQFI struct {
 	Kind  QFIKind
 }
 
-func (DefaultProfile) ParseQFI(qer *ie.IE) ParsedQFI {
-	return parseQFI(qer, false)
+func (DefaultProfile) extensionQFI([]*ie.IE) (uint8, bool) { return 0, false }
+
+func (p DefaultProfile) ParseQFI(qer *ie.IE) ParsedQFI {
+	return (*ruleViews)(nil).qfi(qer, p)
 }
 
 func (DefaultProfile) NodeID(nodeID string) *ie.IE {
@@ -225,46 +227,33 @@ func (h HuaweiProfile) ParseSubscriberData(ieArr []*ie.IE) (imsi, msisdn string)
 	return imsi, msisdn
 }
 
-func (HuaweiProfile) ParseQFI(qer *ie.IE) ParsedQFI {
-	return parseQFI(qer, true)
+func (p HuaweiProfile) ParseQFI(qer *ie.IE) ParsedQFI {
+	return (*ruleViews)(nil).qfi(qer, p)
 }
 
-func parseQFI(qer *ie.IE, huawei bool) ParsedQFI {
-	field, extensions, err := qerQFI(qer)
-	if err != nil {
-		return ParsedQFI{}
+// TS 29.281 V19.2.0 §5.2.2.7. Huawei enterprise 2011 IE 32785
+// selects an EPC marking only. Preserve all eight QCI bits.
+func (HuaweiProfile) extensionQFI(extensions []*ie.IE) (uint8, bool) {
+	if index := findEnterpriseSpecificIEindex(extensions, 32785, 2011); index != -1 && len(extensions[index].Payload) > 0 {
+		return extensions[index].Payload[0], true
 	}
-	// TS 29.244 V20.2.0 §5.6.3. An explicit removal also wins over a
-	// vendor extension in the same update.
-	if field != nil {
-		if qer.Type == ie.UpdateQER && isNullIE(field) {
-			return ParsedQFI{Kind: QFIClear}
-		}
-		if value, err := field.QFI(); err == nil {
-			return ParsedQFI{Value: value, Kind: QFIStandard}
-		}
-		return ParsedQFI{}
-	}
-	// TS 29.281 V19.2.0 §5.2.2.7. Huawei enterprise 2011 IE 32785
-	// selects an EPC marking only. Preserve all eight QCI bits.
-	if huawei {
-		if i := findEnterpriseSpecificIEindex(extensions, 32785, 2011); i >= 0 && len(extensions[i].Payload) > 0 {
-			return ParsedQFI{Value: extensions[i].Payload[0], Kind: QFIVendorQCI}
-		}
-	}
-	return ParsedQFI{}
+	return 0, false
 }
 
 func qerQFI(qer *ie.IE) (*ie.IE, []*ie.IE, error) {
+	return (*ruleViews)(nil).qerQFI(qer)
+}
+
+func (views *ruleViews) qerQFI(qer *ie.IE) (*ie.IE, []*ie.IE, error) {
 	switch qer.Type {
 	case ie.CreateQER:
-		f, err := qer.CreateQER()
+		f, err := cachedRuleView(views, qer, (*ie.IE).CreateQER)
 		if err != nil {
 			return nil, nil, err
 		}
 		return f.QoSFlowIdentifier, f.OtherIEs, nil
 	case ie.UpdateQER:
-		f, err := qer.UpdateQER()
+		f, err := cachedRuleView(views, qer, (*ie.IE).UpdateQER)
 		if err != nil {
 			return nil, nil, err
 		}

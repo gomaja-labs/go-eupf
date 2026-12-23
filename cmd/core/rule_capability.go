@@ -89,7 +89,7 @@ func validateRuleCapability(rule *ie.IE, views *ruleViews) error {
 		if err := rejectUnsupportedFields(f, "PDRID", "Precedence", "PDI", "OuterHeaderRemoval", "FARID", "QERID", "URRID", "ActivatePredefinedRules", "RATType"); err != nil {
 			return err
 		}
-		if err := validateOuterRemoval(f.OuterHeaderRemoval); err != nil {
+		if err := views.validateOuterRemoval(f.OuterHeaderRemoval); err != nil {
 			return err
 		}
 		return validatePDICapability(f.PDI, views)
@@ -101,7 +101,7 @@ func validateRuleCapability(rule *ie.IE, views *ruleViews) error {
 		if err := rejectUnsupportedFields(f, "PDRID", "Precedence", "PDI", "OuterHeaderRemoval", "FARID", "QERID", "URRID", "RATType"); err != nil {
 			return err
 		}
-		if err := validateOuterRemoval(f.OuterHeaderRemoval); err != nil {
+		if err := views.validateOuterRemoval(f.OuterHeaderRemoval); err != nil {
 			return err
 		}
 		return validatePDICapability(f.PDI, views)
@@ -113,7 +113,7 @@ func validateRuleCapability(rule *ie.IE, views *ruleViews) error {
 		if err := rejectUnsupportedFields(f, "FARID", "ApplyAction", "ForwardingParameters", "BARID"); err != nil {
 			return err
 		}
-		if err := validateSupportedAction(f.ApplyAction); err != nil {
+		if err := views.validateSupportedAction(f.ApplyAction); err != nil {
 			return err
 		}
 		if f.ForwardingParameters != nil {
@@ -121,7 +121,7 @@ func validateRuleCapability(rule *ie.IE, views *ruleViews) error {
 			if err != nil {
 				return err
 			}
-			return validateForwardingCapability(v, v.DestinationInterface, v.ForwardingPolicy)
+			return views.validateForwardingCapability(v, v.DestinationInterface, v.ForwardingPolicy)
 		}
 	case ie.UpdateFAR:
 		f, err := cachedRuleView(views, rule, (*ie.IE).UpdateFAR)
@@ -131,7 +131,7 @@ func validateRuleCapability(rule *ie.IE, views *ruleViews) error {
 		if err := rejectUnsupportedFields(f, "FARID", "ApplyAction", "UpdateForwardingParameters", "BARID"); err != nil {
 			return err
 		}
-		if err := validateSupportedAction(f.ApplyAction); err != nil {
+		if err := views.validateSupportedAction(f.ApplyAction); err != nil {
 			return err
 		}
 		if f.UpdateForwardingParameters != nil {
@@ -140,7 +140,7 @@ func validateRuleCapability(rule *ie.IE, views *ruleViews) error {
 				return err
 			}
 			if v.PFCPSMReqFlags != nil {
-				flags, err := v.PFCPSMReqFlags.PFCPSMReqFlags()
+				flags, err := cachedRuleView(views, v.PFCPSMReqFlags, (*ie.IE).PFCPSMReqFlags)
 				if err != nil {
 					return err
 				}
@@ -150,55 +150,57 @@ func validateRuleCapability(rule *ie.IE, views *ruleViews) error {
 					return unsupportedRuleIE(ie.PFCPSMReqFlags)
 				}
 			}
-			return validateForwardingCapability(v, v.DestinationInterface, v.ForwardingPolicy)
+			return views.validateForwardingCapability(v, v.DestinationInterface, v.ForwardingPolicy)
 		}
 	case ie.CreateQER:
-		f, err := rule.CreateQER()
+		f, err := cachedRuleView(views, rule, (*ie.IE).CreateQER)
 		if err != nil {
 			return err
 		}
 		if err := rejectUnsupportedFields(f, "QERID", "GateStatus", "MaximumBitrate", "QoSFlowIdentifier", "ReflectiveQoS"); err != nil {
 			return err
 		}
-		return validateGate(f.GateStatus)
+		return views.validateGate(f.GateStatus)
 	case ie.UpdateQER:
-		f, err := rule.UpdateQER()
+		f, err := cachedRuleView(views, rule, (*ie.IE).UpdateQER)
 		if err != nil {
 			return err
 		}
 		if err := rejectUnsupportedFields(f, "QERID", "GateStatus", "MaximumBitrate", "QoSFlowIdentifier", "ReflectiveQoS"); err != nil {
 			return err
 		}
-		return validateGate(f.GateStatus)
+		return views.validateGate(f.GateStatus)
 	case ie.CreateURR:
-		f, err := rule.CreateURR()
+		f, err := cachedRuleView(views, rule, (*ie.IE).CreateURR)
 		if err != nil {
 			return err
 		}
 		if err := rejectUnsupportedFields(f, "URRID", "MeasurementMethod", "ReportingTriggers", "VolumeThreshold", "MeasurementInformation"); err != nil {
 			return err
 		}
-		if err := validateMeasurementInformation(f.MeasurementInformation); err != nil {
+		if err := views.validateMeasurementInformation(f.MeasurementInformation); err != nil {
 			return err
 		}
-		return validateURRSubset(f.MeasurementMethod, f.ReportingTriggers, f.VolumeThreshold, true)
+		return views.validateURRSubset(f.MeasurementMethod, f.ReportingTriggers, f.VolumeThreshold, true)
 	case ie.UpdateURR:
-		f, err := rule.UpdateURR()
+		f, err := cachedRuleView(views, rule, (*ie.IE).UpdateURR)
 		if err != nil {
 			return err
 		}
 		// Null unsupported optional fields may remove a previously provisioned
 		// value; they request no unsupported runtime functionality (5.6.3).
 		if isNullIE(f.TimeThreshold) {
-			f.TimeThreshold = nil
+			copy := *f
+			copy.TimeThreshold = nil
+			f = &copy
 		}
 		if err := rejectUnsupportedFields(f, "URRID", "MeasurementMethod", "ReportingTriggers", "VolumeThreshold", "MeasurementInformation"); err != nil {
 			return err
 		}
-		if err := validateMeasurementInformation(f.MeasurementInformation); err != nil {
+		if err := views.validateMeasurementInformation(f.MeasurementInformation); err != nil {
 			return err
 		}
-		return validateURRSubset(f.MeasurementMethod, f.ReportingTriggers, f.VolumeThreshold, false)
+		return views.validateURRSubset(f.MeasurementMethod, f.ReportingTriggers, f.VolumeThreshold, false)
 	}
 	return nil
 }
@@ -220,7 +222,7 @@ func validatePDICapability(pdi *ie.IE, views *ruleViews) error {
 		return unsupportedRuleIE(ie.UEIPAddress)
 	}
 	if f.SourceInterface != nil {
-		source, err := f.SourceInterface.SourceInterface()
+		source, err := cachedRuleView(views, f.SourceInterface, (*ie.IE).SourceInterface)
 		if err != nil {
 			return err
 		}
@@ -229,7 +231,7 @@ func validatePDICapability(pdi *ie.IE, views *ruleViews) error {
 		}
 	}
 	for _, field := range f.UEIPAddress {
-		ip, err := field.UEIPAddress()
+		ip, err := cachedRuleView(views, field, (*ie.IE).UEIPAddress)
 		if err != nil {
 			return err
 		}
@@ -238,23 +240,23 @@ func validatePDICapability(pdi *ie.IE, views *ruleViews) error {
 		}
 	}
 	for _, field := range f.SDFFilter {
-		filter, err := field.SDFFilter()
+		filter, err := cachedRuleView(views, field, decodeSDF)
 		if err != nil {
 			return err
 		}
 		// Only Flow Description is implemented; ToS/TC, SPI, Flow Label,
 		// bidirectional filters and their identifiers are not tuple matches.
-		if filter.Flags&uint8(0x3e) != 0 {
+		if filter.unsupported {
 			return unsupportedRuleIE(ie.SDFFilter)
 		}
 	}
 	return nil
 }
-func validateSupportedAction(action *ie.IE) error {
+func (views *ruleViews) validateSupportedAction(action *ie.IE) error {
 	if action == nil || isNullIE(action) {
 		return nil
 	}
-	flags, err := action.ApplyAction()
+	flags, err := cachedRuleView(views, action, (*ie.IE).ApplyAction)
 	if err != nil {
 		return err
 	}
@@ -272,7 +274,7 @@ func validateSupportedAction(action *ie.IE) error {
 	}
 	return nil
 }
-func validateForwardingCapability(fields interface{}, destination, policy *ie.IE) error {
+func (views *ruleViews) validateForwardingCapability(fields interface{}, destination, policy *ie.IE) error {
 	if policy != nil {
 		return &requestIEError{ie.CauseInvalidForwardingPolicy, ie.ForwardingPolicy, fmt.Errorf("no forwarding policy is configured")}
 	}
@@ -280,7 +282,7 @@ func validateForwardingCapability(fields interface{}, destination, policy *ie.IE
 		return err
 	}
 	if destination != nil {
-		value, err := destination.DestinationInterface()
+		value, err := cachedRuleView(views, destination, (*ie.IE).DestinationInterface)
 		if err != nil {
 			return err
 		}
@@ -292,13 +294,13 @@ func validateForwardingCapability(fields interface{}, destination, policy *ie.IE
 	}
 	return nil
 }
-func validateGate(gate *ie.IE) error {
+func (views *ruleViews) validateGate(gate *ie.IE) error {
 	if gate == nil || isNullIE(gate) {
 		return nil
 	}
 	// TS 29.244 V20.2.0 Tables 8.2.7-1 and 8.2.7-2 map reserved received values
 	// 2 and 3 to CLOSED (1), handled by GateStatus(). Validate framing here.
-	if _, err := gate.GateStatus(); err != nil {
+	if _, err := cachedRuleView(views, gate, (*ie.IE).GateStatus); err != nil {
 		return err
 	}
 	return nil
@@ -307,9 +309,9 @@ func validateGate(gate *ie.IE) error {
 // TS 29.244 V20.2.0 clauses 5.2.2.2.1 and 5.2.2.3.1: the supported
 // subset measures post-QoS octets, a positive total-volume threshold and final
 // reports. No duration/event/packet/quota/periodic/linked measurement is claimed.
-func validateURRSubset(method, triggers, volume *ie.IE, create bool) error {
+func (views *ruleViews) validateURRSubset(method, triggers, volume *ie.IE, create bool) error {
 	if method != nil {
-		value, err := method.MeasurementMethod()
+		value, err := cachedRuleView(views, method, (*ie.IE).MeasurementMethod)
 		if err != nil {
 			return err
 		}
@@ -321,7 +323,7 @@ func validateURRSubset(method, triggers, volume *ie.IE, create bool) error {
 		}
 	}
 	if triggers != nil && !isNullIE(triggers) {
-		flags, err := triggers.ReportingTriggers()
+		flags, err := cachedRuleView(views, triggers, (*ie.IE).ReportingTriggers)
 		if err != nil {
 			return err
 		}
@@ -335,12 +337,12 @@ func validateURRSubset(method, triggers, volume *ie.IE, create bool) error {
 		if flags[0]&2 == 0 {
 			return invalidRequestIE(ie.ReportingTriggers, fmt.Errorf("empty reporting triggers"))
 		}
-		if triggers.HasVOLTH() && volume == nil && create {
+		if flags[0]&2 != 0 && volume == nil && create {
 			return &requestIEError{ie.CauseConditionalIEMissing, ie.VolumeThreshold, ie.ErrIENotFound}
 		}
 	}
 	if volume != nil && !isNullIE(volume) {
-		value, err := volume.VolumeThreshold()
+		value, err := cachedRuleView(views, volume, (*ie.IE).VolumeThreshold)
 		if err != nil {
 			return err
 		}
@@ -354,7 +356,7 @@ func validateURRSubset(method, triggers, volume *ie.IE, create bool) error {
 // validateSessionCapability rejects requested procedures without a runtime
 // implementation. Descriptive subscriber/network metadata does not request one.
 // TS 29.244 V20.2.0 clause 7.5 and Table 8.2.1-1 (Service not supported).
-func validateSessionCapability(request interface{}) error {
+func (views *ruleViews) validateSessionCapability(request interface{}) error {
 	switch r := request.(type) {
 	case *message.SessionEstablishmentRequest:
 		// TS 29.244 V20.2.0 clauses 5.11.2 and 8.2.83: this is the
@@ -363,7 +365,7 @@ func validateSessionCapability(request interface{}) error {
 			return err
 		}
 		if r.PFCPSEReqFlags != nil {
-			flags, err := r.PFCPSEReqFlags.PFCPSEReqFlags()
+			flags, err := cachedRuleView(views, r.PFCPSEReqFlags, (*ie.IE).PFCPSEReqFlags)
 			if err != nil {
 				return err
 			}
@@ -372,11 +374,11 @@ func validateSessionCapability(request interface{}) error {
 			}
 		}
 	case *message.SessionModificationRequest:
-		if err := rejectUnsupportedFields(r, "NodeID", "CPFSEID", "CreatePDR", "UpdatePDR", "RemovePDR", "CreateFAR", "UpdateFAR", "RemoveFAR", "CreateQER", "UpdateQER", "RemoveQER", "CreateURR", "UpdateURR", "RemoveURR", "CreateBAR", "UpdateBAR", "RemoveBAR", "FQCSID", "UserID", "TraceInformation", "APNDNN", "SNSSAI", "HPLMNSNSSAI", "RATType", "PFCPSMReqFlags", "UserPlaneInactivityTimer"); err != nil {
+		if err := rejectUnsupportedFields(r, "NodeID", "CPFSEID", "CreatePDR", "UpdatePDR", "RemovePDR", "CreateFAR", "UpdateFAR", "RemoveFAR", "CreateQER", "UpdateQER", "RemoveQER", "CreateURR", "UpdateURR", "RemoveURR", "CreateBAR", "UpdateBAR", "RemoveBAR", "FQCSID", "UserID", "TraceInformation", "DNN", "SNSSAI", "HPLMNSNSSAI", "RATType", "PFCPSMReqFlags", "UserPlaneInactivityTimer"); err != nil {
 			return err
 		}
 		if r.PFCPSMReqFlags != nil {
-			flags, err := r.PFCPSMReqFlags.PFCPSMReqFlags()
+			flags, err := cachedRuleView(views, r.PFCPSMReqFlags, (*ie.IE).PFCPSMReqFlags)
 			if err != nil {
 				return err
 			}
@@ -390,17 +392,17 @@ func validateSessionCapability(request interface{}) error {
 	return nil
 }
 
-func validateOuterRemoval(field *ie.IE) error {
+func (views *ruleViews) validateOuterRemoval(field *ie.IE) error {
 	if field == nil || isNullIE(field) {
 		return nil
 	}
-	value, err := field.OuterHeaderRemovalDescription()
+	value, err := cachedRuleView(views, field, decodeRemoval)
 	if err != nil {
 		// TS 29.244 V20.2.0 Table 8.2.64-1 note 7 treats unknown
 		// descriptions as incorrect. The decoder rejects them here.
 		return invalidRequestIE(ie.OuterHeaderRemoval, err)
 	}
-	if value != 0 && value != 1 && value != 6 {
+	if value.description != 0 && value.description != 1 && value.description != 6 {
 		return unsupportedRuleIE(ie.OuterHeaderRemoval)
 	}
 	return nil
@@ -486,11 +488,11 @@ func validateSessionRuleShapes(conn *PfcpConnection, session *Session) error {
 
 // TS 29.244 V20.2.0 tables 7.5.2.4-1 and 7.5.4.4-1: zero flags keep
 // ordinary post-QoS octet measurement. Every active flag changes measurement.
-func validateMeasurementInformation(field *ie.IE) error {
+func (views *ruleViews) validateMeasurementInformation(field *ie.IE) error {
 	if field == nil || isNullIE(field) {
 		return nil
 	}
-	value, err := field.MeasurementInformation()
+	value, err := cachedRuleView(views, field, (*ie.IE).MeasurementInformation)
 	if err != nil {
 		return err
 	}
@@ -526,7 +528,7 @@ func validateRuleNetworkInstances(conn *PfcpConnection, views *ruleViews, groups
 					}
 					identifier, pdi = f.PDRID, f.PDI
 				}
-				value, _ := identifier.PDRID()
+				value, _ := cachedRuleView(views, identifier, (*ie.IE).PDRID)
 				id = uint32(value)
 				if pdi != nil {
 					f, err := cachedRuleView(views, pdi, (*ie.IE).PDI)
@@ -541,7 +543,7 @@ func validateRuleNetworkInstances(conn *PfcpConnection, views *ruleViews, groups
 				if err != nil {
 					return err
 				}
-				id, _ = f.FARID.FARID()
+				id, _ = cachedRuleView(views, f.FARID, (*ie.IE).FARID)
 				if f.ForwardingParameters != nil {
 					v, err := cachedRuleView(views, f.ForwardingParameters, (*ie.IE).ForwardingParameters)
 					if err != nil {
@@ -555,7 +557,7 @@ func validateRuleNetworkInstances(conn *PfcpConnection, views *ruleViews, groups
 				if err != nil {
 					return err
 				}
-				id, _ = f.FARID.FARID()
+				id, _ = cachedRuleView(views, f.FARID, (*ie.IE).FARID)
 				if f.UpdateForwardingParameters != nil {
 					v, err := cachedRuleView(views, f.UpdateForwardingParameters, (*ie.IE).UpdateForwardingParameters)
 					if err != nil {
@@ -569,7 +571,7 @@ func validateRuleNetworkInstances(conn *PfcpConnection, views *ruleViews, groups
 			}
 			// Network Instance can use name syntax. Decode that explicit wire
 			// representation for the configured human-readable alias policy.
-			name, err := instance.NetworkInstanceHeuristic()
+			name, err := cachedRuleView(views, instance, (*ie.IE).NetworkInstanceHeuristic)
 			if err != nil {
 				log.Warn().Err(err).Msg("Ignore invalid optional Network Instance")
 				continue

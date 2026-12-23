@@ -275,6 +275,8 @@ func TestProtocolFirstOccurrenceWins(t *testing.T) {
 	}
 }
 
+// TS 29.244 V20.2.0 §7.2.3.2 and Table 7.5.4.1-1. Every rule group
+// in Modification is conditional, including its otherwise mandatory children.
 func TestProtocolMandatoryRuleChildren(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -282,30 +284,30 @@ func TestProtocolMandatoryRuleChildren(t *testing.T) {
 		cause     uint8
 		offending ie.IEType
 	}{
-		{"create-pdr-id", ie.NewCreatePDR(), 66, ie.PDRID},
-		{"create-pdr-precedence", ie.NewCreatePDR(ie.NewPDRID(1)), 66, ie.Precedence},
-		{"create-pdr-pdi", ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(1)), 66, ie.PDI},
-		{"create-pdr-source", ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(1), ie.NewPDI()), 66, ie.SourceInterface},
-		{"update-pdr-id", ie.NewUpdatePDR(), 66, ie.PDRID},
-		{"remove-pdr-id", ie.NewRemovePDR(), 66, ie.PDRID},
-		{"create-far-id", ie.NewCreateFAR(), 66, ie.FARID},
-		{"create-far-action", ie.NewCreateFAR(ie.NewFARID(1)), 66, ie.ApplyAction},
+		{"create-pdr-id", ie.NewCreatePDR(), 67, ie.PDRID},
+		{"create-pdr-precedence", ie.NewCreatePDR(ie.NewPDRID(1)), 67, ie.Precedence},
+		{"create-pdr-pdi", ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(1)), 67, ie.PDI},
+		{"create-pdr-source", ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(1), ie.NewPDI()), 67, ie.SourceInterface},
+		{"update-pdr-id", ie.NewUpdatePDR(), 67, ie.PDRID},
+		{"remove-pdr-id", ie.NewRemovePDR(), 67, ie.PDRID},
+		{"create-far-id", ie.NewCreateFAR(), 67, ie.FARID},
+		{"create-far-action", ie.NewCreateFAR(ie.NewFARID(1)), 67, ie.ApplyAction},
 		{"create-far-forwarding", ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(2)), 67, ie.ForwardingParameters},
-		{"create-bar-id", ie.NewCreateBAR(), 66, ie.BARID},
-		{"update-bar-id", ie.NewUpdateBARWithinSessionModificationRequest(), 66, ie.BARID},
-		{"remove-bar-id", ie.NewRemoveBAR(), 66, ie.BARID},
-		{"create-far-destination", ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(2), ie.NewForwardingParameters()), 66, ie.DestinationInterface},
-		{"update-far-id", ie.NewUpdateFAR(), 66, ie.FARID},
-		{"remove-far-id", ie.NewRemoveFAR(), 66, ie.FARID},
-		{"create-qer-id", ie.NewCreateQER(), 66, ie.QERID},
-		{"create-qer-gate", ie.NewCreateQER(ie.NewQERID(1)), 66, ie.GateStatus},
-		{"update-qer-id", ie.NewUpdateQER(), 66, ie.QERID},
-		{"remove-qer-id", ie.NewRemoveQER(), 66, ie.QERID},
-		{"create-urr-id", ie.NewCreateURR(), 66, ie.URRID},
-		{"create-urr-method", ie.NewCreateURR(ie.NewURRID(1)), 66, ie.MeasurementMethod},
-		{"create-urr-triggers", ie.NewCreateURR(ie.NewURRID(1), ie.NewMeasurementMethod(false, true, false)), 66, ie.ReportingTriggers},
-		{"update-urr-id", ie.NewUpdateURR(), 66, ie.URRID},
-		{"remove-urr-id", ie.NewRemoveURR(), 66, ie.URRID},
+		{"create-bar-id", ie.NewCreateBAR(), 67, ie.BARID},
+		{"update-bar-id", ie.NewUpdateBARWithinSessionModificationRequest(), 67, ie.BARID},
+		{"remove-bar-id", ie.NewRemoveBAR(), 67, ie.BARID},
+		{"create-far-destination", ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(2), ie.NewForwardingParameters()), 67, ie.DestinationInterface},
+		{"update-far-id", ie.NewUpdateFAR(), 67, ie.FARID},
+		{"remove-far-id", ie.NewRemoveFAR(), 67, ie.FARID},
+		{"create-qer-id", ie.NewCreateQER(), 67, ie.QERID},
+		{"create-qer-gate", ie.NewCreateQER(ie.NewQERID(1)), 67, ie.GateStatus},
+		{"update-qer-id", ie.NewUpdateQER(), 67, ie.QERID},
+		{"remove-qer-id", ie.NewRemoveQER(), 67, ie.QERID},
+		{"create-urr-id", ie.NewCreateURR(), 67, ie.URRID},
+		{"create-urr-method", ie.NewCreateURR(ie.NewURRID(1)), 67, ie.MeasurementMethod},
+		{"create-urr-triggers", ie.NewCreateURR(ie.NewURRID(1), ie.NewMeasurementMethod(false, true, false)), 67, ie.ReportingTriggers},
+		{"update-urr-id", ie.NewUpdateURR(), 67, ie.URRID},
+		{"remove-urr-id", ie.NewRemoveURR(), 67, ie.URRID},
 		{"truncated-group-child", ie.New(ie.UpdatePDR, []byte{0, byte(ie.PDRID), 0, 2, 0}), 68, ie.PDRID},
 		{"short-pdr-id", ie.NewUpdatePDR(ie.New(ie.PDRID, []byte{1})), 69, ie.PDRID},
 		{"invalid-action", ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(0)), 69, ie.ApplyAction},
@@ -449,7 +451,7 @@ func FuzzProtocolValidation(f *testing.F) {
 		messages, _ := message.ParseDatagram(wire)
 		for _, msg := range messages {
 			if msg.IsRequest() {
-				_ = validateIncomingRequest(msg)
+				_, _ = normalizeRequest(msg, N4PFCPKeyName, DefaultProfile{})
 			}
 		}
 	})

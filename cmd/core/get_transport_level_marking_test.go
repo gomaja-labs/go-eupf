@@ -9,6 +9,7 @@ import (
 	"github.com/gomaja-labs/go-eupf/cmd/config"
 	"github.com/gomaja-labs/go-eupf/cmd/ebpf"
 	"github.com/gomaja-labs/go-pfcp/ie"
+	"github.com/gomaja-labs/go-pfcp/message"
 )
 
 func TestGetTransportLevelMarking(t *testing.T) {
@@ -41,12 +42,12 @@ func TestFARMarkingPresenceAndMask(t *testing.T) {
 		{"without-ecn", ie.NewTransportLevelMarking([]byte{0xab, 0xfc}), 0xa8, true},
 		{"clear", ie.New(ie.TransportLevelMarking, nil), 0, false},
 	} {
-		got, err := composeDecodedFarInfo(ie.UpdateFAR, nil, nil, tc.ie, nil, far, DefaultProfile{})
+		got, err := new(ruleViews).composeDecodedFarInfo(ie.UpdateFAR, nil, nil, tc.ie, nil, far, DefaultProfile{})
 		if err != nil || got.Dscp != tc.want || got.DscpPresent != tc.present {
 			t.Errorf("%s: %+v %v", tc.name, got, err)
 		}
 	}
-	if _, err := composeDecodedFarInfo(ie.CreateFAR, nil, nil, ie.NewTransportLevelMarking([]byte{1, 0xff}), nil, ebpf.FarInfo{}, DefaultProfile{}); err == nil {
+	if _, err := new(ruleViews).composeDecodedFarInfo(ie.CreateFAR, nil, nil, ie.NewTransportLevelMarking([]byte{1, 0xff}), nil, ebpf.FarInfo{}, DefaultProfile{}); err == nil {
 		t.Fatal("accepted a mask that includes ECN")
 	}
 }
@@ -58,7 +59,7 @@ func TestQERMarkingKinds(t *testing.T) {
 	var q ebpf.QerInfo
 	apply := func(rule *ie.IE, want ebpf.QerInfo) {
 		t.Helper()
-		updateQer(&q, rule, testHuaweiProfile)
+		new(ruleViews).updateQer(&q, rule, testHuaweiProfile)
 		if q != want {
 			t.Fatalf("got %+v, want %+v", q, want)
 		}
@@ -70,8 +71,20 @@ func TestQERMarkingKinds(t *testing.T) {
 	apply(vendor, ebpf.QerInfo{Dscp: 184, DscpPresent: true})
 	apply(ie.NewUpdateQER(ie.NewQERID(1)), ebpf.QerInfo{Dscp: 184, DscpPresent: true})
 	apply(ie.NewUpdateQER(ie.New(ie.QFI, nil)), ebpf.QerInfo{})
-	if requestHasQFI(testHuaweiProfile, []*ie.IE{vendor}) {
+	if new(ruleViews).qfi(vendor, testHuaweiProfile).Kind == QFIStandard {
 		t.Fatal("vendor mapping selected 5GS")
+	}
+
+	// TS 29.244 V20.2.0 Table 7.5.4.5-1. An inapplicable QFI on Sxb
+	// must not override the vendor marking in the same Update QER.
+	mixed := ie.NewUpdateQER(ie.NewQERID(1), ie.NewQFI(9), ie.NewVendorSpecificIE(32785, 2011, []byte{201}))
+	v, failure := normalizeRequest(message.NewSessionModificationRequest(1, 2, mixed), SxbPFCPKeyName, testHuaweiProfile)
+	if failure != nil {
+		t.Fatal(failure)
+	}
+	v.views.updateQer(&q, mixed, testHuaweiProfile)
+	if v.hasQFI || q != (ebpf.QerInfo{Dscp: 184, DscpPresent: true}) {
+		t.Fatalf("Sxb update selected 5GS or lost the vendor marking: hasQFI=%t QER=%+v", v.hasQFI, q)
 	}
 }
 
@@ -94,7 +107,7 @@ func TestFARMarkingECNPeerSelection(t *testing.T) {
 		{ie.New(ie.OuterHeaderCreation, nil), "0.0.0.0", false},
 	} {
 		var err error
-		far, err = composeDecodedFarInfo(ie.UpdateFAR, nil, tc.outer, nil, nil, far, DefaultProfile{})
+		far, err = new(ruleViews).composeDecodedFarInfo(ie.UpdateFAR, nil, tc.outer, nil, nil, far, DefaultProfile{})
 		if err != nil || far.ECNCapable != tc.capable || far.PeerIP().String() != tc.peer {
 			t.Fatalf("peer %s: got %+v err %v", tc.peer, far, err)
 		}

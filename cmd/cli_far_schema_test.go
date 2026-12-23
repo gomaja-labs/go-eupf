@@ -1,4 +1,4 @@
-package domain_test
+package main_test
 
 import (
 	"encoding/json"

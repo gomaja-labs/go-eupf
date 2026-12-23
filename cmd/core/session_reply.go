@@ -8,15 +8,6 @@ import (
 	"github.com/gomaja-labs/go-pfcp/message"
 )
 
-func requestHasQFI(profile PfcpProfile, rules []*ie.IE) bool {
-	for _, rule := range rules {
-		if profile.ParseQFI(rule).Kind == QFIStandard {
-			return true
-		}
-	}
-	return false
-}
-
 // bindSessionReplies selects the highest-precedence IPv6 downlink PDR for
 // generated control traffic of this session. User-plane PDI matching remains
 // independent; an RA's link-local/multicast destination is not a UE lookup key.
