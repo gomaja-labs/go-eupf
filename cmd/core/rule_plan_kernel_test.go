@@ -229,6 +229,11 @@ func TestXDPVendorQCISelectsOnlyDSCP(t *testing.T) {
 
 func TestSessionBindsUnfilteredTunnel(t *testing.T) {
 	maps := ebpf.NewBpfObjects()
+	maps.SetPdrMapSize(64)
+	maps.SetFarMapSize(64)
+	maps.SetQerMapSize(64)
+	maps.SetUrrMapSize(64)
+	maps.SetBufferCapacity(64, 256)
 	if err := maps.Load(); err != nil {
 		t.Fatal(err)
 	}
@@ -283,6 +288,11 @@ func TestSessionBindsBranchingPrefixes(t *testing.T) {
 
 func testBranchingPrefixes(t *testing.T, addByModification bool) {
 	maps := ebpf.NewBpfObjects()
+	maps.SetPdrMapSize(64)
+	maps.SetFarMapSize(64)
+	maps.SetQerMapSize(64)
+	maps.SetUrrMapSize(64)
+	maps.SetBufferCapacity(64, 256)
 	if err := maps.Load(); err != nil {
 		t.Fatal(err)
 	}
