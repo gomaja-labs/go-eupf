@@ -455,6 +455,9 @@ type ForwardingPlaneController interface {
 	ResetUrr(internalId uint32) error
 	DetachRule(kind uint8, id uint32) error
 	SynchronizeRules() error
+	// FencePDRs stops these session owners synchronously and returns the
+	// completion of their common kernel reader grace. Call outside a journal.
+	FencePDRs([]uint64) (<-chan error, error)
 	DeleteUrr(internalId uint32) (UrrInfo, error)
 }
 
@@ -744,28 +747,6 @@ func (b *BpfObjects) ResetUrr(id uint32) error {
 		return err
 	}
 	slot.store(UrrInfo{})
-	return nil
-}
-
-// lookupRuleValue requires an exact rule key. LPM lookup may otherwise return a
-// covering prefix during make-before-break, which is a distinct map entry.
-func lookupRuleValue(m *ebpf.Map, key, value interface{}) error {
-	if err := m.Lookup(key, value); err != nil {
-		return err
-	}
-	prefix, ok := key.(IpEntrypointIpv6PdrKey)
-	if !ok {
-		return nil
-	}
-	bucket, ok := value.(*IpEntrypointPdrInfo)
-	if !ok || bucket.Count == 0 {
-		return ebpf.ErrKeyNotExist
-	}
-	bits, _ := net.IPMask(bucket.Entries[0].UeMask6[:]).Size()
-	if uint32(bits) != prefix.PrefixLength {
-		*bucket = IpEntrypointPdrInfo{}
-		return ebpf.ErrKeyNotExist
-	}
 	return nil
 }
 

@@ -231,6 +231,8 @@ func LoadIpEntrypoint() (*ebpf.CollectionSpec, error) {
 	return nil, errors.New("ebpf generation requires Linux")
 }
 
+type IpEntrypointIpv6PdrIndex struct{ Slot uint32 }
+
 type IpEntrypointIpv6PdrKey struct {
 	PrefixLength uint32
 	Address      [16]uint8

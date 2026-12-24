@@ -107,7 +107,7 @@ func TestCanonicalPDRPlanRollback(t *testing.T) {
 		writes := 0
 		tx.beforeWrite = func() error {
 			writes++
-			if writes == 2 {
+			if writes == 3 { // Fill the bucket, publish the new slot, then fail removal.
 				return failure
 			}
 			return nil

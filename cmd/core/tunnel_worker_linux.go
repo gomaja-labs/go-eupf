@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"time"
 
@@ -21,17 +22,77 @@ var tunnelFailures = promauto.NewCounter(prometheus.CounterOpts{
 	Name: "upf_tunnel_worker_errors_total", Help: "Tunnel queue read, render or transmission errors",
 })
 
+type tunnelDrain struct {
+	queued int
+	done   chan struct{}
+}
+
+func (sender *bufferPacketSender) drainTunnels() {
+	sender.mu.Lock()
+	events, stopped := sender.events, sender.stopped
+	sender.mu.Unlock()
+	if events == nil {
+		return
+	}
+	select {
+	case <-stopped:
+		return
+	default:
+	}
+	drain := &tunnelDrain{done: make(chan struct{})}
+	sender.drainMu.Lock()
+	sender.drains = append(sender.drains, drain)
+	sender.drainMu.Unlock()
+	_ = events.Flush() // Wake an idle reader. Its deadline also bounds a failed wakeup.
+	select {
+	case <-drain.done:
+	case <-stopped:
+	}
+}
+
+func (sender *bufferPacketSender) takeDrains() []*tunnelDrain {
+	sender.drainMu.Lock()
+	defer sender.drainMu.Unlock()
+	drains := sender.drains
+	sender.drains = nil
+	return drains
+}
+
+func advanceDrains(drains []*tunnelDrain, handled int) []*tunnelDrain {
+	pending := drains[:0]
+	for _, drain := range drains {
+		drain.queued -= handled
+		if drain.queued <= 0 {
+			close(drain.done)
+		} else {
+			pending = append(pending, drain)
+		}
+	}
+	clear(drains[len(pending):])
+	return pending
+}
+
 // This reader is independent of the BAR reader. Incomplete packets hold no
 // rule references. Classification uses the rules live at completion.
 func (sender *bufferPacketSender) serveTunnels() {
 	defer close(sender.stopped)
 	table := newFragmentTable()
 	var record ringbuf.Record
+	var drains []*tunnelDrain
 	var warn time.Time
 	for {
-		sender.events.SetDeadline(time.Now().Add(time.Second))
+		// Only a read started after registration can cover a new drain.
+		// Poll immediately if the previous read consumed its wakeup.
+		fresh := sender.takeDrains()
+		deadline := time.Now().Add(time.Second)
+		if len(fresh) != 0 {
+			deadline = time.Now()
+		}
+		sender.events.SetDeadline(deadline)
 		err := sender.events.ReadInto(&record)
-		if errors.Is(err, os.ErrDeadlineExceeded) {
+		if errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, ringbuf.ErrFlushed) {
+			advanceDrains(append(drains, fresh...), math.MaxInt)
+			drains = nil
 			table.expire(time.Now())
 			continue
 		}
@@ -43,6 +104,13 @@ func (sender *bufferPacketSender) serveTunnels() {
 			log.Error().Err(err).Msg("Tunnel queue stopped")
 			return
 		}
+		// Snapshot each drain once. Later arrivals from active sessions
+		// cannot extend it. Remaining counts ring headers and aligned data.
+		size := unix.BPF_RINGBUF_HDR_SZ + (len(record.RawSample)+7)&^7
+		for _, drain := range fresh {
+			drain.queued = size + record.Remaining
+		}
+		drains = append(drains, fresh...)
 		now := time.Now()
 		if err := sender.handleTunnel(table, record.RawSample, now); err != nil {
 			tunnelFailures.Inc()
@@ -51,6 +119,7 @@ func (sender *bufferPacketSender) serveTunnels() {
 				warn = now.Add(time.Second)
 			}
 		}
+		drains = advanceDrains(drains, size)
 	}
 }
 

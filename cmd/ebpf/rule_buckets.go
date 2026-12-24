@@ -10,17 +10,14 @@ import (
 )
 
 // MaxRulesPerSession is the admitted number of rules of each type in a PFCP
-// session. One PDR selects at most one of the two hash-key maps.
+// session. A downlink PDR can bind both IPv4 and IPv6.
 const MaxRulesPerSession = config.MaxRulesPerSession
 
-// PDRBucketCapacity provisions every live hash key and bounded replacement
-// headroom. ruleMutex permits one publication transaction at a time; the PFCP
-// rule limit bounds it to 64 hash buckets. Reserve another such batch for
-// retiring versions, capped at the original full-key replacement reserve for
-// small maps. Additional retired batches use the bounded capacity wait.
+// PDRBucketCapacity covers all three live maps, one dual-stack transaction
+// and one retiring batch. Smaller maps need at most a full replacement.
 func PDRBucketCapacity(keysPerMap uint32) (uint32, error) {
-	live := 2 * uint64(keysPerMap)
-	reserve := min(live, uint64(2*MaxRulesPerSession))
+	live := 3 * uint64(keysPerMap)
+	reserve := min(live, uint64(4*MaxRulesPerSession))
 	total := live + reserve + 1 // Slot zero is never published.
 	if keysPerMap == 0 || total > math.MaxUint32 {
 		return 0, fmt.Errorf("invalid PDR map capacity %d", keysPerMap)
@@ -31,6 +28,9 @@ func PDRBucketCapacity(keysPerMap uint32) (uint32, error) {
 func (b *BpfObjects) bucketKey(m *cilium.Map, key interface{}) (uint32, uint32) {
 	if m == b.PdrMapTeidIp4 {
 		return key.(uint32), 0
+	}
+	if m == b.PdrMapDownlinkIp6 {
+		return key.(IpEntrypointIpv6PdrKey).PrefixLength, 2
 	}
 	ip := key.([4]byte)
 	return binary.LittleEndian.Uint32(ip[:]), 1
@@ -48,24 +48,43 @@ func (tx *ruleTransaction) allocateBucket() (uint32, error) {
 	}
 	return id, err
 }
-func (b *BpfObjects) lookupPDR(m *cilium.Map, key interface{}, value *IpEntrypointPdrInfo, exact bool) error {
-	if m == b.PdrMapDownlinkIp6 {
-		if exact {
-			return lookupRuleValue(m, key, value)
-		}
-		return m.Lookup(key, value)
+
+// LPM nodes are replaced under kernel RCU. Only the two hash maps use
+// BPF_F_LOCK to publish a slot in place.
+func (b *BpfObjects) publishSlot(k pdrMutationKey, slot uint32) error {
+	if k.m == b.PdrMapDownlinkIp6 {
+		return k.m.Put(k.key, &IpEntrypointIpv6PdrIndex{Slot: slot})
 	}
-	var index IpEntrypointPdrIndex
-	if err := m.Lookup(key, &index); err != nil {
-		return err
+	return k.m.Update(k.key, &IpEntrypointPdrIndex{Slot: slot}, cilium.UpdateLock)
+}
+
+func (b *BpfObjects) lookupPDR(m *cilium.Map, key any, value *IpEntrypointPdrInfo, exact bool) error {
+	var slot uint32
+	if m == b.PdrMapDownlinkIp6 {
+		var index IpEntrypointIpv6PdrIndex
+		if err := m.Lookup(key, &index); err != nil {
+			return err
+		}
+		slot = index.Slot
+	} else {
+		var index IpEntrypointPdrIndex
+		if err := m.Lookup(key, &index); err != nil {
+			return err
+		}
+		slot = index.Slot
 	}
 	var bucket IpEntrypointPdrBucket
-	if err := b.PdrBuckets.Lookup(index.Slot, &bucket); err != nil {
+	if err := b.PdrBuckets.Lookup(slot, &bucket); err != nil {
 		return err
 	}
 	k, kind := b.bucketKey(m, key)
-	if index.Slot == 0 || bucket.Key != k || bucket.Kind != kind {
+	if slot == 0 || bucket.Kind != kind || (kind != 2 && bucket.Key != k) {
 		return fmt.Errorf("PDR slot key mismatch")
+	}
+	// The trie has already matched the address bits. Its covering prefix
+	// can be shorter than the query, even when no UE predicate was encoded.
+	if exact && kind == 2 && bucket.Key != k {
+		return cilium.ErrKeyNotExist
 	}
 	*value = bucket.Info
 	return nil

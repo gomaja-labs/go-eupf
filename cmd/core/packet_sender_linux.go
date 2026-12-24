@@ -22,6 +22,8 @@ type bufferPacketSender struct {
 	kernel  *bufferKernelLink
 	events  *ringbuf.Reader
 	stopped chan struct{}
+	drainMu sync.Mutex
+	drains  []*tunnelDrain
 }
 
 func newBufferPacketSender(plane *ebpf.BpfObjects) (packetBufferSender, error) {

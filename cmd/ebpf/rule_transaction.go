@@ -177,7 +177,11 @@ func (tx *ruleTransaction) Rollback() error {
 				return err
 			}
 		}
+		// A failed trie or hash publication may have exposed a draft.
+		// Clear its unreachable image only after undo and reader grace.
 		for _, id := range tx.allocatedBuckets {
+			offset := uint64(id) * b.bucketMemory.stride
+			clear(b.bucketMemory.data[offset : offset+b.bucketMemory.valueSize])
 			b.releaseBucket(id)
 		}
 		for _, id := range tx.allocatedFAR {

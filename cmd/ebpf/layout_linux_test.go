@@ -30,7 +30,7 @@ func TestBTFMapValueABI(t *testing.T) {
 		"pdr_buckets":              IpEntrypointPdrBucket{},
 		"pdr_map_teid_ip4":         IpEntrypointPdrIndex{},
 		"pdr_map_downlink_ip4":     IpEntrypointPdrIndex{},
-		"pdr_map_downlink_ip6":     IpEntrypointPdrInfo{},
+		"pdr_map_downlink_ip6":     IpEntrypointIpv6PdrIndex{},
 		"far_map":                  IpEntrypointFarInfo{},
 		"qer_map":                  IpEntrypointQerInfo{},
 		"urr_map":                  IpEntrypointUrrInfo{},
@@ -165,4 +165,23 @@ func TestURRMappingABI(t *testing.T) {
 		t.Fatal("URR atomic counters must be on 8-byte boundaries")
 	}
 	checkBTFLayout(t, "urr_map", m.Value, reflect.TypeOf(v))
+}
+
+func TestPDRFenceMappingABI(t *testing.T) {
+	for _, load := range []func() (*cilium.CollectionSpec, error){LoadIpEntrypoint, LoadBufferAdmission, LoadBufferEntrypoint} {
+		spec, err := load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := spec.Maps["pdr_buckets"]
+		var bucket IpEntrypointPdrBucket
+		if m == nil || m.Type != cilium.Array || m.Flags&unix.BPF_F_MMAPABLE == 0 || m.ValueSize%8 != 0 || unsafe.Offsetof(bucket.Info)+unsafe.Offsetof(bucket.Info.Count) != 24 {
+			t.Fatal("unaligned PDR fence mapping")
+		}
+		checkBTFLayout(t, "pdr_buckets", m.Value, reflect.TypeOf(bucket))
+		index := spec.Maps["pdr_map_downlink_ip6"]
+		if index == nil || index.Type != cilium.LPMTrie || index.KeySize != 20 || index.ValueSize != 4 {
+			t.Fatalf("expected 32-bit LPM slot, got %v", index)
+		}
+	}
 }

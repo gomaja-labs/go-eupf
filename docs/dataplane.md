@@ -208,12 +208,22 @@ BPF_F_LOCK. XDP loads it once and checks the array bucket's key and map kind.
 A recycled hash element triggers one retry; a remaining mismatch is unmatched
 and never generates an Error Indication (TS 29.281 V19.2.0 clause 7.3.1).
 Bucket slots stay reserved until the batched grace completes, including rollback.
-The shared array has four times the configured per-map PDR capacity plus reserved
-slot zero; exhaustion waits for queued retirement before reporting capacity.
-IPv6 remains an LPM trie with deferred frees: Linux v5.15
-`kernel/bpf/lpm_trie.c:381` uses `kfree_rcu`; v6.18 `:451` uses
-`bpf_mem_cache_free_rcu`. These lifetimes differ from hash element recycling
-since Linux 6.1. Old
+Each IPv6 LPM trie node publishes a four-byte slot index under kernel RCU.
+Exact control-plane lookups check the bucket's prefix length to distinguish
+a covering prefix. The shared array reserves three times the configured
+per-map PDR capacity, up to 256 replacement slots and slot zero.
+
+Association Release, Setup without retention and CP restart stop forwarding
+by clearing each dropped session's mapped bucket counts atomically
+(TS 29.244 V20.2.0 §§6.2.6.2.2 and 6.2.8.2–3). A known key with zero entries
+drops on both live and buffered paths. The journal keeps the entries for
+deletion and rollback while the count stays zero. Retained sessions keep
+their existing slots. Before sending a Release or replacement Setup response,
+the UPF waits for reader grace and in-flight buffered sends, then drains
+output already queued to the userspace tunnel worker. Later arrivals cannot
+extend the drain. Packets already in host or NIC queues, including packets
+awaiting neighbour resolution, are outside the UPF process and may arrive later.
+
 FAR/QER updates reserve and write fresh configuration slots, then rebind all
 referencing PDRs, including unchanged PDRs and generated-reply bindings. Old
 versions remain reserved until the batched kernel RCU grace period completes

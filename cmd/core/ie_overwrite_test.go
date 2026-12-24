@@ -258,7 +258,8 @@ func (m *MapOperationsMock) ResetUrr(uint32) error { m.urr = ebpf.UrrInfo{}; ret
 
 func (m *MapOperationsMock) DetachRule(uint8, uint32) error { return nil }
 
-func (m *MapOperationsMock) SynchronizeRules() error { return nil }
+func (m *MapOperationsMock) FencePDRs([]uint64) (<-chan error, error) { return nil, nil }
+func (m *MapOperationsMock) SynchronizeRules() error                  { return nil }
 
 func (mapOps *MapOperationsMock) RetireQer(id uint32) error { return mapOps.DeleteQer(id) }
 

@@ -274,7 +274,7 @@ func TestSessionCommitRollbackDuringPDRPublication(t *testing.T) {
 			// Occupy a slot outside the planner's index. The plan fits three
 			// prefixes, but only one new Put can succeed inside publishPDRs.
 			extra := ebpf.IpEntrypointIpv6PdrKey{PrefixLength: 64, Address: [16]byte(net.ParseIP("2001:db8:4::"))}
-			if err := b.PdrMapDownlinkIp6.Put(extra, &ebpf.IpEntrypointPdrInfo{}); err != nil {
+			if err := b.PdrMapDownlinkIp6.Put(extra, &ebpf.IpEntrypointIpv6PdrIndex{}); err != nil {
 				t.Fatal(err)
 			}
 			before := snapshotCapacityMaps(t, b)

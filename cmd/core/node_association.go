@@ -38,12 +38,16 @@ type NodeAssociation struct {
 	releaseRetryAt     time.Time
 	enhancedRelease    uint8
 	enhancedDeadline   time.Time
-	cleaning           bool
-	retired            bool
-	cleanupNext        time.Time
-	cleanupAttempts    uint32
-	cleanupError       error
-	cleanupFailures    map[uint64]cleanupFailure
+	// A replacement inherits the prior reader barrier even if it has no
+	// sessions of its own. Release bypasses ordinary replay capacity.
+	fence           <-chan struct{}
+	pendingRelease  *sessionResponse
+	cleaning        bool
+	retired         bool
+	cleanupNext     time.Time
+	cleanupAttempts uint32
+	cleanupError    error
+	cleanupFailures map[uint64]cleanupFailure
 }
 
 type cleanupFailure struct {

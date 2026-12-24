@@ -12,6 +12,7 @@ type pdrImage struct {
 	entries         []IpEntrypointPdrEntry
 	slot            uint32
 	hasNotification bool
+	fenced          bool // Keep the full deletion journal even when the mapped count is zero.
 }
 
 // entries belongs to a completed draft and is immutable after publication.
@@ -83,9 +84,9 @@ func (tx *ruleTransaction) pdrDraft(m *cilium.Map, key interface{}) (*pdrMutatio
 	// ordinary requests. Notification flags are packet-mutated, so snapshot those
 	// buckets before constructing an undo image. Diagnostic readers copy the map.
 	image, present := tx.objects.ruleImages[k]
-	if present && image.hasNotification {
+	if present && image.hasNotification && !image.fenced {
 		var snapshot IpEntrypointPdrInfo
-		if err := tx.objects.lookupPDR(m, key, &snapshot, false); err != nil {
+		if err := tx.objects.lookupPDR(m, key, &snapshot, true); err != nil {
 			return nil, fmt.Errorf("snapshot PDR notification state: %w", err)
 		}
 		if snapshot.Count > MaxPDRsPerKey {
@@ -196,9 +197,6 @@ func (tx *ruleTransaction) preparePDRs() error {
 				return a.PdrId < b.PdrId
 			})
 		}
-		if draft.m == tx.objects.PdrMapDownlinkIp6 {
-			continue
-		}
 		slot, err := tx.allocateBucket()
 		if err != nil {
 			return err
@@ -207,6 +205,9 @@ func (tx *ruleTransaction) preparePDRs() error {
 		bucket := &tx.objects.publicationBucket
 		bucket.Key, bucket.Kind = tx.objects.bucketKey(draft.m, draft.key)
 		draft.fill(&bucket.Info)
+		if draft.previous.fenced {
+			bucket.Info.Count = 0
+		}
 		if tx.beforeWrite != nil {
 			if err := tx.beforeWrite(); err != nil {
 				return err
@@ -239,18 +240,13 @@ func (tx *ruleTransaction) publishPDRs() error {
 				}
 			}
 			var err error
-			switch {
-			case remove:
+			if remove {
 				err = draft.m.Delete(draft.key)
 				if isKeyAbsent(err) {
 					err = nil
 				}
-			case draft.m == tx.objects.PdrMapDownlinkIp6:
-				value := &tx.objects.publicationBucket.Info
-				draft.fill(value)
-				err = draft.m.Put(draft.key, value)
-			default:
-				err = draft.m.Update(draft.key, &IpEntrypointPdrIndex{Slot: draft.nextSlot}, cilium.UpdateLock)
+			} else {
+				err = tx.objects.publishSlot(draft.pdrMutationKey, draft.nextSlot)
 			}
 			if err != nil {
 				return err
@@ -261,13 +257,7 @@ func (tx *ruleTransaction) publishPDRs() error {
 			tx.undo = append(tx.undo, func() error {
 				var err error
 				if original.present {
-					if original.m == tx.objects.PdrMapDownlinkIp6 {
-						previous := IpEntrypointPdrInfo{SessionId: original.previous.owner, Count: uint32(len(original.previous.entries))}
-						copy(previous.Entries[:], original.previous.entries)
-						err = original.m.Put(original.key, &previous)
-					} else {
-						err = original.m.Update(original.key, &IpEntrypointPdrIndex{Slot: original.previousSlot}, cilium.UpdateLock)
-					}
+					err = tx.objects.publishSlot(original.pdrMutationKey, original.previousSlot)
 				} else {
 					err = original.m.Delete(original.key)
 					if isKeyAbsent(err) {
@@ -289,7 +279,9 @@ func (tx *ruleTransaction) publishPDRs() error {
 				delete(tx.objects.ruleImages, draft.pdrMutationKey)
 				tx.reusablePDRImages = append(tx.reusablePDRImages, draft.entries)
 			} else {
-				tx.objects.ruleImages[draft.pdrMutationKey] = publicationImage(draft.owner, draft.entries, draft.nextSlot)
+				image := publicationImage(draft.owner, draft.entries, draft.nextSlot)
+				image.fenced = draft.previous.fenced
+				tx.objects.ruleImages[draft.pdrMutationKey] = image
 			}
 			// These Go images have no readers outside ruleMutex. Reuse only
 			// after successful Commit makes every undo record unreachable.

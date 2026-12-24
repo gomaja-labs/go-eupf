@@ -242,6 +242,74 @@ func (conn *PfcpConnection) serviceReleasesLocked(now time.Time) []admittedReque
 	return outgoing
 }
 
+// TS 29.244 V20.2.0 §§6.2.6.2.2, 6.2.8.2–3. Only invalidated
+// sessions remain in this set. stateMu excludes admission and new buffer
+// sends while the rule journal cuts all three kinds of lookup key.
+func (conn *PfcpConnection) fenceAssociationLocked(assoc *NodeAssociation) {
+	// XDP may have queued output just before the last session was deleted.
+	buffering := conn.packetBuffers
+	if len(assoc.Sessions) == 0 && buffering == nil {
+		return
+	}
+	ids := make([]uint64, 0, len(assoc.Sessions))
+	var sends []<-chan struct{}
+	for id, session := range assoc.Sessions {
+		ids = append(ids, id)
+		if session.buffers != nil {
+			for _, cycle := range session.buffers.owner.cycles {
+				if cycle != nil && cycle.ioDone != nil {
+					sends = append(sends, cycle.ioDone)
+				}
+			}
+		}
+	}
+	ready, err := conn.mapOperations.FencePDRs(ids)
+	if err != nil {
+		conn.failRulesLocked(err)
+		return
+	}
+	if ready == nil && len(sends) == 0 && buffering == nil {
+		return
+	}
+	prior := assoc.fence
+	done := make(chan struct{})
+	assoc.fence = done
+	// A renderer can have left XDP but still be sending. Its completion
+	// closes before the worker reacquires stateMu. Never wait under either
+	// the PFCP state lock or the shared rule journal lock.
+	go func() {
+		defer close(done)
+		if ready != nil {
+			if err := <-ready; err != nil {
+				conn.stateMu.Lock()
+				conn.failRulesLocked(err)
+				conn.stateMu.Unlock()
+				return
+			}
+		}
+		if prior != nil {
+			<-prior
+		}
+		for _, sent := range sends {
+			<-sent
+		}
+		// No reader can now enqueue more output for the fenced sessions.
+		buffering.drainTunnels()
+	}()
+}
+
+func (assoc *NodeAssociation) fencePending() bool {
+	if assoc.fence == nil {
+		return false
+	}
+	select {
+	case <-assoc.fence:
+		return false
+	default:
+		return true
+	}
+}
+
 // TS 29.244 V20.2.0 clause 6.2.8.3: accept CP Release and delete its
 // sessions. The bounded retry/fatal policy retains IDs on data-plane failure.
 func (conn *PfcpConnection) beginAssociationCleanupLocked(assoc *NodeAssociation, now time.Time) {
@@ -254,7 +322,8 @@ func (conn *PfcpConnection) beginAssociationCleanupLocked(assoc *NodeAssociation
 	for id := range assoc.Sessions {
 		conn.moveSessionLocked(assoc, assoc, id, true)
 	}
-	if conn.ResourceManager.ShuttingDown() && assoc.enhancedRelease == 0 || len(assoc.Sessions) == 0 {
+	conn.fenceAssociationLocked(assoc)
+	if assoc.fence == nil && conn.terminalError == nil && (conn.ResourceManager.ShuttingDown() && assoc.enhancedRelease == 0 || len(assoc.Sessions) == 0) {
 		conn.finishAssociationCleanupLocked(assoc)
 	}
 }
@@ -292,12 +361,17 @@ func (conn *PfcpConnection) retireAssociationLocked(assoc *NodeAssociation) {
 		return
 	}
 	assoc.retired, assoc.cleaning = true, true
+	conn.fenceAssociationLocked(assoc)
 	assoc.cleanupNext = time.Time{}
 	conn.retiredAssociations = append(conn.retiredAssociations, assoc)
 	PfcpCleanupPending.Add(float64(len(assoc.Sessions)))
 }
 func (conn *PfcpConnection) cleanupAssociationLocked(assoc *NodeAssociation, now time.Time) {
-	if conn.terminalError != nil {
+	if conn.terminalError != nil || assoc.fencePending() || assoc.pendingRelease != nil {
+		return
+	}
+	if conn.ResourceManager.ShuttingDown() && assoc.enhancedRelease == 0 && !assoc.retired {
+		conn.finishAssociationCleanupLocked(assoc)
 		return
 	}
 	assoc.cleanupAttempts++
@@ -470,7 +544,7 @@ func (conn *PfcpConnection) BeginShutdownContext(ctx context.Context) error {
 			interval, retries := conn.requestPolicy(message.MsgTypeAssociationUpdateRequest)
 			assoc.enhancedDeadline = time.Now().Add(interval*time.Duration(retries+1) + conn.releasePeriod())
 		}
-		if assoc.cleaning {
+		if assoc.cleaning && !assoc.fencePending() && assoc.pendingRelease == nil && conn.terminalError == nil {
 			conn.finishAssociationCleanupLocked(assoc)
 		}
 	}
