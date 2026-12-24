@@ -77,3 +77,35 @@ int main(void) {
 		}
 	}
 }
+
+// Force a competing writer on every attempt, without scheduling-dependent
+// assertions or a test mode in the BPF program.
+func TestPolicerContentionAccounting(t *testing.T) {
+	probe := filepath.Join(t.TempDir(), "contention")
+	cc := exec.Command("cc", "-x", "c", "-I.", "-o", probe, "-")
+	cc.Stdin = strings.NewReader(`#include <linux/bpf.h>
+#include <bpf/bpf_helpers.h>
+#include "xdp/statistics.h"
+static struct route_stat observed;
+static unsigned conflicts;
+#define bpf_map_lookup_elem(map,key) (&observed)
+#define bpf_ktime_get_ns() 5000000ULL
+#define __sync_val_compare_and_swap(ptr,old,val) (++conflicts, (old)+1)
+#include "xdp/qer.h"
+int main(void) {
+ volatile __u64 start=5000000;
+ if (limit_rate_sliding_window(100,&start,1000000000)!=XDP_DROP ||
+     observed.policer_contention_drops || observed.policer_rate_drops!=1 || conflicts) return 1;
+ start=0;
+ if (limit_rate_sliding_window(100,&start,1000000000)!=XDP_DROP ||
+     observed.policer_contention_drops!=1 || observed.policer_rate_drops!=1 || conflicts!=4) return 2;
+ return 0;
+}
+`)
+	if out, err := cc.CombinedOutput(); err != nil {
+		t.Fatalf("compile policer: %v: %s", err, out)
+	}
+	if err := exec.Command(probe).Run(); err != nil {
+		t.Fatal(err)
+	}
+}

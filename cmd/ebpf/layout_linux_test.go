@@ -92,6 +92,12 @@ func checkBTFLayout(t *testing.T, path string, typ btf.Type, goType reflect.Type
 
 // Admission and continuation share the live program's maps and .bss.
 func TestMarkingSharedABI(t *testing.T) {
+	// The ring reader decodes these native-endian fields before the Ethernet frame.
+	var record IpEntrypointTunnelRecord
+	if unsafe.Offsetof(record.Ingress) != 0 || unsafe.Offsetof(record.Kind) != 4 ||
+		unsafe.Offsetof(record.Length) != 8 || unsafe.Offsetof(record.Egress) != 12 || unsafe.Offsetof(record.Frame) != 16 {
+		t.Fatal("tunnel record offsets differ from the ring reader")
+	}
 	live, err := LoadIpEntrypoint()
 	if err != nil {
 		t.Fatal(err)
@@ -113,6 +119,8 @@ func TestMarkingSharedABI(t *testing.T) {
 				"buffer_pending_packet": IpEntrypointBufferPending{},
 				"buffer_request":        IpEntrypointBufferRequest{},
 				"upf_route_stat":        IpEntrypointRouteStat{},
+				"tunnel_budgets":        IpEntrypointTunnelBudget{},
+				"tunnel_scratch":        IpEntrypointTunnelRecord{},
 			} {
 				m := spec.Maps[name]
 				if m == nil || m.Value == nil {
@@ -132,6 +140,9 @@ func TestMarkingSharedABI(t *testing.T) {
 				checkBTFLayout(t, name, m.Key, reflect.TypeOf(key))
 			}
 			var cfg *btf.Struct
+			if i == 2 {
+				checkBTFLayout(t, "buffer_rendered", spec.Maps["buffer_rendered"].Value, reflect.TypeOf(renderResult{}))
+			}
 			if err := spec.Types.TypeByName("dataplane_config", &cfg); err != nil {
 				t.Fatal(err)
 			}

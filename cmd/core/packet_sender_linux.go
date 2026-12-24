@@ -9,16 +9,19 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/cilium/ebpf/ringbuf"
 	"github.com/gomaja-labs/go-eupf/cmd/ebpf"
 	"golang.org/x/sys/unix"
 )
 
 type bufferPacketSender struct {
-	mu     sync.Mutex
-	plane  *ebpf.BpfObjects
-	closed bool
-	fd     int
-	kernel *bufferKernelLink
+	mu      sync.Mutex
+	plane   *ebpf.BpfObjects
+	closed  bool
+	fd      int
+	kernel  *bufferKernelLink
+	events  *ringbuf.Reader
+	stopped chan struct{}
 }
 
 func newBufferPacketSender(plane *ebpf.BpfObjects) (packetBufferSender, error) {
@@ -73,12 +76,34 @@ func (sender *bufferPacketSender) initialize(ctx context.Context) error {
 		return errors.Join(errors.New("buffer output initialization canceled"), kernel.Close(), unix.Close(fd))
 	}
 	sender.fd, sender.kernel = fd, kernel
+	reader, err := ringbuf.NewReader(sender.plane.TunnelEvents)
+	if err != nil {
+		return fmt.Errorf("open tunnel queue: %w", err)
+	}
+	if err := sender.plane.TunnelWorkerEnabled.Set(uint32(1)); err != nil {
+		return errors.Join(err, reader.Close())
+	}
+	sender.events = reader
+	sender.stopped = make(chan struct{})
+	go sender.serveTunnels()
 	return nil
 }
 
 func (sender *bufferPacketSender) Send(packet ebpf.RenderedBuffer) error {
 	if len(packet.Frame) < 14 || packet.Action < 2 || packet.Action > 4 {
 		return errors.New("buffered packet has no resolved route")
+	}
+	if packet.TunnelOutput != 0 {
+		err := sendTunnel(packet.Frame, packet.Ifindex)
+		if err == nil || errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.ENOBUFS) || errors.Is(err, unix.ENOMEM) {
+			return err
+		}
+		// A routed, unassigned tunnel source cannot bind locally. Preserve
+		// the original ingress and its reverse path check for neighbour
+		// discovery only. Oversize packets require local fragmentation.
+		if packet.TunnelOutput != ebpf.TunnelNeighbour || !errors.Is(err, unix.EADDRNOTAVAIL) {
+			return &bufferPacketDiscard{reason: "send", err: err}
+		}
 	}
 	if packet.Action == 2 {
 		if packet.IngressIfindex == 0 {
@@ -125,8 +150,12 @@ func (sender *bufferPacketSender) Close() error {
 	}
 	sender.closed = true
 	var err error
+	if sender.events != nil {
+		err = errors.Join(sender.plane.TunnelWorkerEnabled.Set(uint32(0)), sender.events.Close())
+		<-sender.stopped
+	}
 	if sender.fd >= 0 {
-		err = unix.Close(sender.fd)
+		err = errors.Join(err, unix.Close(sender.fd))
 		sender.fd = -1
 	}
 	return errors.Join(sender.kernel.Close(), err)

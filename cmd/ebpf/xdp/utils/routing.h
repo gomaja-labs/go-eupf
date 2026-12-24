@@ -13,26 +13,6 @@
 
 #include "xdp/utils/trace.h"
 
-struct route_stat {
-    __u64 fib_lookup_ip4_ok;
-    __u64 fib_lookup_ip4_error_drop;
-    __u64 fib_lookup_ip4_error_pass;
-    __u64 fib_lookup_ip6_ok;
-    __u64 fib_lookup_ip6_error_drop;
-    __u64 fib_lookup_ip6_error_pass;
-    __u64 spoofed_source_drops;
-    __u64 protected_prefix_drops;
-    __u64 interface_role_drops;
-};
-
-struct
-{
-    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-    __type(key, __u32);
-    __type(value, struct route_stat);
-    __uint(max_entries, 1);
-} upf_route_stat SEC(".maps");
-
 static __always_inline enum xdp_action do_route(struct xdp_md *ctx, struct ethhdr *eth, int ifindex, __u8 (*smac)[6], __u8 (*dmac)[6]) {
     //_decr_ttl(ether_proto, l3hdr);
     __builtin_memcpy(eth->h_source, smac, ETH_ALEN);
@@ -102,11 +82,14 @@ static __always_inline enum xdp_action route_ipv4(struct packet_context *packet,
             upf_printk("upf: bpf_fib_lookup %pI4 -> %pI4: %d", &ip4->saddr, &ip4->daddr, rc);
             statistic->fib_lookup_ip4_error_drop += 1;
             return XDP_DROP;
+        case BPF_FIB_LKUP_RET_NO_NEIGH:
+        case BPF_FIB_LKUP_RET_FRAG_NEEDED:
+            if (packet->encapsulated && tunnel_worker_enabled)
+                return tunnel_output(packet, &fib_params, rc);
+            // fall through
         case BPF_FIB_LKUP_RET_NOT_FWDED:
         case BPF_FIB_LKUP_RET_FWD_DISABLED:
         case BPF_FIB_LKUP_RET_UNSUPP_LWT:
-        case BPF_FIB_LKUP_RET_NO_NEIGH:
-        case BPF_FIB_LKUP_RET_FRAG_NEEDED:
         default:
             upf_printk("upf: bpf_fib_lookup %pI4 -> %pI4: %d", &ip4->saddr, &ip4->daddr, rc);
             break;
@@ -186,11 +169,14 @@ static __always_inline enum xdp_action route_ipv6(struct packet_context *packet,
             upf_printk("upf: bpf_fib_lookup %pI6c -> %pI6c: %d", &ip6->saddr, &ip6->daddr, rc);
             statistic->fib_lookup_ip6_error_drop += 1;
             return XDP_DROP;
+        case BPF_FIB_LKUP_RET_NO_NEIGH:
+        case BPF_FIB_LKUP_RET_FRAG_NEEDED:
+            if (packet->encapsulated && tunnel_worker_enabled)
+                return tunnel_output(packet, &fib_params, rc);
+            // fall through
         case BPF_FIB_LKUP_RET_NOT_FWDED:
         case BPF_FIB_LKUP_RET_FWD_DISABLED:
         case BPF_FIB_LKUP_RET_UNSUPP_LWT:
-        case BPF_FIB_LKUP_RET_NO_NEIGH:
-        case BPF_FIB_LKUP_RET_FRAG_NEEDED:
         default:
             upf_printk("upf: bpf_fib_lookup %pI6c -> %pI6c: %d", &ip6->saddr, &ip6->daddr, rc);
             statistic->fib_lookup_ip6_error_pass += 1;

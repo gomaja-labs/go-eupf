@@ -23,20 +23,24 @@ type dataplaneCollector struct {
 	packets, routes                 statisticsMap
 	actions                         [5]*prometheus.Desc
 	rx, route, suppressed, ecnDrops *prometheus.Desc
-	ingressDrops                    [3]*prometheus.Desc
+	policyCounters                  [7]*prometheus.Desc
 	previousPackets                 [14]uint64
-	previousRoutes                  [9]uint64
+	previousRoutes                  [13]uint64
 	packetTotals                    [14]float64
-	routeTotals                     [9]float64
+	routeTotals                     [13]float64
 }
 
 func newDataplaneCollector(packets, routes statisticsMap) *dataplaneCollector {
 	return &dataplaneCollector{
 		packets: packets, routes: routes,
-		ingressDrops: [3]*prometheus.Desc{
+		policyCounters: [7]*prometheus.Desc{
 			prometheus.NewDesc("upf_spoofed_source_drops_total", "Tunnel packets dropped for a source outside the assigned UE addresses", nil, nil),
 			prometheus.NewDesc("upf_protected_prefix_drops_total", "Decapsulated packets dropped for a protected destination", nil, nil),
 			prometheus.NewDesc("upf_interface_role_drops_total", "Local GTP-U packets dropped for an ingress role mismatch", nil, nil),
+			prometheus.NewDesc("upf_policer_rate_drops_total", "QER packets dropped for insufficient rate credit", nil, nil),
+			prometheus.NewDesc("upf_policer_contention_drops_total", "QER packets dropped after four conflicting credit updates", nil, nil),
+			prometheus.NewDesc("upf_tunnel_slow_path_total", "Encapsulated packets handed to local IP output", nil, nil),
+			prometheus.NewDesc("upf_tunnel_queue_drops_total", "Tunnel records lost to slow path limits or copy errors", nil, nil),
 		},
 		actions: [5]*prometheus.Desc{
 			prometheus.NewDesc("upf_xdp_aborted", "The total number of aborted packets", nil, nil),
@@ -63,7 +67,7 @@ func (c *dataplaneCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.route
 	ch <- c.ecnDrops
 	ch <- c.suppressed
-	for _, desc := range c.ingressDrops {
+	for _, desc := range c.policyCounters {
 		ch <- desc
 	}
 }
@@ -81,7 +85,7 @@ func (c *dataplaneCollector) Collect(ch chan<- prometheus.Metric) {
 	for i, label := range [...]string{"ip4-ok", "ip4-error-drop", "ip4-error-pass", "ip6-ok", "ip6-error-drop", "ip6-error-pass"} {
 		ch <- prometheus.MustNewConstMetric(c.route, prometheus.CounterValue, c.routeTotals[i], label)
 	}
-	for i, desc := range c.ingressDrops {
+	for i, desc := range c.policyCounters {
 		ch <- prometheus.MustNewConstMetric(desc, prometheus.CounterValue, c.routeTotals[6+i])
 	}
 	ch <- prometheus.MustNewConstMetric(c.suppressed, prometheus.CounterValue, c.packetTotals[12])
@@ -120,10 +124,10 @@ func (c *dataplaneCollector) snapshot() [5]uint64 {
 		log.Warn().Err(err).Msg("Failed to read route statistics")
 		routes = nil
 	}
-	var currentRoutes [9]uint64
+	var currentRoutes [13]uint64
 	for _, r := range routes {
 		values := [...]uint64{r.FibLookupIp4Ok, r.FibLookupIp4ErrorDrop, r.FibLookupIp4ErrorPass,
-			r.FibLookupIp6Ok, r.FibLookupIp6ErrorDrop, r.FibLookupIp6ErrorPass, r.SpoofedSourceDrops, r.ProtectedPrefixDrops, r.InterfaceRoleDrops}
+			r.FibLookupIp6Ok, r.FibLookupIp6ErrorDrop, r.FibLookupIp6ErrorPass, r.SpoofedSourceDrops, r.ProtectedPrefixDrops, r.InterfaceRoleDrops, r.PolicerRateDrops, r.PolicerContentionDrops, r.TunnelSlowPath, r.TunnelQueueDrops}
 		for i, value := range values {
 			currentRoutes[i] += value
 		}

@@ -1,6 +1,6 @@
 # Data-plane behaviour and validation boundaries
 
-The accelerated path handles IP PDU sessions over IPv4/UDP/GTP-U. It validates
+The accelerated path handles IP PDU sessions over IPv4 or IPv6 with UDP/GTP-U. It validates
 IPv4 IHL and total length, UDP length, GTP version/PT/message length and optional
 header spans before charging a PDU. GTP extension chains are bounded to sixteen
 headers. Decapsulation removes the measured span, including IPv4 options.
@@ -55,7 +55,7 @@ UPF from forwarding the extension. Unknown extensions that an intermediate
 node must remove currently take the intact kernel slow path. Extension-chain
 rewriting for this last case is not implemented.
 
-IPv4 fragments take the intact kernel slow path. IPv6 classification on N6
+Native IPv4 fragments retain their kernel path. IPv6 classification on N6
 and inside GTP-U walks up to eight Hop-by-Hop, Routing, Destination Options,
 Fragment and Authentication headers to find the final Next Header (RFC 8200
 section 4, as updated by RFC 9673; Errata 5256 uses the common extension-header
@@ -70,11 +70,101 @@ header identifies it directly. They never match an explicit port constraint,
 even `0-65535` (RFC 6733 section 4.3.1). A fragment whose next extension cannot
 be located drops. Offset-one fragments drop under that same section. Atomic
 and first fragments can match ports when their complete transport header is
-present. No fragment reassembly is performed in XDP.
-The XDP program does not reassemble fragments or process Hop-by-Hop options.
-Deployment must provide the required kernel slow path; XDP_PASS alone does
-not establish successful reassembly or GTP processing. See RFC 791 section 3.2
-and RFC 8200 section 4, updated by RFC 9673.
+present. Outer tunnel fragments follow the separate rules below.
+
+### Outer GTP-U fragments and MTU
+
+TS 29.281 V19.2.0 §4.2.5 requires the receiving tunnel endpoint to
+reassemble before extracting the T-PDU. Once continuation output is ready,
+XDP copies IPv4 and IPv6 fragment candidates to a dedicated 1 MiB ring only
+for a configured local N3 or N9 destination on a matching ingress role.
+After copying a recognizable UDP/2152 G-PDU first fragment, XDP sets the
+host copy's UDP Length to 1 and returns `XDP_PASS`. Later fragments pass
+unchanged. Linux can complete the set in either arrival order and free the
+queue. UDP then discards the datagram before port lookup because the length
+is below eight octets (RFC 768, Length, updated by RFC 9868 §7). This
+increments `UdpInErrors` or `Udp6InErrors` without sending Port Unreachable.
+Incomplete sets still time out and fragment zero remains available for
+ICMP Time Exceeded (RFC 1122 §3.3.2, RFC 8200 §4.5).
+
+Other ports and control messages retain host delivery. A fragment on a
+mismatched role cannot contribute to a tunnel. An IPv6 atomic fragment
+follows the ordinary classifier independently of pending fragments
+(RFC 6946 §4).
+
+The AF_PACKET worker keys a datagram by ingress index, family, source,
+destination and identification. IPv4 admits only UDP. The IPv6 walker
+retains the headers before Fragment and repairs the preceding Next Header
+using fragment zero. Offsets include the extensions after Fragment
+(RFC 8200 §§4.5, 4.8, verified errata 5945 and 5256). IPv4 uses the first
+fragment's IHL and recomputes its header checksum (RFC 791 §§3.1–3.2,
+verified erratum 6356). MF or a nonzero offset identifies an IPv4 fragment
+even when DF is set (RFC 6864 §4). The reserved flag must be clear.
+
+* Each CPU can queue 2,048 fragment records and 2,048 output records per
+  second. The worker examines at most 4,096 fragments per second. A full
+  ring refuses new work.
+* The table holds at most 256 keys and 64 fragments per key. Deadlines run
+  from the first arrival for 15 seconds on IPv4 and 60 seconds on IPv6.
+  When all slots are occupied, a new key replaces an expired entry if
+  available, otherwise the entry with the earliest first arrival.
+  A bitmap records coverage in eight-octet blocks (RFC 815 §2).
+* A first fragment must contain the complete UDP header. A non-final payload
+  must be a nonzero multiple of eight. Overlaps, duplicates, inconsistent
+  ends and over-limit sets invalidate the key until expiry or eviction
+  (RFC 1858 §3, RFC 3128 §3, RFC 7112 §5 and RFC 5722 §4, erratum 3089).
+  CE on any fragment survives assembly. Mixed non-ECN and ECN fragments
+  are discarded (RFC 3168 §5.3).
+* The reassembled Ethernet frame must fit 3,328 bytes, including IP, UDP,
+  GTP-U and extension headers. This leaves space in the single-page XDP
+  test-run buffer. Configure the inner MTU accordingly. The existing
+  2,048-byte BAR admission limit still applies to packets selected for BUFF.
+
+A complete UDP/2152 G-PDU enters the private XDP entrypoint with its
+original ingress index and no local role override. The live PDR, source
+check, FAR, QER, URR, protected prefixes and traffic-class rules apply in
+their usual order. An interrupted submission cannot charge the packet
+twice. The worker transmits the rendered frame or uses the existing kernel
+continuation for an inner routing fallback. See TS 29.244 V20.2.0 §§5.2.1,
+5.2.4.2, 5.4.4 and 5.4.13.
+
+For fresh downlink encapsulation and N9 relays, a FIB result of
+`FRAG_NEEDED` or `NO_NEIGH` hands the finished UDP datagram to the worker.
+On `FRAG_NEEDED`, XDP repeats the lookup without the length check to get
+the egress interface. If the second lookup cannot select an interface,
+XDP drops the packet. Live frames up to 9,216 bytes use the ring. Buffered
+release sends synchronously, retries temporary resource shortages in order
+and discards only the affected packet on a permanent tunnel send error.
+
+The raw socket binds to the FIB-selected interface with `SO_BINDTOIFINDEX`
+so an ingress policy rule can steer tunnels independently of the default
+route. It binds the tunnel source, preserves the UDP ports and marking,
+and decrements the outer TTL or Hop Limit once. Values of zero or one
+stop forwarding (RFC 1812 §5.3.1, RFC 8200 §3). Linux handles the route
+MTU, ARP and neighbour discovery on that interface. The source must be
+assigned in the UPF namespace for fragmentation. For
+`NO_NEIGH` with a routed, unassigned source, the existing kernel
+continuation preserves the original ingress and reverse path check.
+A successful send can still be lost if neighbour resolution ultimately fails.
+
+The sender permits outer fragmentation for every T-PDU, including IPv4
+with DF set and IPv6 (TS 29.281 V19.2.0 §4.2.4). Linux supplies fragment
+IDs and offsets for outer IPv4 or IPv6 (RFC 791 §3.2, RFC 6864 §4,
+RFC 8200 §4.5). The inner packet retains its DF bit and length. The
+tunnel can carry the IPv6 minimum of 1,280 bytes even when encapsulation
+crosses the link MTU. Consequently this policy sends no synthetic inner
+Fragmentation Needed or Packet Too Big and advertises no reduced inner
+MTU (RFC 1191 §4, RFC 4443 §3.2, RFC 8200 §5 and RFC 8201 §4).
+
+For non-atomic IPv4 output, sources must rate-limit to avoid reusing a
+16-bit ID for the same source, destination and protocol within one maximum
+datagram lifetime (RFC 6864 §§4.3, 5.2). At most 65,536 distinct IDs are
+available per tuple in that interval, across all TEIDs and UDP ports.
+The lifetime has no single fixed value. Linux ID allocation and the
+per-CPU queue limits alone do not guarantee uniqueness. Size or limit
+aggregate traffic per tuple accordingly. See [tunnel counters](metrics.md#policing-and-tunnel-output).
+
+### GTP-U control messages
 
 A valid GTP Echo Request with S=1 receives a fresh Echo Response containing its
 sequence number and mandatory Recovery=0, independent of request IEs and
@@ -187,11 +277,13 @@ once and pays its complete transmission interval. Rate zero means unlimited.
 Contention is retried four times, then fails closed. This policy bounds rate;
 it does not guarantee fairness or minimum throughput under contention.
 
-FIB forwarding decrements the routed IPv4 TTL or IPv6 Hop Limit once, only on
-a successful redirect. Downlink forwarding also decrements the inner lifetime
-before encapsulation; locally generated packets retain their original lifetime. Exhausted packets and MTU/neighbor failures go to the kernel unchanged
-at that forwarding stage, for the applicable ICMP or resolution processing
-(RFC 1812 section 5.3.1; RFC 8200 sections 3 and 5). Kernel ICMP delivery requires
+XDP decrements the routed IPv4 TTL or IPv6 Hop Limit once on a successful
+FIB redirect. Downlink forwarding also decrements the inner lifetime before
+encapsulation. Locally generated inner packets retain their original lifetime.
+The kernel handles inner MTU and neighbour failures. For new tunnels and
+N9 relays, [local output](#outer-gtp-u-fragments-and-mtu) applies the same
+outer decrement and rejects exhausted hop limits (RFC 1812 §5.3.1 and
+RFC 8200 §§3, 5). Kernel ICMP delivery requires
 appropriate routes and tunnel configuration. IPv6 Traffic Class rewrites preserve
 the complete Flow Label. IPv4 address rewrites checksum the complete IHL span.
 

@@ -86,6 +86,15 @@ func openBufferWireReceiver(t *testing.T, namespace string) int {
 }
 
 func TestApplicationBufferFramesReachReceiver(t *testing.T) {
+	testBufferDrainReceiver(t, false)
+}
+
+func TestBufferDrainAfterTunnelSendFailure(t *testing.T) {
+	testBufferDrainReceiver(t, true)
+}
+
+func testBufferDrainReceiver(t *testing.T, unsendableHead bool) {
+	t.Helper()
 	plane, buffering, conn, assoc, session, _ := publishPacketBufferFixture(t)
 	command := func(args ...string) {
 		t.Helper()
@@ -107,6 +116,17 @@ func TestApplicationBufferFramesReachReceiver(t *testing.T) {
 	fd := openBufferWireReceiver(t, "buffer-receiver")
 	if err := unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{Sec: 2}); err != nil {
 		t.Fatal(err)
+	}
+	const counter = "upf_buffer_discarded_packets_total"
+	before, _ := bufferMetricValue(t, counter, "send")
+	if unsendableHead {
+		// The configured N3 source 192.0.2.1 is unassigned. Only the
+		// oversized packet needs a locally bound socket for fragmentation.
+		command("link", "set", "buffer-output", "mtu", "1280")
+		head := bufferKernelPacketFor(t, 99, net.IP{198, 51, 100, 2}, make([]byte, 1300))
+		if action, _, err := plane.UpfIpEntrypointFunc.Test(head); err != nil || action != 1 {
+			t.Fatalf("admit oversized head: action=%d error=%v", action, err)
+		}
 	}
 	for _, id := range []uint16{100, 101} {
 		action, _, err := plane.UpfIpEntrypointFunc.Test(bufferKernelPacket(t, id))
@@ -169,6 +189,11 @@ func TestApplicationBufferFramesReachReceiver(t *testing.T) {
 	case err := <-buffering.Failures():
 		t.Fatal(err)
 	default:
+	}
+	if unsendableHead {
+		if after, ok := bufferMetricValue(t, counter, "send"); !ok || after-before != 1 {
+			t.Errorf("send discards = %v, want only the oversized head", after-before)
+		}
 	}
 	t.Logf("receiver matched=%d socket_packets=%d socket_drops=%d", received, stats.Packets, stats.Drops)
 }

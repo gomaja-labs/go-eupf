@@ -50,4 +50,5 @@ struct packet_context {
     __u8 fragmented;
     __u8 nonfirst_fragment;
     __u8 local_reentry;
+    __u8 encapsulated;
 };

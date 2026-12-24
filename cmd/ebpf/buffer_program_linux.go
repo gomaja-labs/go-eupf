@@ -10,7 +10,11 @@ import (
 	cilium "github.com/cilium/ebpf"
 )
 
-const bufferOutputSize = BufferFrameSize + 64
+// ReassemblyFrameSize leaves room for headroom and skb_shared_info in
+// the single-page XDP test-run buffer, including on Linux 5.15.
+const ReassemblyFrameSize = 3328
+
+const bufferOutputSize = ReassemblyFrameSize + 64
 
 type renderKey struct {
 	SessionID, Cookie, Sequence uint64
@@ -19,7 +23,7 @@ type renderKey struct {
 type renderResult struct {
 	Status                                  uint64
 	Action, Ifindex, IngressIfindex, Length uint32
-	Reserved                                uint64
+	PDRID, TunnelOutput                     uint32
 	Frame                                   [bufferOutputSize]byte
 }
 
@@ -27,7 +31,7 @@ func (result *renderResult) packet() (RenderedBuffer, error) {
 	if result.Action > 4 || result.Length > bufferOutputSize || result.Action >= 2 && result.Length < 14 {
 		return RenderedBuffer{}, errors.New("invalid completed buffer result")
 	}
-	return RenderedBuffer{Frame: result.Frame[:result.Length], Action: result.Action, Ifindex: result.Ifindex, IngressIfindex: result.IngressIfindex}, nil
+	return RenderedBuffer{TunnelOutput: result.TunnelOutput, Frame: result.Frame[:result.Length], Action: result.Action, Ifindex: result.Ifindex, IngressIfindex: result.IngressIfindex}, nil
 }
 
 // Only rendering loads these private programs. Packet classification/routing
@@ -54,7 +58,7 @@ func (b *BpfObjects) loadBufferRendererLocked() (*cilium.Collection, error) {
 		}
 	}
 	spec.Maps["jmp_table"].Contents = []cilium.MapKV{{Key: uint32(0), Value: "upf_ip_entrypoint_func"}, {Key: uint32(1), Value: "upf_router_solicitation_func"}, {Key: uint32(2), Value: "upf_buffer_process_func"}, {Key: uint32(4), Value: "upf_buffer_downlink_func"}}
-	spec.Maps["buffer_rendered"].MaxEntries = b.bufferPackets
+	spec.Maps["buffer_rendered"].MaxEntries = b.bufferPackets + 1 // one serialized reassembly outside the BAR pool
 	replacements := make(map[string]*cilium.Map)
 	maps := reflect.ValueOf(b.IpEntrypointMaps)
 	for i := 0; i < maps.NumField(); i++ {

@@ -2537,10 +2537,22 @@ const docTemplate = `{
                 "interface_role_drops": {
                     "type": "integer"
                 },
+                "policer_contention_drops": {
+                    "type": "integer"
+                },
+                "policer_rate_drops": {
+                    "type": "integer"
+                },
                 "protected_prefix_drops": {
                     "type": "integer"
                 },
                 "spoofed_source_drops": {
+                    "type": "integer"
+                },
+                "tunnel_queue_drops": {
+                    "type": "integer"
+                },
+                "tunnel_slow_path": {
                     "type": "integer"
                 }
             }
