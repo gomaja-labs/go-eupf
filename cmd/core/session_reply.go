@@ -5,7 +5,6 @@ import (
 
 	"github.com/gomaja-labs/go-eupf/cmd/ebpf"
 	"github.com/gomaja-labs/go-pfcp/ie"
-	"github.com/gomaja-labs/go-pfcp/message"
 )
 
 // bindSessionReplies selects the highest-precedence IPv6 downlink PDR for
@@ -52,14 +51,6 @@ func (conn *PfcpConnection) bindSessionReplies(session *Session) error {
 		session.PDRs[id] = pdr
 	}
 	return nil
-}
-func sessionFailureResponse(request message.Message, remote uint64, err error) message.Message {
-	switch request.(type) {
-	case *message.SessionEstablishmentRequest:
-		return message.NewSessionEstablishmentResponse(remote, request.Sequence(), ruleFailureIEs(err)...)
-	default:
-		return message.NewSessionModificationResponse(remote, request.Sequence(), ruleFailureIEs(err)...)
-	}
 }
 
 var _ ebpf.ForwardingPlaneController = (*ebpf.BpfObjects)(nil)

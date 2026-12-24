@@ -29,10 +29,18 @@ import (
 var errNoEstablishedAssociation = fmt.Errorf("no established association")
 var errNotAllowedNetworkInstance = fmt.Errorf("not allowed network instance")
 
+// TS 29.244 V20.2.0 §§7.2.2.4.2, 7.2.3.2 and Table 7.5.3.1-1.
+// Address the CP F-SEID when available, otherwise zero. Even a rejection
+// identifies this UPF, without the UP F-SEID or any created rules.
+func (conn *PfcpConnection) rejectEstablishment(cpSEID uint64, seq uint32, cause uint8, details ...*ie.IE) message.Message {
+	ies := []*ie.IE{conn.profile.NodeID(conn.nodeId), ie.NewCause(cause)}
+	return message.NewSessionEstablishmentResponse(cpSEID, seq, append(ies, details...)...)
+}
+
 func HandlePfcpSessionEstablishmentRequest(conn *PfcpConnection, msg message.Message, ctx RequestContext) (result message.Message, tracedResult bool, handlerErr error) {
 	if failure := ctx.validateRequest(conn, msg); failure != nil {
 		PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(failure.cause)).Inc()
-		return conn.errorResponse(message.MsgTypeSessionEstablishmentResponse, ctx.validated.cpSEID(), msg.Sequence(), failure.cause, ie.NewOffendingIE(failure.offending)), false, nil
+		return conn.rejectEstablishment(ctx.validated.cpSEID(), msg.Sequence(), failure.cause, ie.NewOffendingIE(failure.offending)), false, nil
 	}
 	v := ctx.validated
 	req := v.msg.(*message.SessionEstablishmentRequest)
@@ -44,10 +52,10 @@ func HandlePfcpSessionEstablishmentRequest(conn *PfcpConnection, msg message.Mes
 	if association == nil {
 		log.Warn().Msgf("Rejecting Session Establishment Request from: %s (no association)", ctx.peer)
 		PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(ie.CauseNoEstablishedPFCPAssociation)).Inc()
-		return message.NewSessionEstablishmentResponse(0, req.Sequence(), conn.profile.NodeID(conn.nodeId), ie.NewCause(ie.CauseNoEstablishedPFCPAssociation)), isTraced, nil
+		return conn.rejectEstablishment(remoteSEID.SEID, req.Sequence(), ie.CauseNoEstablishedPFCPAssociation), isTraced, nil
 	}
 	if association.enhancedRelease != 0 {
-		return message.NewSessionEstablishmentResponse(remoteSEID.SEID, req.Sequence(), conn.profile.NodeID(conn.nodeId), ie.NewCause(ie.CauseNoResourcesAvailable)), isTraced, nil
+		return conn.rejectEstablishment(remoteSEID.SEID, req.Sequence(), ie.CauseNoResourcesAvailable), isTraced, nil
 	}
 
 	// TS 23.007 V19.2.0 clause 19A: this timestamp belongs to the
@@ -69,12 +77,12 @@ func HandlePfcpSessionEstablishmentRequest(conn *PfcpConnection, msg message.Mes
 
 	localSEID := conn.newLocalSEID()
 	if localSEID == 0 {
-		return message.NewSessionEstablishmentResponse(remoteSEID.SEID, req.Sequence(), ie.NewCause(ie.CauseNoResourcesAvailable)), isTraced, nil
+		return conn.rejectEstablishment(remoteSEID.SEID, req.Sequence(), ie.CauseNoResourcesAvailable), isTraced, nil
 	}
 	if err := conn.ResourceManager.AdmitSession(localSEID); err != nil {
 		// Capacity takes precedence for every establishment, including RESTI.
 		// TS 29.244 V20.2.0 table 8.2.1-1 (Cause 75).
-		return message.NewSessionEstablishmentResponse(remoteSEID.SEID, req.Sequence(), ie.NewCause(ie.CauseNoResourcesAvailable)), isTraced, nil
+		return conn.rejectEstablishment(remoteSEID.SEID, req.Sequence(), ie.CauseNoResourcesAvailable), isTraced, nil
 	}
 	session := NewSession(localSEID, remoteSEID.SEID, imsi, msisdn, isTraced)
 	session.CPFSEIDIPv4, session.CPFSEIDIPv6 = slices.Clone(remoteSEID.IPv4Address), slices.Clone(remoteSEID.IPv6Address)
@@ -92,7 +100,7 @@ func HandlePfcpSessionEstablishmentRequest(conn *PfcpConnection, msg message.Mes
 	defer func() {
 		if err := finish(false); err != nil {
 			logger.Error().Err(err).Msg("Restore rejected session transaction")
-			result = message.NewSessionEstablishmentResponse(session.RemoteSEID, req.Sequence(), ie.NewCause(ie.CauseSystemFailure))
+			result = conn.rejectEstablishment(session.RemoteSEID, req.Sequence(), ie.CauseSystemFailure)
 			handlerErr = nil
 		}
 	}()
@@ -117,7 +125,8 @@ func HandlePfcpSessionEstablishmentRequest(conn *PfcpConnection, msg message.Mes
 	if err != nil {
 		logger.Warn().Msgf("Rejecting Session Establishment Request: (error in applying IEs): %s", err)
 		PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(ie.CauseRuleCreationModificationFailure)).Inc()
-		return message.NewSessionEstablishmentResponse(remoteSEID.SEID, req.Sequence(), append([]*ie.IE{conn.profile.NodeID(conn.nodeId)}, ruleFailureIEs(err)...)...), isTraced, nil
+		cause, details := ruleFailureDetails(err)
+		return conn.rejectEstablishment(remoteSEID.SEID, req.Sequence(), cause, details...), isTraced, nil
 	}
 
 	logger.Debug().Msgf("session rules before commit: \n\tQER%+v, \n\tFAR%+v, \n\tURR%+v, \n\tPDR%+v", session.QERs, session.FARs, session.URRs, session.PDRs)
@@ -126,37 +135,26 @@ func HandlePfcpSessionEstablishmentRequest(conn *PfcpConnection, msg message.Mes
 	if err := operationPool.Commit(); err != nil {
 		logger.Warn().Msgf("Session Establishment Request from %s failed, rolling back", ctx.peer)
 		logger.Debug().Msgf("session rules after failed commit: \n\tQER%+v, \n\tFAR%+v, \n\tURR%+v, \n\tPDR%+v", session.QERs, session.FARs, session.URRs, session.PDRs)
-		return message.NewSessionEstablishmentResponse(remoteSEID.SEID, req.Sequence(), append([]*ie.IE{conn.profile.NodeID(conn.nodeId)}, ruleFailureIEs(err)...)...), isTraced, nil
+		cause, details := ruleFailureDetails(err)
+		return conn.rejectEstablishment(remoteSEID.SEID, req.Sequence(), cause, details...), isTraced, nil
 	}
 
 	logger.Debug().Msgf("session rules arter commit: \n\tQER%+v, \n\tFAR%+v, \n\tURR%+v, \n\tPDR%+v", session.QERs, session.FARs, session.URRs, session.PDRs)
 
 	conn.reconcileSessionResources(session)
 	if err := finish(true); err != nil {
-		return message.NewSessionEstablishmentResponse(session.RemoteSEID, req.Sequence(), ie.NewCause(ie.CauseSystemFailure)), isTraced, nil
+		return conn.rejectEstablishment(session.RemoteSEID, req.Sequence(), ie.CauseSystemFailure), isTraced, nil
 	}
 
 	conn.indexSession(association, session, 1)
 	association.sessionEntities[localSEID] = entityAddresses(remoteSEID.IPv4Address, remoteSEID.IPv6Address, association.Addr)
 
-	additionalIEs := []*ie.IE{
-		conn.profile.NodeID(conn.nodeId),
-		ie.NewCause(ie.CauseRequestAccepted),
-		conn.localFSEID(localSEID),
-	}
-
-	defaultN3Address := conn.sessionN3Address(session)
-	defaultN9Address := conn.n9Address
-
-	pdrIEs := processCreatedPDRs(createdPDRs, cloneIP(defaultN3Address), cloneIP(defaultN9Address))
-	additionalIEs = append(additionalIEs, pdrIEs...)
-
-	// Send SessionEstablishmentResponse
-	estResp := message.NewSessionEstablishmentResponse(remoteSEID.SEID, req.Sequence(), additionalIEs...)
+	estResp := message.NewSessionEstablishmentResponse(remoteSEID.SEID, req.Sequence(),
+		conn.profile.NodeID(conn.nodeId), ie.NewCause(ie.CauseRequestAccepted), conn.localFSEID(localSEID))
+	estResp.CreatedPDR = processCreatedPDRs(createdPDRs, cloneIP(conn.sessionN3Address(session)), cloneIP(conn.n9Address))
 
 	if extraIEs := conn.profile.SessionEstablishmentResponseAdditionalIEs(localSEID, cloneIP(conn.nodeAddrV4.Addr().AsSlice())); len(extraIEs) > 0 {
 		estResp.OtherIEs = append(estResp.OtherIEs, extraIEs...)
-
 	}
 
 	PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(ie.CauseRequestAccepted)).Inc()
@@ -207,13 +205,7 @@ func HandlePfcpSessionDeletionRequest(conn *PfcpConnection, msg message.Message,
 	pdrContext := NewPDRCreationContext(session, conn.sessionResources())
 	pdrContext.N3Address, pdrContext.N9Address = conn.sessionN3Address(session), cloneIP(conn.n9Address)
 
-	err := processDeletionRequestRules(conn, logger, operationPool, pdrContext, session, &deletedURRs)
-	if err != nil {
-		logger.Warn().Msgf("Session Deletion Request from %s failed, rolling back", ctx.peer)
-		PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(ie.CauseRuleCreationModificationFailure)).Inc()
-		return message.NewSessionDeletionResponse(session.RemoteSEID, req.Sequence(), ruleFailureIEs(err)...), traced, nil
-	}
-
+	processDeletionRequestRules(conn, operationPool, pdrContext, session, &deletedURRs)
 	conn.stagePacketBuffering(association, before, session, deleteSessionMutation, false)
 	if err := operationPool.Commit(); err != nil {
 		logger.Warn().Msgf("Session Deletion Request from %s failed, rolling back", ctx.peer)
@@ -253,7 +245,8 @@ func HandlePfcpSessionModificationRequest(conn *PfcpConnection, msg message.Mess
 	if association == nil {
 		log.Warn().Msgf("Rejecting Session Modification Request from: %s (no association)", ctx.peer)
 		PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(ie.CauseNoEstablishedPFCPAssociation)).Inc()
-		return message.NewSessionModificationResponse(req.SEID(), req.Sequence(), ie.NewCause(ie.CauseNoEstablishedPFCPAssociation)), false, nil
+		// TS 29.244 V20.2.0 §7.2.2.4.2. No peer SEID is available.
+		return message.NewSessionModificationResponse(0, req.Sequence(), ie.NewCause(ie.CauseNoEstablishedPFCPAssociation)), false, nil
 	}
 
 	log.Debug().Msgf("Finding session %d", req.SEID())
@@ -310,12 +303,12 @@ func HandlePfcpSessionModificationRequest(conn *PfcpConnection, msg message.Mess
 	if err != nil {
 		logger.Warn().Msgf("Rejecting Session Modification Request from: %s (failed to apply rules)", err)
 		PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(ie.CauseRuleCreationModificationFailure)).Inc()
-		return sessionFailureResponse(req, session.RemoteSEID, err), traced, nil
+		return message.NewSessionModificationResponse(session.RemoteSEID, req.Sequence(), ruleFailureIEs(err)...), traced, nil
 	}
 
 	markers, err := conn.prepareEndMarkers(farUpdates, previousSession, session)
 	if err != nil {
-		return sessionFailureResponse(req, session.RemoteSEID, err), traced, nil
+		return message.NewSessionModificationResponse(session.RemoteSEID, req.Sequence(), ruleFailureIEs(err)...), traced, nil
 	}
 	defer func() {
 		if markers != nil {
@@ -345,7 +338,7 @@ func HandlePfcpSessionModificationRequest(conn *PfcpConnection, msg message.Mess
 	if err := operationPool.Commit(); err != nil {
 		logger.Warn().Msgf("Rejecting Session Modification Request from: %s (failed to apply rules)", err)
 		PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(ie.CauseRuleCreationModificationFailure)).Inc()
-		return sessionFailureResponse(req, session.RemoteSEID, err), traced, nil
+		return message.NewSessionModificationResponse(session.RemoteSEID, req.Sequence(), ruleFailureIEs(err)...), traced, nil
 	}
 
 	if resourceChanges {
@@ -387,7 +380,6 @@ func HandlePfcpSessionModificationRequest(conn *PfcpConnection, msg message.Mess
 	additionalIEs = append(additionalIEs, pdrIEs...)
 	additionalIEs = append(additionalIEs, processUpdatedPDRs(updatedPDRs, cloneIP(defaultN3Address), cloneIP(defaultN9Address))...)
 
-	// Send SessionEstablishmentResponse
 	modResp := message.NewSessionModificationResponse(session.RemoteSEID, req.Sequence(), additionalIEs...)
 	PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(ie.CauseRequestAccepted)).Inc()
 
@@ -409,6 +401,11 @@ func (failure *ruleFailure) Error() string {
 func (failure *ruleFailure) Unwrap() error { return failure.err }
 
 func ruleFailureIEs(err error) []*ie.IE {
+	cause, details := ruleFailureDetails(err)
+	return append([]*ie.IE{ie.NewCause(cause)}, details...)
+}
+
+func ruleFailureDetails(err error) (uint8, []*ie.IE) {
 	cause := ie.CauseRuleCreationModificationFailure
 	if errors.Is(err, ebpf.ErrRuleCapacity) || errors.Is(err, service.ErrResourceExhausted) {
 		cause = ie.CauseNoResourcesAvailable
@@ -426,7 +423,7 @@ func ruleFailureIEs(err error) []*ie.IE {
 	if errors.As(err, &incorrect) {
 		cause = incorrect.cause
 	}
-	result := []*ie.IE{ie.NewCause(cause)}
+	var result []*ie.IE
 	if incorrect != nil && incorrect.offending != 0 {
 		result = append(result, ie.NewOffendingIE(incorrect.offending))
 	}
@@ -434,7 +431,7 @@ func ruleFailureIEs(err error) []*ie.IE {
 	if errors.As(err, &failure) {
 		result = append(result, ie.NewFailedRuleID(failure.kind, failure.id))
 	}
-	return result
+	return cause, result
 }
 
 func findEnterpriseSpecificIEindex(ieArr []*ie.IE, ieType ie.IEType, ieEnterpriseID uint16) int {
@@ -767,12 +764,11 @@ func processEstablishmentRequestRules(
 
 func processDeletionRequestRules(
 	conn *PfcpConnection,
-	logger zerolog.Logger,
 	operationPool *OperationPool,
 	pdrContext *PDRCreationContext,
 	session *Session,
 	deletedURRs *detachedUsage,
-) error {
+) {
 	mapOperations := conn.mapOperations
 
 	for _, pdr := range session.PDRs {
@@ -834,8 +830,6 @@ func processDeletionRequestRules(
 			}(urrID, urr),
 		})
 	}
-
-	return nil
 }
 
 func processModificationRequestRules(
