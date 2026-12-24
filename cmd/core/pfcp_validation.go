@@ -73,19 +73,19 @@ func requireIEs(fields ...requiredIE) *requestIEError {
 	return nil
 }
 
-// errorResponse includes the mandatory response fields even when rejecting a request.
-// TS 29.244 V20.2.0 clause 7.2.3.2, Tables 7.4.4.2/4/6-1 and clauses 7.5.3/5/7.
+// TS 29.244 V20.2.0 §7.2.3.2 restricts rejected responses to Cause and
+// the specified exceptions, removing Recovery Time Stamp on rejected Setup
+// even though Table 7.4.4.2-1 marks it mandatory for Setup Responses.
 func (conn *PfcpConnection) errorResponse(responseType uint8, seid uint64, seq uint32, cause uint8, offending *ie.IE) message.Message {
-	node := conn.profile.NodeID(conn.nodeId)
 	switch responseType {
 	case message.MsgTypeAssociationSetupResponse:
-		return message.NewAssociationSetupResponse(seq, node, ie.NewCause(cause), ie.NewRecoveryTimeStamp(conn.RecoveryTimestamp), offending)
+		return message.NewAssociationSetupResponse(seq, conn.profile.NodeID(conn.nodeId), ie.NewCause(cause), offending)
 	case message.MsgTypeAssociationUpdateResponse:
-		return message.NewAssociationUpdateResponse(seq, node, ie.NewCause(cause), offending)
+		return message.NewAssociationUpdateResponse(seq, conn.profile.NodeID(conn.nodeId), ie.NewCause(cause), offending)
 	case message.MsgTypeAssociationReleaseResponse:
-		return message.NewAssociationReleaseResponse(seq, node, ie.NewCause(cause), offending)
+		return message.NewAssociationReleaseResponse(seq, conn.profile.NodeID(conn.nodeId), ie.NewCause(cause), offending)
 	case message.MsgTypeSessionEstablishmentResponse:
-		return message.NewSessionEstablishmentResponse(seid, seq, node, ie.NewCause(cause), offending)
+		return conn.rejectEstablishment(seid, seq, cause, offending)
 	case message.MsgTypeSessionModificationResponse:
 		return message.NewSessionModificationResponse(seid, seq, ie.NewCause(cause), offending)
 	case message.MsgTypeSessionDeletionResponse:
@@ -94,11 +94,17 @@ func (conn *PfcpConnection) errorResponse(responseType uint8, seid uint64, seq u
 	return nil
 }
 
-func (conn *PfcpConnection) peerSessionSEID(localSEID uint64, addr string) uint64 {
-	if association := conn.GetAssociation(addr); association != nil {
-		if session := association.Sessions[localSEID]; session != nil {
-			return session.RemoteSEID
+// TS 29.244 V20.2.0 §§7.2.2.4.2, 7.6.3 and 7.6.7. Only Modification
+// and Deletion can identify a local session by the request header.
+// An unparseable Establishment has no decoded CP F-SEID.
+func (conn *PfcpConnection) framingErrorResponse(h *message.Header, offending *ie.IE) message.Message {
+	conn.stateMu.RLock()
+	defer conn.stateMu.RUnlock()
+	var seid uint64
+	if h.Type == message.MsgTypeSessionModificationRequest || h.Type == message.MsgTypeSessionDeletionRequest {
+		if assoc := conn.sessionAssociation(h.SEID); assoc != nil {
+			seid = assoc.Sessions[h.SEID].RemoteSEID
 		}
 	}
-	return 0
+	return conn.errorResponse(h.Type+1, seid, h.Sequence(), ie.CauseInvalidLength, offending)
 }

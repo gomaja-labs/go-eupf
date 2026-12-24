@@ -895,9 +895,7 @@ func (connection *PfcpConnection) deleteSessionWithUsage(session *Session) (_ *d
 	pool.Before = start
 	usage := &deletedSessionUsage{}
 	context := NewPDRCreationContext(draft, connection.sessionResources())
-	if err = processDeletionRequestRules(connection, log.Logger, pool, context, draft, &usage.detachedUsage); err != nil {
-		return nil, err
-	}
+	processDeletionRequestRules(connection, pool, context, draft, &usage.detachedUsage)
 	if draft.buffers != nil {
 		connection.stagePacketBuffering(draft.buffers.owner.binding.association, session, draft, deleteSessionMutation, false)
 	}

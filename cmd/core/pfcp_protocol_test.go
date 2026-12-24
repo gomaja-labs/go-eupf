@@ -150,8 +150,9 @@ func TestProtocolDecodeErrors(t *testing.T) {
 			if _, err := response.NodeID.NodeID(); err != nil {
 				t.Fatalf("response Node ID: %v", err)
 			}
-			if _, err := response.RecoveryTimeStamp.RecoveryTimeStamp(); err != nil {
-				t.Fatalf("response timestamp: %v", err)
+			// TS 29.244 V20.2.0 §7.2.3.2 overrides Table 7.4.4.2-1 on rejection.
+			if response.RecoveryTimeStamp != nil {
+				t.Fatal("rejected Setup included Recovery Time Stamp")
 			}
 			if len(conn.NodeAssociations) != 0 {
 				t.Fatal("invalid request created association")
@@ -383,53 +384,11 @@ func TestProtocolFallbackResponseTypes(t *testing.T) {
 			if !errors.As(err, &encode) {
 				t.Fatalf("original encoding failure lost: %v", err)
 			}
-			if err := peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
-				t.Fatal(err)
+			seid := uint64(0)
+			if typ >= message.MsgTypeSessionEstablishmentResponse {
+				seid = 22
 			}
-			buffer := make([]byte, 65535)
-			n, _, err := peer.ReadFromUDP(buffer)
-			if err != nil {
-				t.Fatal(err)
-			}
-			decoded, err := message.Parse(buffer[:n])
-			if err != nil {
-				t.Fatal(err)
-			}
-			if decoded.MessageType() != typ || decoded.Sequence() != 37 {
-				t.Fatalf("wrong fallback type or sequence: %T %d", decoded, decoded.Sequence())
-			}
-			var cause, node, stamp *ie.IE
-			switch value := decoded.(type) {
-			case *message.AssociationSetupResponse:
-				cause, node, stamp = value.Cause, value.NodeID, value.RecoveryTimeStamp
-			case *message.AssociationUpdateResponse:
-				cause, node = value.Cause, value.NodeID
-			case *message.AssociationReleaseResponse:
-				cause, node = value.Cause, value.NodeID
-			case *message.SessionEstablishmentResponse:
-				cause, node = value.Cause, value.NodeID
-			case *message.SessionModificationResponse:
-				cause = value.Cause
-			case *message.SessionDeletionResponse:
-				cause = value.Cause
-			}
-			code, err := cause.Cause()
-			if err != nil || code != ie.CauseSystemFailure {
-				t.Fatalf("fallback cause %d: %v", code, err)
-			}
-			if typ < 50 || typ == 51 {
-				if _, err := node.NodeID(); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if typ == 6 {
-				if _, err := stamp.RecoveryTimeStamp(); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if typ >= 50 && decoded.SEID() != 22 {
-				t.Fatalf("peer SEID %d", decoded.SEID())
-			}
+			checkRejection(t, readTransaction(t, peer), typ, 37, seid, ie.CauseSystemFailure)
 		})
 	}
 }

@@ -63,33 +63,15 @@ func (handlerMap PfcpHandlerMap) Handle(conn *PfcpConnection, buf []byte, addr *
 				if err := conn.sendErrorResponse(ctx, message.NewVersionNotSupportedResponse(version.Header.Sequence())); err != nil {
 					results = append(results, err)
 				}
-			case failure.Header != nil && errors.As(failure.Err, &length) && failure.Header.IsRequest():
-				// TS 29.244 V20.2.0 clause 7.6.3. Heartbeat has no Cause
-				// IE and is discarded, consistent with 7.6.6/7.6.7 exemptions.
-				if failure.Header.Type == message.MsgTypeHeartbeatRequest {
-					continue
-				}
-				conn.stateMu.RLock()
-				seid := uint64(0)
-				if assoc := conn.sessionAssociation(failure.Header.SEID); assoc != nil {
-					seid = assoc.Sessions[failure.Header.SEID].RemoteSEID
-				}
-				response := conn.errorResponse(failure.Header.Type+1, seid, failure.Header.Sequence(), ie.CauseInvalidLength, nil)
-				conn.stateMu.RUnlock()
-				if response != nil {
-					if err := conn.sendErrorResponse(ctx, response); err != nil {
-						results = append(results, err)
-					}
-				}
-			case failure.Header != nil && failure.Header.IsRequest() && errors.As(failure.Err, &decode) && failure.Header.Type != message.MsgTypeHeartbeatRequest:
-				// TS 29.244 V20.2.0 clause 7.6.7: malformed IE framing requires Cause 68.
+			case failure.Header != nil && failure.Header.IsRequest() && failure.Header.Type != message.MsgTypeHeartbeatRequest &&
+				(errors.As(failure.Err, &length) || errors.As(failure.Err, &decode)):
+				// Heartbeat has no Cause IE. A message length error has
+				// no offending IE, unlike a malformed IE with a known type.
 				var offending *ie.IE
-				if !decode.TypeUnknown {
+				if decode != nil && !decode.TypeUnknown {
 					offending = ie.NewOffendingIE(decode.Type)
 				}
-				conn.stateMu.RLock()
-				response := conn.errorResponse(failure.Header.Type+1, conn.peerSessionSEID(failure.Header.SEID, conn.sessionOwnerID(failure.Header.SEID)), failure.Header.Sequence(), ie.CauseInvalidLength, offending)
-				conn.stateMu.RUnlock()
+				response := conn.framingErrorResponse(failure.Header, offending)
 				if response != nil {
 					if err := conn.sendErrorResponse(ctx, response); err != nil {
 						results = append(results, err)
@@ -221,7 +203,14 @@ func (handlerMap PfcpHandlerMap) handleMessage(conn *PfcpConnection, incomingMsg
 			handlerErr = errors.New("PFCP Recovery Time Stamp exceeds clock skew limit")
 		}
 		if handlerErr != nil && incomingMsg.IsRequest() {
-			outgoing = conn.errorResponse(incomingMsg.MessageType()+1, ctx.validated.cpSEID(), incomingMsg.Sequence(), ie.CauseRequestRejected, nil)
+			// TS 29.244 V20.2.0 §§6.3.3.3 and 7.2.2.4.2. Only Establishment is
+			// answered to the CP F-SEID it carries. A refused Modification must
+			// not adopt its proposed one, nor reveal the stored one.
+			var seid uint64
+			if incomingMsg.MessageType() == message.MsgTypeSessionEstablishmentRequest {
+				seid = ctx.validated.cpSEID()
+			}
+			outgoing = conn.errorResponse(incomingMsg.MessageType()+1, seid, incomingMsg.Sequence(), ie.CauseRequestRejected, nil)
 		}
 	}
 	// Stateless Heartbeat and Release always bypass capacity (6.2.2.2,
@@ -595,11 +584,4 @@ func (conn *PfcpConnection) bundleHeaderNegotiated(h *message.Header, peer *net.
 		return false
 	}
 	return conn.supportsBundle(conn.bundleAssociation(message.NewGeneric(h.Type, h.SEID, h.Sequence()), peer))
-}
-
-func (conn *PfcpConnection) sessionOwnerID(seid uint64) string {
-	if assoc := conn.sessionAssociation(seid); assoc != nil {
-		return assoc.ID
-	}
-	return ""
 }

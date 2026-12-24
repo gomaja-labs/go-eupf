@@ -38,6 +38,9 @@ func identitySetup(t *testing.T, conn *PfcpConnection, peer *net.UDPConn, node s
 	if cause, err := response.Cause.Cause(); err != nil || cause != ie.CauseRequestAccepted {
 		t.Fatalf("setup cause %d: %v", cause, err)
 	}
+	if stamp, err := response.RecoveryTimeStamp.RecoveryTimeStamp(); err != nil || !stamp.Equal(conn.RecoveryTimestamp.Truncate(time.Second)) {
+		t.Fatalf("setup recovery time stamp %v: %v", stamp, err)
+	}
 }
 
 // identityConnection returns a protocol connection with a TEID pool, so that the
