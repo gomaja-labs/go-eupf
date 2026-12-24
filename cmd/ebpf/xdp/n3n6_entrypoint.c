@@ -36,6 +36,7 @@ struct dataplane_config {
     __u8   trace_out;
     __u8   trace_blocked;
     __u8   ip6_ra_support;
+    __u8   roles_configured;
     __u128 ip6_ra_prefix;
     __u16  ip6_ra_prefix_length;
     __u8   n3_ipv6_address[16];
@@ -99,13 +100,6 @@ static __always_inline int local_tunnel(const struct packet_context *ctx) {
     if (ctx->ip4) return is_local_ip(ctx->ip4->daddr);
     return ctx->ip6 && (tunnel_ip6(ctx->ip6, global_config.n3_ipv6_address) ||
                         tunnel_ip6(ctx->ip6, global_config.n9_ipv6_address));
-}
-
-static __always_inline int tunnel_source(const struct packet_context *ctx) {
-    if (ctx->ip4) return ctx->ip4->daddr == global_config.n9_ipv4_address &&
-                          global_config.n9_ipv4_address != global_config.n3_ipv4_address;
-    return ctx->ip6 && tunnel_ip6(ctx->ip6, global_config.n9_ipv6_address) &&
-           !tunnel_ip6(ctx->ip6, global_config.n3_ipv6_address);
 }
 
 static __always_inline enum xdp_action send_to_gtp_tunnel(struct packet_context *ctx,
@@ -176,13 +170,30 @@ __noinline int output_sdf_event(struct xdp_md *ctx,__u64 session_id,__u32 pdr_id
 
 // RFC 6733 section 4.3.1: assigned matches the session's terminal address
 // set, including its IPv6 prefix. It is distinct from an unrestricted match.
-static __always_inline int match_assigned(const struct pdr_entry *entry, const struct pdi_packet *packet, __u128 address) {
-    if (packet->family == 1)
+static __always_inline int match_assigned(const struct pdr_entry *entry, __u8 family, __u128 address) {
+    if (family == 1)
         return entry->assigned_ip4_present && (__u32)address == entry->assigned_ip4;
     __u128 value, mask;
     __builtin_memcpy(&value, entry->assigned_ip6, 16);
     __builtin_memcpy(&mask, entry->assigned_mask6, 16);
     return entry->assigned_ip6_present && !((address ^ value) & mask);
+}
+
+#include "xdp/ingress.h"
+
+static __always_inline void continue_local_tunnel(struct xdp_md *xdp, __u32 slot) {
+    if (slot == 0) mark_local_reentry(1);
+    bpf_tail_call(xdp, &jmp_table, slot);
+    // A missing entry or exhausted tail-call budget must not authorize the next packet.
+    if (slot == 0) mark_local_reentry(0);
+}
+
+// TS 29.244 V20.2.0 §8.2.2. On a shared address an N9-only link
+// selects Core. A combined link retains the original Access preference.
+static __always_inline int tunnel_source(int destinations, int roles) {
+    if (destinations & roles & ROLE_N3) return 0;
+    if (destinations & roles & ROLE_N9) return 1;
+    return -1;
 }
 
 // TS 29.244 V20.2.0 clause 5.2.1. This memory-only subprogram is
@@ -220,9 +231,9 @@ int match_pdr_entry(const struct pdr_entry *entry, const struct pdi_packet *pack
         __u128 dst=packet->family==1?bpf_htonl((__u32)filter->dst_addr.ip):bpf_htonlll(filter->dst_addr.ip);
         __u128 src_mask=packet->family==1?bpf_htonl((__u32)filter->src_addr.mask):bpf_htonlll(filter->src_addr.mask);
         __u128 dst_mask=packet->family==1?bpf_htonl((__u32)filter->dst_addr.mask):bpf_htonlll(filter->dst_addr.mask);
-        if (filter->src_addr.type == 3) { if (!match_assigned(entry, packet, packet->source)) continue; }
+        if (filter->src_addr.type == 3) { if (!match_assigned(entry, packet->family, packet->source)) continue; }
         else if (filter->src_addr.type && ((packet->source^src)&src_mask)) continue;
-        if (filter->dst_addr.type == 3) { if (!match_assigned(entry, packet, packet->destination)) continue; }
+        if (filter->dst_addr.type == 3) { if (!match_assigned(entry, packet->family, packet->destination)) continue; }
         else if (filter->dst_addr.type && ((packet->destination^dst)&dst_mask)) continue;
         if (filter->ports_present && !packet->ports_present) continue;
         if (filter->ports_present && (packet->source_port<filter->src_port.lower_bound || packet->source_port>filter->src_port.upper_bound || packet->destination_port<filter->dst_port.lower_bound || packet->destination_port>filter->dst_port.upper_bound)) continue;
@@ -379,6 +390,7 @@ static __always_inline enum xdp_action buffer_defer(struct packet_context *ctx, 
     request->kind=ctx->gtp ? 3 : ctx->ip6 ? 2 : 1;
     request->nr=ctx->nr_flag;request->trace=ctx->trace;
     request->source_interface=ctx->source_interface;
+    request->source_mismatch=ctx->source_mismatch;
     request->locally_generated=ctx->locally_generated;
     request->return_nr=ctx->return_nr_flag;
     ctx->continuation=2;
@@ -536,6 +548,11 @@ static __always_inline enum xdp_action finish_gtp_forwarding(struct packet_conte
         return relay_tunnel(ctx, far, output);
     }
 
+    // A buffered FAR can acquire a relay action after admission. Only
+    // enforce the saved source verdict when actually terminating the tunnel.
+    if (ctx->source_mismatch) {
+        return ingress_drop(SPOOFED_SOURCE);
+    }
     __u8 type = removal & 0xff;
     if (!(removal & 0xff00) || (type != OHR_GTP_U_UDP_IP &&
         type != (ctx->ip4 ? OHR_GTP_U_UDP_IPv4 : OHR_GTP_U_UDP_IPv6))) return XDP_DROP;
@@ -555,17 +572,20 @@ static __always_inline enum xdp_action finish_gtp_forwarding(struct packet_conte
     else return XDP_ABORTED;
     if (create) return send_to_gtp_tunnel(ctx, far, marking, output);
 
-    /*
-     * Reply to ping requests (debug purspose only)
-     */
-    if(ctx->ip4 && is_local_ip(ctx->ip4->daddr) && ctx->ip4->protocol == IPPROTO_ICMP)
-    {
+    // Only the existing local echo responder may bypass a protected prefix.
+    if (ctx->ip4 && is_local_ip(ctx->ip4->daddr) && ctx->ip4->protocol == IPPROTO_ICMP &&
+        ctx->ip4->ihl == 5 && (const char *)(ctx->ip4 + 1) + sizeof(struct icmphdr) <= ctx->data_end &&
+        ((const struct icmphdr *)(ctx->ip4 + 1))->type == ICMP_ECHO) {
         upf_printk("upf: [n3] prepare icmp ping reply to request %pI4 -> %pI4", &ctx->ip4->saddr, &ctx->ip4->daddr);
         if (-1 == prepare_icmp_echo_reply(ctx, ctx->ip4->daddr, ctx->ip4->saddr))
             return XDP_ABORTED;
 
         upf_printk("upf: [n3] send icmp ping reply %pI4 -> %pI4", &ctx->ip4->saddr, &ctx->ip4->daddr);
         return UPF_DOWNLINK_IP4;
+    }
+
+    if (protected_destination(ctx)) {
+        return ingress_drop(PROTECTED_PREFIX);
     }
 
     if(global_config.ip6_ra_support && ctx->ip6 && ctx->ip6->nexthdr == IPPROTO_ICMPV6)
@@ -614,7 +634,6 @@ static __noinline enum xdp_action handle_gtp_packet(struct packet_context *ctx) 
         return UPF_ERROR_INDICATION;
     }
 
-    ctx->source_interface = tunnel_source(ctx);
     // TS 29.244 V20.2.0 clause 5.3.1: the UP-allocated N4-u TEID
     // identifies the CP-side ingress context, even on the same local address.
     for (int i=0; i<PDR_LIST_SIZE; i++) {
@@ -648,6 +667,17 @@ static __noinline enum xdp_action handle_gtp_packet(struct packet_context *ctx) 
 
     upf_printk("upf: [n3] far:%d action:%d outer_header_creation:%d", pdr->far_id, far->action, far->outer_header_creation);
 
+    // Both classifiers return the embedded PDR. Check the same assignment
+    // after either selection, including a TEID-only PDI. Only Access (0)
+    // carries the UE as source here (TS 29.244 V20.2.0 Table 8.2.2-1).
+    if (ctx->source_interface == 0 && ((far->action & FAR_BUFF) || !(far->outer_header_creation & OHC_GTP_IP))) {
+        const struct pdr_entry *entry = (const void *)((const char *)pdr -
+            __builtin_offsetof(struct pdr_entry, pdr));
+        ctx->source_mismatch = source_mismatch(ctx, entry);
+        // Reject live mismatches before they consume QER or URR capacity.
+        if (ctx->source_mismatch && (far->action & FAR_FORW) && !(far->outer_header_creation & OHC_GTP_IP))
+            return ingress_drop(SPOOFED_SOURCE);
+    }
 
     // Only forwarding action supported at the moment
     if (!(far->action & FAR_FORW))
@@ -709,7 +739,7 @@ static __noinline enum xdp_action handle_end_marker(struct packet_context *ctx) 
     int stale=0;
     struct pdr_info *session=lookup_pdr4(&pdr_map_teid_ip4,teid,0,&stale);
     if (!session) return XDP_DROP;
-    __u8 source=tunnel_source(ctx);
+    __u8 source=ctx->source_interface;
     const struct pdr *pdr=0;
     for (int i=0;i<PDR_LIST_SIZE;i++) {
         if (i>=session->count) break;
@@ -788,6 +818,18 @@ static __always_inline enum xdp_action handle_gtpu(struct packet_context *ctx) {
     }
 }
 
+// A local GTP-U datagram is never eligible for ordinary N6 fallback,
+// including Echo and unknown TEIDs (TS 29.281 V19.2.0 §4.4.2).
+static __always_inline enum xdp_action dispatch_gtpu(struct packet_context *ctx, int destinations) {
+    int source = tunnel_source(destinations, ingress_roles(ctx));
+    if (source < 0) {
+        return ingress_drop(INTERFACE_ROLE);
+    }
+    ctx->source_interface = source;
+    increment_counter(ctx->n3_n6_counter, rx_n3);
+    return handle_gtpu(ctx);
+}
+
 static __always_inline enum xdp_action handle_ip4(struct packet_context *ctx) {
     int l4_protocol = parse_ip4(ctx);
     switch (l4_protocol) {
@@ -797,12 +839,11 @@ static __always_inline enum xdp_action handle_ip4(struct packet_context *ctx) {
         }
         case IPPROTO_UDP:
             increment_counter(ctx->counters, rx_udp);
-            if (GTP_UDP_PORT == parse_udp(ctx)
-                && (ctx->ip4->daddr == global_config.n3_ipv4_address
-                    || ctx->ip4->daddr == global_config.n9_ipv4_address)) {
-                upf_printk("upf: gtp-u received");
-                increment_counter(ctx->n3_n6_counter, rx_n3);
-                return handle_gtpu(ctx);
+            if (GTP_UDP_PORT == parse_udp(ctx)) {
+                __u32 dst = ctx->ip4->daddr;
+                int roles = (dst == global_config.n3_ipv4_address ? ROLE_N3 : 0) |
+                            (dst == global_config.n9_ipv4_address ? ROLE_N9 : 0);
+                if (roles) return dispatch_gtpu(ctx, roles);
             }
             break;
         case IPPROTO_TCP:
@@ -818,6 +859,7 @@ static __always_inline enum xdp_action handle_ip4(struct packet_context *ctx) {
             break;
     }
 
+    if (!(ingress_roles(ctx) & ROLE_N6)) return XDP_PASS;
     increment_counter(ctx->n3_n6_counter, rx_n6);
     return handle_n6_packet_ipv4(ctx);
 }
@@ -831,14 +873,16 @@ static __always_inline enum xdp_action handle_ip6(struct packet_context *ctx) {
         case IPPROTO_ICMPV6: increment_counter(ctx->counters,rx_icmp6);break;
         case IPPROTO_UDP:
             increment_counter(ctx->counters,rx_udp);
-            if (!ctx->fragmented && ctx->destination_port == GTP_UDP_PORT && local_tunnel(ctx)) {
-                increment_counter(ctx->n3_n6_counter, rx_n3);
-                return handle_gtpu(ctx);
+            if (!ctx->fragmented && ctx->destination_port == GTP_UDP_PORT) {
+                int roles = (tunnel_ip6(ctx->ip6, global_config.n3_ipv6_address) ? ROLE_N3 : 0) |
+                            (tunnel_ip6(ctx->ip6, global_config.n9_ipv6_address) ? ROLE_N9 : 0);
+                if (roles) return dispatch_gtpu(ctx, roles);
             }
             break;
         case IPPROTO_TCP: increment_counter(ctx->counters,rx_tcp);break;
         default: increment_counter(ctx->counters,rx_other);break;
     }
+    if (!(ingress_roles(ctx) & ROLE_N6)) return XDP_PASS;
     increment_counter(ctx->n3_n6_counter,rx_n6);
     return handle_n6_packet_ipv6(ctx);
 }
@@ -920,7 +964,7 @@ int upf_router_solicitation_func(struct xdp_md *ctx) {
         action=forward_n6_packet_ipv6(&packet,&saved.pdr);
     }
     if (action==UPF_LOCAL_TUNNEL) {
-        bpf_tail_call(ctx,&jmp_table,packet.continuation);
+        continue_local_tunnel(ctx, packet.continuation);
         BUFFER_RETURN(ctx,XDP_ABORTED);
     }
     statistic->xdp_actions[action & EUPF_MAX_XDP_ACTION_MASK]++;
@@ -1021,7 +1065,7 @@ int upf_buffer_process_func(struct xdp_md *xdp) {
     if (!far || !(far->action&FAR_BUFF)) BUFFER_RETURN(xdp,XDP_DROP);
     struct packet_context packet={.data=(void *)(long)xdp->data,.data_end=(void *)(long)xdp->data_end,.xdp_ctx=xdp,
         .counters=&statistic->upf_counters,.n3_n6_counter=&statistic->upf_n3_n6_counter,
-        .return_pdr=&request->return_pdr,.return_nr_flag=request->return_nr,.pdr_id=request->pdr_id,.buffer_deferred=1,
+        .return_pdr=&request->return_pdr,.return_nr_flag=request->return_nr,.pdr_id=request->pdr_id,.buffer_deferred=1,.source_mismatch=request->source_mismatch,
         .nr_flag=request->nr,.trace=request->trace,.source_interface=request->source_interface,.locally_generated=request->locally_generated};
     __u32 kind=request->kind;
     int protocol=parse_ethernet(&packet),action=XDP_ABORTED;
@@ -1045,7 +1089,7 @@ int upf_buffer_process_func(struct xdp_md *xdp) {
         BUFFER_RETURN(xdp,XDP_ABORTED);
     }
     if (action==UPF_LOCAL_TUNNEL) {
-        bpf_tail_call(xdp,&jmp_table,packet.continuation);
+        continue_local_tunnel(xdp, packet.continuation);
         BUFFER_RETURN(xdp,XDP_ABORTED);
     }
     statistic->xdp_actions[action & EUPF_MAX_XDP_ACTION_MASK]++;
@@ -1058,6 +1102,7 @@ int upf_buffer_process_func(struct xdp_md *xdp) {
 // Combined N3 & N6 entrypoint. Use for "on-a-stick" interfaces
 SEC("xdp/upf_ip_entrypoint")
 int upf_ip_entrypoint_func(struct xdp_md *ctx) {
+    __u8 local_reentry = take_local_reentry();
 #ifdef BUFFER_ADMISSION
     void *data=(void *)(long)ctx->data,*end=(void *)(long)ctx->data_end;
     if (data+ETH_HLEN<=end && *(__u16 *)(data+12)==bpf_htons(BUFFER_ETHERTYPE))
@@ -1082,6 +1127,7 @@ int upf_ip_entrypoint_func(struct xdp_md *ctx) {
         .xdp_ctx = ctx,
         .counters = &statistic->upf_counters,
         .n3_n6_counter = &statistic->upf_n3_n6_counter,
+        .local_reentry = local_reentry,
         .trace = 0};
 
     enum xdp_action action = process_packet(&context);
@@ -1104,7 +1150,7 @@ int upf_ip_entrypoint_func(struct xdp_md *ctx) {
     // Dispatch local tunnel recursion only from the entry frame. This keeps
     // bounded kernel tail calls independent of ordinary BPF subprogram stacks.
     if (action == UPF_LOCAL_TUNNEL) {
-        bpf_tail_call(ctx, &jmp_table, context.continuation);
+        continue_local_tunnel(ctx, context.continuation);
         BUFFER_RETURN(ctx,XDP_ABORTED);
     }
     statistic->xdp_actions[action & EUPF_MAX_XDP_ACTION_MASK] += 1;
@@ -1131,7 +1177,7 @@ int upf_buffer_downlink_func(struct xdp_md *ctx) {
     int protocol=parse_ethernet(&packet),action=XDP_ABORTED;
     if (protocol==ETH_P_IP && parse_ip4(&packet)>=0) action=handle_n6_packet_ipv4(&packet);
     else if (protocol==ETH_P_IPV6 && parse_ip6(&packet)>=0) action=handle_n6_packet_ipv6(&packet);
-    if (action==UPF_LOCAL_TUNNEL) { bpf_tail_call(ctx,&jmp_table,packet.continuation);BUFFER_RETURN(ctx,XDP_ABORTED); }
+    if (action==UPF_LOCAL_TUNNEL) { continue_local_tunnel(ctx, packet.continuation);BUFFER_RETURN(ctx,XDP_ABORTED); }
     BUFFER_RETURN(ctx,action);
 }
 #endif

@@ -104,6 +104,16 @@ func TestIPv6CoreTunnelUsesIPv6InterfaceAddresses(t *testing.T) {
 	if err := validateSessionRuleShapes(conn, session); err == nil {
 		t.Fatal("accepted indistinguishable IPv6 N3 and N9 ingress")
 	}
+	oldRoles := config.Conf.InterfaceRoles
+	t.Cleanup(func() { config.Conf.InterfaceRoles = oldRoles })
+	config.Conf.InterfaceRoles = map[string][]string{"access": {"n3", "n9"}}
+	if validateSessionRuleShapes(conn, session) == nil {
+		t.Fatal("combined N3 and N9 cannot identify Core on a shared address")
+	}
+	config.Conf.InterfaceRoles["core"] = []string{"n9"}
+	if err := validateSessionRuleShapes(conn, session); err != nil {
+		t.Fatalf("dedicated N9 ingress: %v", err)
+	}
 }
 
 func TestCPFunctionTunnelRules(t *testing.T) {

@@ -140,8 +140,13 @@ func (cli *CLI) newShowDataPlaneEbpf() *cobra.Command {
 			fmt.Printf("XDP Attach Mode: %s\n", cfg.XDPAttachMode)
 			fmt.Println("Interfaces:")
 			for i, iface := range cfg.InterfaceName {
-				fmt.Printf("  %d. %s\n", i+1, iface)
+				roles := cfg.InterfaceRoles[iface]
+				if len(cfg.InterfaceRoles) == 0 {
+					roles = []string{"n3", "n6", "n9"}
+				}
+				fmt.Printf("  %d. %s %v\n", i+1, iface, roles)
 			}
+			fmt.Printf("Protected prefixes: %v\n", cfg.ProtectedPrefixes)
 		},
 	}
 

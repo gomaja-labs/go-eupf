@@ -226,3 +226,153 @@ func TestXDPVendorQCISelectsOnlyDSCP(t *testing.T) {
 		t.Fatalf("QCI marking or unexpected GTP extension: action=%d out=%x error=%v", action, out, err)
 	}
 }
+
+func TestSessionBindsUnfilteredTunnel(t *testing.T) {
+	maps := ebpf.NewBpfObjects()
+	maps.SetPdrMapSize(64)
+	maps.SetFarMapSize(64)
+	maps.SetQerMapSize(64)
+	maps.SetUrrMapSize(64)
+	maps.SetBufferCapacity(64, 256)
+	if err := maps.Load(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = maps.Close() })
+	conn, peer := PreparePfcpConnectionWithMock(t, maps, config.UpfConfig{})
+	conn.ResourceManager, _ = service.NewResourceManager("", 16)
+	req := message.NewSessionEstablishmentRequest(0, 1, ie.NewNodeIDFQDN("test"), ie.NewFSEID(42, net.ParseIP(peer), nil),
+		ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(2), ie.NewForwardingParameters(ie.NewDestinationInterface(1))),
+		ie.NewCreateFAR(ie.NewFARID(2), ie.NewApplyAction(1)),
+		ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(1), ie.NewOuterHeaderRemoval(0), ie.NewPDI(ie.NewSourceInterface(0), ie.NewFTEID(5, 0, nil, nil, 0)), ie.NewFARID(1)),
+		ie.NewCreatePDR(ie.NewPDRID(2), ie.NewPrecedence(2), ie.NewPDI(ie.NewSourceInterface(1), ie.NewUEIPAddress(7, "198.51.100.1", "2001:db8:1::9", 0, 0)), ie.NewFARID(2)))
+	reply, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, conn, req, peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial := reply.(*message.SessionEstablishmentResponse)
+	if cause, _ := initial.Cause.Cause(); cause != 1 {
+		t.Fatal(cause)
+	}
+	id, _ := initial.UPFSEID.FSEID()
+	teid := conn.GetAssociation(peer).Sessions[id.SEID].PDRs[1].Teid
+	var bucket ebpf.IpEntrypointPdrInfo
+	if err := maps.LookupUplinkPDR(teid, &bucket); err != nil {
+		t.Fatal(err)
+	}
+	e := bucket.Entries[0]
+	if e.MatchMode == 0 || e.AssignedIp4Present != 1 || e.AssignedIp4 != 0x016433c6 || e.AssignedIp6Present != 1 || !net.IP(e.AssignedIp6[:]).Equal(net.ParseIP("2001:db8:1::")) || net.IPMask(e.AssignedMask6[:]).String() != net.CIDRMask(64, 128).String() {
+		t.Errorf("unfiltered TEID missing dual-stack assignment: mode=%d v4=%x v6=%x mask=%x", e.MatchMode, e.AssignedIp4, e.AssignedIp6, e.AssignedMask6)
+	}
+	update := message.NewSessionModificationRequest(id.SEID, 2, ie.NewRemovePDR(ie.NewPDRID(2)))
+	changed, _, err := handleFrom(HandlePfcpSessionModificationRequest, conn, update, peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cause, _ := changed.(*message.SessionModificationResponse).Cause.Cause(); cause != 1 {
+		t.Fatal(cause)
+	}
+	if err := maps.LookupUplinkPDR(teid, &bucket); err != nil {
+		t.Fatal(err)
+	}
+	if e := bucket.Entries[0]; e.AssignedIp4Present != 0 || e.AssignedIp6Present != 0 {
+		t.Error("stale assignment after removal")
+	}
+}
+
+// TS 23.501 V20.4.0 §5.6.4.3. A shared Access F-TEID can branch to
+// different anchors. Check the actual map after each PFCP transaction.
+func TestSessionBindsBranchingPrefixes(t *testing.T) {
+	t.Run("establish", func(t *testing.T) { testBranchingPrefixes(t, false) })
+	t.Run("modify", func(t *testing.T) { testBranchingPrefixes(t, true) })
+}
+
+func testBranchingPrefixes(t *testing.T, addByModification bool) {
+	maps := ebpf.NewBpfObjects()
+	maps.SetPdrMapSize(64)
+	maps.SetFarMapSize(64)
+	maps.SetQerMapSize(64)
+	maps.SetUrrMapSize(64)
+	maps.SetBufferCapacity(64, 256)
+	if err := maps.Load(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = maps.Close() })
+	conn, peer := PreparePfcpConnectionWithMock(t, maps, config.UpfConfig{})
+	conn.ResourceManager, _ = service.NewResourceManager("", 16)
+	branch := func(id uint16, tunnel *ie.IE, addr string) *ie.IE {
+		return ie.NewCreatePDR(ie.NewPDRID(id), ie.NewPrecedence(uint32(id)), ie.NewOuterHeaderRemoval(0),
+			ie.NewPDI(ie.NewSourceInterface(0), tunnel, ie.NewUEIPAddress(1, "", addr, 0, 0)), ie.NewFARID(uint32(id)))
+	}
+	choose := func() *ie.IE { return ie.NewFTEID(0x0d, 0, nil, nil, 1) }
+	req := message.NewSessionEstablishmentRequest(0, 1, ie.NewNodeIDFQDN("test"), ie.NewFSEID(42, net.ParseIP(peer), nil),
+		ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(2), ie.NewForwardingParameters(ie.NewDestinationInterface(1),
+			ie.NewOuterHeaderCreation(0x100, 0x101, "192.0.2.51", "", 0, 0, 0))),
+		ie.NewCreateFAR(ie.NewFARID(2), ie.NewApplyAction(2), ie.NewForwardingParameters(ie.NewDestinationInterface(1))),
+		branch(1, choose(), "2001:db8:a::1"),
+		ie.NewCreatePDR(ie.NewPDRID(3), ie.NewPrecedence(3), ie.NewOuterHeaderRemoval(0),
+			ie.NewPDI(ie.NewSourceInterface(0), ie.NewFTEID(5, 0, nil, nil, 0)), ie.NewFARID(1)))
+	if !addByModification {
+		req.CreatePDR = append(req.CreatePDR, branch(2, choose(), "2001:db8:b::1"))
+	}
+	reply, _, err := handleFrom(HandlePfcpSessionEstablishmentRequest, conn, req, peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial := reply.(*message.SessionEstablishmentResponse)
+	if cause, _ := initial.Cause.Cause(); cause != ie.CauseRequestAccepted {
+		t.Fatalf("establish: cause %d", cause)
+	}
+	id, err := initial.UPFSEID.FSEID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := conn.GetAssociation(peer).Sessions[id.SEID]
+	teid := session.PDRs[1].Teid
+	check := func(prefixes ...string) {
+		t.Helper()
+		var bucket ebpf.IpEntrypointPdrInfo
+		if err := maps.LookupUplinkPDR(teid, &bucket); err != nil {
+			t.Fatal(err)
+		}
+		if int(bucket.Count) != len(prefixes) {
+			t.Fatalf("shared TEID %d has %d PDRs, want %d", teid, bucket.Count, len(prefixes))
+		}
+		for i, prefix := range prefixes {
+			e := bucket.Entries[i]
+			if e.PdrId != uint32(i+1) || e.AssignedIp6Present != 1 || !net.IP(e.AssignedIp6[:]).Equal(net.ParseIP(prefix)) ||
+				net.IPMask(e.AssignedMask6[:]).String() != net.CIDRMask(64, 128).String() {
+				t.Fatalf("PDR %d: got %s/%x, want %s/64", e.PdrId, net.IP(e.AssignedIp6[:]), e.AssignedMask6, prefix)
+			}
+		}
+		if err := maps.LookupUplinkPDR(session.PDRs[3].Teid, &bucket); err != nil {
+			t.Fatal(err)
+		}
+		// The TEID-only relay must lose its old binding when it becomes ambiguous.
+		if (bucket.Entries[0].AssignedIp6Present != 0) != (len(prefixes) == 1) {
+			t.Fatal("unexpected session binding on relay")
+		}
+	}
+	modify := func(seq uint32, rule *ie.IE, want uint8) {
+		t.Helper()
+		request := message.NewSessionModificationRequest(id.SEID, seq, rule)
+		reply, _, err := handleFrom(HandlePfcpSessionModificationRequest, conn, request, peer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cause, _ := reply.(*message.SessionModificationResponse).Cause.Cause(); cause != want {
+			t.Fatalf("modification %d: cause %d, want %d", seq, cause, want)
+		}
+	}
+	if addByModification {
+		check("2001:db8:a::")
+		modify(2, branch(2, ie.NewFTEID(1, teid, session.PDRs[1].LocalFTEIDIPv4, nil, 0), "2001:db8:b::1"), ie.CauseRequestAccepted)
+	}
+	check("2001:db8:a::", "2001:db8:b::")
+	// Neither termination without a PDI address nor an explicit assigned
+	// filter can select one of several session prefixes.
+	modify(4, ie.NewUpdatePDR(ie.NewPDRID(3), ie.NewFARID(2)), 76)
+	modify(5, ie.NewCreatePDR(ie.NewPDRID(4), ie.NewPrecedence(4), ie.NewOuterHeaderRemoval(0),
+		ie.NewPDI(ie.NewSourceInterface(0), ie.NewFTEID(5, 0, nil, nil, 0),
+			ie.NewSDFFilter("permit out ip from any to assigned", nil, nil, nil, 0)), ie.NewFARID(1)), 76)
+	check("2001:db8:a::", "2001:db8:b::")
+}

@@ -20,6 +20,9 @@ struct route_stat {
     __u64 fib_lookup_ip6_ok;
     __u64 fib_lookup_ip6_error_drop;
     __u64 fib_lookup_ip6_error_pass;
+    __u64 spoofed_source_drops;
+    __u64 protected_prefix_drops;
+    __u64 interface_role_drops;
 };
 
 struct

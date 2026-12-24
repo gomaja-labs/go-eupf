@@ -439,13 +439,13 @@ func validateSessionRuleShapes(conn *PfcpConnection, session *Session) error {
 		var err error
 		ipv6 := pdr.LocalFTEIDIPv6 != nil
 		if pdr.Teid != 0 && pdr.PdrInfo.SourceInterfacePresent && pdr.SourceInterface == ie.SrcInterfaceCore {
-			// Match tunnel_source in XDP. The ingress destination must
-			// distinguish N9 from N3 in the selected F-TEID family.
+			// Match tunnel_source in XDP. On a shared address only an
+			// interface with N9 and without N3 selects Core ingress.
 			n3, n9 := conn.n3Address, conn.n9Address
 			if ipv6 {
 				n3, n9 = net.ParseIP(config.Conf.N3IPv6Address), net.ParseIP(config.Conf.N9IPv6Address)
 			}
-			if n3.Equal(n9) {
+			if n3.Equal(n9) && !config.Conf.HasDedicatedN9() {
 				err = unsupportedRuleIE(ie.SourceInterface)
 			}
 		}

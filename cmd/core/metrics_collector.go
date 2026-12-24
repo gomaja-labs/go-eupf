@@ -23,15 +23,21 @@ type dataplaneCollector struct {
 	packets, routes                 statisticsMap
 	actions                         [5]*prometheus.Desc
 	rx, route, suppressed, ecnDrops *prometheus.Desc
+	ingressDrops                    [3]*prometheus.Desc
 	previousPackets                 [14]uint64
-	previousRoutes                  [6]uint64
+	previousRoutes                  [9]uint64
 	packetTotals                    [14]float64
-	routeTotals                     [6]float64
+	routeTotals                     [9]float64
 }
 
 func newDataplaneCollector(packets, routes statisticsMap) *dataplaneCollector {
 	return &dataplaneCollector{
 		packets: packets, routes: routes,
+		ingressDrops: [3]*prometheus.Desc{
+			prometheus.NewDesc("upf_spoofed_source_drops_total", "Tunnel packets dropped for a source outside the assigned UE addresses", nil, nil),
+			prometheus.NewDesc("upf_protected_prefix_drops_total", "Decapsulated packets dropped for a protected destination", nil, nil),
+			prometheus.NewDesc("upf_interface_role_drops_total", "Local GTP-U packets dropped for an ingress role mismatch", nil, nil),
+		},
 		actions: [5]*prometheus.Desc{
 			prometheus.NewDesc("upf_xdp_aborted", "The total number of aborted packets", nil, nil),
 			prometheus.NewDesc("upf_xdp_drop", "The total number of dropped packets", nil, nil),
@@ -57,6 +63,9 @@ func (c *dataplaneCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.route
 	ch <- c.ecnDrops
 	ch <- c.suppressed
+	for _, desc := range c.ingressDrops {
+		ch <- desc
+	}
 }
 
 func (c *dataplaneCollector) Collect(ch chan<- prometheus.Metric) {
@@ -71,6 +80,9 @@ func (c *dataplaneCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 	for i, label := range [...]string{"ip4-ok", "ip4-error-drop", "ip4-error-pass", "ip6-ok", "ip6-error-drop", "ip6-error-pass"} {
 		ch <- prometheus.MustNewConstMetric(c.route, prometheus.CounterValue, c.routeTotals[i], label)
+	}
+	for i, desc := range c.ingressDrops {
+		ch <- prometheus.MustNewConstMetric(desc, prometheus.CounterValue, c.routeTotals[6+i])
 	}
 	ch <- prometheus.MustNewConstMetric(c.suppressed, prometheus.CounterValue, c.packetTotals[12])
 	ch <- prometheus.MustNewConstMetric(c.ecnDrops, prometheus.CounterValue, c.packetTotals[13])
@@ -108,10 +120,10 @@ func (c *dataplaneCollector) snapshot() [5]uint64 {
 		log.Warn().Err(err).Msg("Failed to read route statistics")
 		routes = nil
 	}
-	var currentRoutes [6]uint64
+	var currentRoutes [9]uint64
 	for _, r := range routes {
 		values := [...]uint64{r.FibLookupIp4Ok, r.FibLookupIp4ErrorDrop, r.FibLookupIp4ErrorPass,
-			r.FibLookupIp6Ok, r.FibLookupIp6ErrorDrop, r.FibLookupIp6ErrorPass}
+			r.FibLookupIp6Ok, r.FibLookupIp6ErrorDrop, r.FibLookupIp6ErrorPass, r.SpoofedSourceDrops, r.ProtectedPrefixDrops, r.InterfaceRoleDrops}
 		for i, value := range values {
 			currentRoutes[i] += value
 		}

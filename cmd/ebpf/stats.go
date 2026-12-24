@@ -181,6 +181,9 @@ func (stat *UpfXdpActionStatistic) GetUpfExtStatDelta() UpfCounters {
 }
 
 func (current *IpEntrypointRouteStat) Add(new IpEntrypointRouteStat) {
+	current.SpoofedSourceDrops += new.SpoofedSourceDrops
+	current.ProtectedPrefixDrops += new.ProtectedPrefixDrops
+	current.InterfaceRoleDrops += new.InterfaceRoleDrops
 	current.FibLookupIp4Ok += new.FibLookupIp4Ok
 	current.FibLookupIp4ErrorDrop += new.FibLookupIp4ErrorDrop
 	current.FibLookupIp4ErrorPass += new.FibLookupIp4ErrorPass
@@ -193,6 +196,9 @@ func (current *IpEntrypointRouteStat) Add(new IpEntrypointRouteStat) {
 func (current *IpEntrypointRouteStat) Delta(new IpEntrypointRouteStat) IpEntrypointRouteStat {
 	delta := IpEntrypointRouteStat{}
 
+	delta.SpoofedSourceDrops = new.SpoofedSourceDrops - current.SpoofedSourceDrops
+	delta.ProtectedPrefixDrops = new.ProtectedPrefixDrops - current.ProtectedPrefixDrops
+	delta.InterfaceRoleDrops = new.InterfaceRoleDrops - current.InterfaceRoleDrops
 	delta.FibLookupIp4Ok = new.FibLookupIp4Ok - current.FibLookupIp4Ok
 	delta.FibLookupIp4ErrorDrop = new.FibLookupIp4ErrorDrop - current.FibLookupIp4ErrorDrop
 	delta.FibLookupIp4ErrorPass = new.FibLookupIp4ErrorPass - current.FibLookupIp4ErrorPass

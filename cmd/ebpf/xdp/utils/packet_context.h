@@ -33,6 +33,7 @@ struct packet_context {
     const char *ip_end;
     __u16 gtp_header_length;
     __u8 psc_present;
+    __u8 source_mismatch;
     __u32 tpdu_length;
     __u8 qfi;
     __u8 qfi_present;
@@ -48,4 +49,5 @@ struct packet_context {
     __u8 ip_protocol;
     __u8 fragmented;
     __u8 nonfirst_fragment;
+    __u8 local_reentry;
 };

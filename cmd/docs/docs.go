@@ -1521,6 +1521,15 @@ const docTemplate = `{
                         "type": "string"
                     }
                 },
+                "interface_roles": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        }
+                    }
+                },
                 "ip6_ra_prefix": {
                     "type": "string"
                 },
@@ -1621,6 +1630,12 @@ const docTemplate = `{
                 },
                 "pfcp_response_retention": {
                     "type": "integer"
+                },
+                "protected_prefixes": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "qci_dscp_mapping": {
                     "type": "object",
@@ -2517,6 +2532,15 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "fib_lookup_ip6_ok": {
+                    "type": "integer"
+                },
+                "interface_role_drops": {
+                    "type": "integer"
+                },
+                "protected_prefix_drops": {
+                    "type": "integer"
+                },
+                "spoofed_source_drops": {
                     "type": "integer"
                 }
             }

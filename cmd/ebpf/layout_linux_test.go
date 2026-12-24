@@ -7,6 +7,7 @@ import (
 
 	cilium "github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/btf"
+	"github.com/gomaja-labs/go-eupf/cmd/config"
 )
 
 // Check the actual map values in the embedded ELF, including nested PDRs,
@@ -108,12 +109,25 @@ func TestMarkingSharedABI(t *testing.T) {
 				"qer_map":               IpEntrypointQerInfo{},
 				"upf_ext_stat":          IpEntrypointUpfStatistic{},
 				"buffer_pending_packet": IpEntrypointBufferPending{},
+				"buffer_request":        IpEntrypointBufferRequest{},
+				"upf_route_stat":        IpEntrypointRouteStat{},
 			} {
 				m := spec.Maps[name]
 				if m == nil || m.Value == nil {
 					t.Fatalf("missing BTF for %s", name)
 				}
 				checkBTFLayout(t, name, m.Value, reflect.TypeOf(value))
+			}
+			for name, key := range map[string]any{"protected_ip4": IpEntrypointIpv4PrefixKey{}, "protected_ip6": IpEntrypointIpv6PdrKey{}, "interface_roles": uint32(0)} {
+				m := spec.Maps[name]
+				capacity := uint32(config.MaxProtectedPrefixes)
+				if name == "interface_roles" {
+					capacity = config.MaxInterfaceRoles
+				}
+				if m == nil || m.MaxEntries != capacity || m.ValueSize != 1 {
+					t.Fatalf("unexpected map definition for %s", name)
+				}
+				checkBTFLayout(t, name, m.Key, reflect.TypeOf(key))
 			}
 			var cfg *btf.Struct
 			if err := spec.Types.TypeByName("dataplane_config", &cfg); err != nil {

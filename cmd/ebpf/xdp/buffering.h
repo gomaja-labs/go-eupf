@@ -147,9 +147,14 @@ struct buffer_record {
     __u8 qfi_present;
     __u8 ppi;
     __u8 notify;
-    __u32 reserved;
+    __u8 downlink, source_mismatch, reserved[2];
     __u8 packet[BUFFER_FRAME_SIZE];
 };
+
+// Shared with parseBufferRecord and bufferRenderInput.
+_Static_assert(__builtin_offsetof(struct buffer_record, downlink) == 60, "buffer direction offset");
+_Static_assert(__builtin_offsetof(struct buffer_record, source_mismatch) == 61, "source verdict offset");
+_Static_assert(__builtin_offsetof(struct buffer_record, packet) == 64, "buffer frame offset");
 
 struct buffer_command {
     __u64 session_id,cookie,sequence;
@@ -321,7 +326,7 @@ int upf_buffer_control_func(struct xdp_md *ctx) {
 struct buffer_request {
     struct pdr pdr,return_pdr;
     __u32 pdr_id;
-    __u8 kind,nr,trace,source_interface,locally_generated,return_nr,reserved[2];
+    __u8 kind,nr,trace,source_interface,locally_generated,return_nr,source_mismatch,reserved;
 };
 struct {
     __uint(type,BPF_MAP_TYPE_PERCPU_ARRAY);
@@ -351,6 +356,7 @@ struct buffer_pending {
     __u8 qfi_present;
     __u8 notify;
     __u8 downlink;
+    __u8 source_mismatch;
 };
 struct {
     __uint(type,BPF_MAP_TYPE_PERCPU_ARRAY);
@@ -441,6 +447,7 @@ static __noinline int buffer_admit(struct packet_context *ctx, const struct pdr 
     pending->kind=ctx->gtp ? 3 : ctx->ip6 ? 2 : 1;
     pending->nr=ctx->nr_flag;
     pending->source_interface=ctx->source_interface;
+    pending->source_mismatch=ctx->source_mismatch;
     pending->outer_removal=pdr->outer_header_removal;
     pending->outer_removal_present=pdr->outer_header_removal_present;
     pending->extension_deletion=pdr->gtp_extension_header_deletion;
@@ -523,7 +530,9 @@ int upf_buffer_admission_func(struct xdp_md *ctx) {
     record->qfi_present=pending->qfi_present;
     record->ppi=pending->dscp;
     record->notify=pending->notify;
-    record->reserved=pending->downlink;
+    record->downlink=pending->downlink;
+    record->source_mismatch=pending->source_mismatch;
+    __builtin_memset(record->reserved, 0, sizeof(record->reserved));
     int admitted=0,canceled=1;
     bpf_spin_lock(&anchor->lock);
     if (state->cookie==cookie && state->preparing) {
@@ -532,11 +541,11 @@ int upf_buffer_admission_func(struct xdp_md *ctx) {
         buffer_expire_bar(anchor,record->received_ns);
         if ((state->mode==BUFFER_HOLD || state->mode==BUFFER_DRAIN) &&
             state->produced!=~0ULL && anchor->outstanding<anchor->limit &&
-            (!state->uses_bar || (anchor->bar_outstanding<anchor->bar_limit && (!record->reserved || anchor->bar_dl_outstanding<anchor->bar_dl_limit)))) {
+            (!state->uses_bar || (anchor->bar_outstanding<anchor->bar_limit && (!record->downlink || anchor->bar_dl_outstanding<anchor->bar_dl_limit)))) {
             record->sequence=++state->produced;
             anchor->outstanding++;
-            if (record->reserved) state->downlink++;
-            if (state->uses_bar) { anchor->bar_outstanding++;if (record->reserved) anchor->bar_dl_outstanding++; }
+            if (record->downlink) state->downlink++;
+            if (state->uses_bar) { anchor->bar_outstanding++;if (record->downlink) anchor->bar_dl_outstanding++; }
             admitted=1;
         }
         buffer_maybe_forward(state);

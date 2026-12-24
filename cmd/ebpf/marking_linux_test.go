@@ -174,12 +174,12 @@ func markedFar(v6 bool) FarInfo {
 
 // Send the same input through BUFF and read the actual admission record.
 // Reinstall the live FAR before rendering against a separate release slot.
-func bufferMarking(t *testing.T, b *BpfObjects, reader *BufferReader, slot uint32, far FarInfo, packet []byte) BufferRecord {
+func bufferMarking(t *testing.T, b *BpfObjects, reader *BufferReader, slot uint32, far FarInfo, packet []byte, context ...*datapathContext) BufferRecord {
 	t.Helper()
 	if err := b.UpdateFar(slot, FarInfo{Action: 12, BufferSessionID: 42, BufferCookie: 7}); err != nil {
 		t.Fatal(err)
 	}
-	if action, _ := runDatapath(t, b, packet); action != 1 {
+	if action, _ := runDatapath(t, b, packet, context...); action != 1 {
 		t.Fatalf("admission action %d", action)
 	}
 	reader.SetDeadline(time.Now().Add(time.Second))

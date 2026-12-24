@@ -5,6 +5,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/spf13/pflag"
 )
 
 func TestDataplaneStartupDefaults(t *testing.T) {
@@ -124,5 +126,101 @@ func TestAdvertisedAddressDocumentationExample(t *testing.T) {
 	c.RefreshDerivedAdvertisedAddresses()
 	if c.N3AdvertisedAddress != "198.51.100.10" || c.N3AdvertisedAddress5G != "198.51.100.10" || c.N9AdvertisedAddress != "198.51.100.11" {
 		t.Fatalf("explicit example addresses changed: %s/%s/%s", c.N3AdvertisedAddress, c.N3AdvertisedAddress5G, c.N9AdvertisedAddress)
+	}
+}
+
+func TestIngressSettings(t *testing.T) {
+	initConfigFixture(t, "interface_name: [eth0, eth1]\ninterface_roles: {eth0: [n3, n9], eth1: [n6]}\nprotected_prefixes: [192.0.2.0/24, '2001:db8::/64']\n")
+	var c UpfConfig
+	if err := c.Unmarshal(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestIngressSettingsSources(t *testing.T) {
+	for _, source := range []string{"file", "env", "flag"} {
+		t.Run(source, func(t *testing.T) {
+			const roles = `{"N3.100":["n3","n9"],"eth1":["n6"]}`
+			const prefixes = "192.0.2.0/24,2001:db8::/64"
+			path := initConfigFixture(t, "interface_name: [N3.100, eth1]\ninterface_roles: "+roles+"\nprotected_prefixes: ["+prefixes+"]\n")
+			commonConfigV = newCommonConfig()
+			if source != "file" {
+				if err := os.WriteFile(path, []byte("interface_name: [N3.100, eth1]\ninterface_roles: {eth1: [n9]}\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if source == "env" {
+				t.Setenv("UPF_INTERFACE_ROLES", roles)
+				t.Setenv("UPF_PROTECTED_PREFIXES", prefixes)
+			}
+			if source == "flag" {
+				if err := pflag.Set("interface-roles", roles); err != nil {
+					t.Fatal(err)
+				}
+				if err := pflag.Set("protected-prefixes", prefixes); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := initCommonConfig(); err != nil {
+				t.Fatal(err)
+			}
+			check := func() {
+				t.Helper()
+				var c UpfConfig
+				if err := c.Unmarshal(); err != nil {
+					t.Fatal(err)
+				}
+				masks, err := c.InterfaceRoleMasks()
+				if err != nil || masks["N3.100"] != RoleN3|RoleN9 || masks["eth1"] != RoleN6 || strings.Join(c.ProtectedPrefixes, ",") != prefixes {
+					t.Fatalf("roles=%v networks=%v error=%v", c.InterfaceRoles, c.ProtectedPrefixes, err)
+				}
+				copied := c.Clone()
+				copied.InterfaceRoles["eth1"][0] = "n3"
+				copied.ProtectedPrefixes[0] = "changed"
+				if c.InterfaceRoles["eth1"][0] != "n6" || c.ProtectedPrefixes[0] != "192.0.2.0/24" {
+					t.Fatal("shared policy snapshot")
+				}
+			}
+			check()
+			if source == "file" {
+				var c UpfConfig
+				if err := c.UpdateFile(map[string]any{"logging_level": "warn"}); err != nil {
+					t.Fatal(err)
+				}
+				if err := commonConfigV.ReadInConfig(); err != nil {
+					t.Fatal(err)
+				}
+				check()
+			}
+		})
+	}
+}
+
+func TestInvalidIngressSettings(t *testing.T) {
+	for _, raw := range []string{
+		"interface_roles: null", "interface_roles: []", "interface_roles: {eth0: n3}",
+		"interface_roles: {eth0: []}", "interface_roles: {eth0: [n3, n3]}",
+		"interface_roles: {eth0: [n4]}", "interface_roles: {other: [n6]}",
+		"interface_roles: {eth0: [n3], eth1: [n6]}", "protected_prefixes: null",
+		"protected_prefixes: [192.0.2.1/24]", "protected_prefixes: [bad]",
+		"protected_prefixes: ['::ffff:192.0.2.0/120']", "protected_prefixes: ['::/0', '::/0']",
+	} {
+		v := newCommonConfig()
+		v.SetConfigType("yaml")
+		if err := v.ReadConfig(strings.NewReader("interface_name: [eth0]\n" + raw + "\n")); err != nil {
+			continue
+		}
+		var c UpfConfig
+		if err := unmarshalConfiguration(v, &c); err != nil {
+			continue
+		}
+		_, roles := c.InterfaceRoleMasks()
+		_, prefixes := c.ProtectedNetworks()
+		if roles == nil && prefixes == nil {
+			t.Errorf("accepted %s", raw)
+		}
 	}
 }

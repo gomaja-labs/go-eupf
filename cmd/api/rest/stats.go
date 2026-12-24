@@ -33,6 +33,9 @@ type PacketStats struct {
 }
 
 type RouteStats struct {
+	SpoofedSourceDrops    uint64 `json:"spoofed_source_drops"`
+	ProtectedPrefixDrops  uint64 `json:"protected_prefix_drops"`
+	InterfaceRoleDrops    uint64 `json:"interface_role_drops"`
 	FibLookupIp4Ok        uint64 `json:"fib_lookup_ip4_ok"`
 	FibLookupIp4ErrorDrop uint64 `json:"fib_lookup_ip4_error_drop"`
 	FibLookupIp4ErrorPass uint64 `json:"fib_lookup_ip4_error_pass"`
@@ -97,6 +100,9 @@ func (h *ApiHandler) displayPacketStats(c *gin.Context) {
 func (h *ApiHandler) displayRouteStats(c *gin.Context) {
 	route := h.ForwardPlaneStats.GetUpfRouteStat()
 	c.IndentedJSON(http.StatusOK, RouteStats{
+		SpoofedSourceDrops:    route.SpoofedSourceDrops,
+		ProtectedPrefixDrops:  route.ProtectedPrefixDrops,
+		InterfaceRoleDrops:    route.InterfaceRoleDrops,
 		FibLookupIp4Ok:        route.FibLookupIp4Ok,
 		FibLookupIp4ErrorDrop: route.FibLookupIp4ErrorDrop,
 		FibLookupIp4ErrorPass: route.FibLookupIp4ErrorPass,

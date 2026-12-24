@@ -477,31 +477,44 @@ func (pdrContext *PDRCreationContext) hasSessionFTEID(teid uint32, source uint8,
 	return false
 }
 
+func relaysTunnel(session *Session, pdr SPDRInfo) bool {
+	return pdr.FARID != nil && session.FARs[*pdr.FARID].FarInfo.OuterHeaderCreation&3 != 0
+}
+
 // bindAssignedAddresses resolves RFC 6733 section 4.3.1's terminal address set
 // after all PDIs and address allocations in the request have been processed.
 func (conn *PfcpConnection) bindAssignedAddresses(session *Session) error {
-	hasAssigned := false
+	// RFC 2827 §3 and RFC 3704 §2.1. A TEID-only PDI also needs the
+	// session addresses. An explicit assigned filter still requires one.
+	needsBinding := false
 	for _, pdr := range session.PDRs {
 		for _, f := range pdr.PdrInfo.SdfFilter {
-			hasAssigned = hasAssigned || f.SrcAddress.Type == 3 || f.DstAddress.Type == 3
+			needsBinding = needsBinding || f.SrcAddress.Type == 3 || f.DstAddress.Type == 3
+		}
+		if pdr.keys.tunnel.TEID() != 0 && pdr.SourceInterface != ie.SrcInterfaceCPFunction {
+			needsBinding = true
+		}
+		if needsBinding {
+			break
 		}
 	}
-	if !hasAssigned {
+	if !needsBinding {
 		return nil
 	}
 	var ip4, ip6 net.IP
 	var mask6 net.IPMask
-	for id, pdr := range session.PDRs {
+	var ambiguous error
+	for _, pdr := range session.PDRs {
 		if pdr.keys.v4.Prefix().IsValid() {
 			if ip4 != nil && !ip4.Equal(pdr.PdrInfo.UEIPv4) {
-				return &ruleFailure{ie.RuleIDTypePDR, id, fmt.Errorf("multiple assigned IPv4 addresses: %w", ebpf.ErrUnsupportedRuleContent)}
+				ambiguous = fmt.Errorf("multiple assigned IPv4 addresses: %w", ebpf.ErrUnsupportedRuleContent)
 			}
 			ip4 = pdr.PdrInfo.UEIPv4
 		}
 		if pdr.keys.v6.Prefix().IsValid() {
 			candidate := pdr.PdrInfo.UEIPv6
 			if ip6 != nil && (!ip6.Equal(candidate) || !bytes.Equal(mask6, pdr.PdrInfo.UEIPv6Mask)) {
-				return &ruleFailure{ie.RuleIDTypePDR, id, fmt.Errorf("multiple assigned IPv6 prefixes: %w", ebpf.ErrUnsupportedRuleContent)}
+				ambiguous = fmt.Errorf("multiple assigned IPv6 prefixes: %w", ebpf.ErrUnsupportedRuleContent)
 			}
 			ip6, mask6 = candidate, pdr.PdrInfo.UEIPv6Mask
 		}
@@ -511,17 +524,36 @@ func (conn *PfcpConnection) bindAssignedAddresses(session *Session) error {
 		for _, filter := range pdr.PdrInfo.SdfFilter {
 			assigned = assigned || filter.SrcAddress.Type == 3 || filter.DstAddress.Type == 3
 		}
-		if !assigned {
+		if !assigned && (pdr.keys.tunnel.TEID() == 0 || pdr.SourceInterface == ie.SrcInterfaceCPFunction) {
 			continue
 		}
-		if ip4 == nil && ip6 == nil {
+		if assigned && ip4 == nil && ip6 == nil {
 			return &ruleFailure{ie.RuleIDTypePDR, id, fmt.Errorf("assigned address is unavailable: %w", ebpf.ErrUnsupportedRuleContent)}
 		}
-		if pdr.PdrInfo.AssignedIPv4.Equal(ip4) && pdr.PdrInfo.AssignedIPv6.Equal(ip6) && bytes.Equal(pdr.PdrInfo.AssignedIPv6Mask, mask6) {
+		want4, want6, wantMask := ip4, ip6, mask6
+		has4, has6 := pdr.keys.v4.Prefix().IsValid(), pdr.keys.v6.Prefix().IsValid()
+		switch {
+		case !assigned && (has4 || has6):
+			// TS 23.501 V20.4.0 §5.6.4.3. A branching point selects
+			// an anchor by the source prefix in each PDI.
+			want4, want6, wantMask = nil, nil, nil
+			if has4 {
+				want4 = pdr.PdrInfo.UEIPv4
+			}
+			if has6 {
+				want6, wantMask = pdr.PdrInfo.UEIPv6, pdr.PdrInfo.UEIPv6Mask
+			}
+		case ambiguous != nil && !assigned && relaysTunnel(session, pdr):
+			// A relay needs no source check. Clear any old binding.
+			want4, want6, wantMask = nil, nil, nil
+		case ambiguous != nil:
+			return &ruleFailure{ie.RuleIDTypePDR, id, ambiguous}
+		}
+		if pdr.PdrInfo.AssignedIPv4.Equal(want4) && pdr.PdrInfo.AssignedIPv6.Equal(want6) && bytes.Equal(pdr.PdrInfo.AssignedIPv6Mask, wantMask) {
 			continue
 		}
-		pdr.PdrInfo.AssignedIPv4, pdr.PdrInfo.AssignedIPv6 = cloneIP(ip4), cloneIP(ip6)
-		pdr.PdrInfo.AssignedIPv6Mask = append(net.IPMask(nil), mask6...)
+		pdr.PdrInfo.AssignedIPv4, pdr.PdrInfo.AssignedIPv6 = cloneIP(want4), cloneIP(want6)
+		pdr.PdrInfo.AssignedIPv6Mask = append(net.IPMask(nil), wantMask...)
 		if err := applyPDR(pdr, conn.mapOperations); err != nil {
 			return &ruleFailure{ie.RuleIDTypePDR, id, err}
 		}

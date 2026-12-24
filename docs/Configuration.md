@@ -54,7 +54,9 @@ Rule map sizes are admission capacities, with extra physical slots described bel
 | `pfcp_replay_memory_mib` | `UPF_PFCP_REPLAY_MEMORY_MIB` | `--pfcp-replay-memory-mib` | `128` | 0 selects 128; 16–1024 MiB; subject to startup memory admission | Restart | defaultEnv.UPF_PFCP_REPLAY_MEMORY_MIB = 96 | Process-wide replay accounting budget. |
 | `pfcp_max_associations` | `UPF_PFCP_MAX_ASSOCIATIONS` | `--pfcp-max-associations` | `1024` | 0 selects 1024; 1–65536 per connection | Restart | env | Associations per PFCP connection. |
 | `heartbeat_failure_grace` | `UPF_HEARTBEAT_FAILURE_GRACE` | `--heartbeat-failure-grace` | `0` | 0–86400 seconds | Restart | env | Extra unreachable time before failed-peer session cleanup. |
-| `interface_name` | `UPF_INTERFACE_NAME` | `--iface` | `[]` | Interface-name list; names must resolve when attaching | REST section or restart | defaultEnv.UPF_INTERFACE_NAME = eth0 | Interfaces handling N3/N6 traffic; attach XDP to each. |
+| `interface_name` | `UPF_INTERFACE_NAME` | `--iface` | `[]` | Interface-name list; names must resolve when attaching | REST section or restart | defaultEnv.UPF_INTERFACE_NAME = eth0 | Attach XDP to each N3, N6 or N9 interface. Explicit roles constrain REST edits to the same set of names. |
+| `interface_roles` | `UPF_INTERFACE_ROLES` | `--interface-roles` | `{}` | Map each interface to a nonempty list of `n3`, `n6`, `n9` (up to 256 interfaces) | Restart | env | Empty enables all roles on every attached interface. Use a JSON object for environment and flag values. |
+| `protected_prefixes` | `UPF_PROTECTED_PREFIXES` | `--protected-prefixes` | `[]` | IPv4 and IPv6 network CIDRs, up to 4096 per family | Restart | env | Block decapsulated traffic to infrastructure networks. Use comma-separated values for environment and flags. |
 | `xdp_attach_mode` | `UPF_XDP_ATTACH_MODE` | `--attach` | `generic` | generic, native, offload; driver/kernel support required | REST section or restart | env | XDP attachment mode. |
 | `api_tls_cert_file` | `UPF_API_TLS_CERT_FILE` | `--api-tls-cert-file` | `""` | PEM file path; both TLS paths set together, or both empty | Restart | api.tls.existingSecret | Management HTTPS certificate chain. |
 | `api_tls_key_file` | `UPF_API_TLS_KEY_FILE` | `--api-tls-key-file` | `""` | PEM file path; both TLS paths set together, or both empty | Restart | api.tls.existingSecret | Management HTTPS private key. |
@@ -116,6 +118,48 @@ Rule map sizes are admission capacities, with extra physical slots described bel
 | `ip6_ra_support` | `UPF_IP6_RA_SUPPORT` | `--ip6ra` | `false` | Boolean | Restart | env | Enable or disable IPv6 Router Advertisement support |
 | `ip6_ra_prefix` | `UPF_IP6_RA_PREFIX` | `--ip6rapref` | `2a03:d000:29a0:509::/64` | IPv6 CIDR, validated even when RA is disabled | Restart | env | Subscriber IPv6 prefix |
 
+## Ingress policy
+
+Set both settings before attaching interfaces. The following example separates
+the access and data networks and shares the access link with N9.
+
+```yaml
+interface_name: [eth0, eth1]
+interface_roles:
+  eth0: [n3, n9]
+  eth1: [n6]
+protected_prefixes: [192.0.2.0/24, '2001:db8:3::/64']
+```
+
+Equivalent environment settings are `UPF_INTERFACE_NAME=eth0,eth1`,
+`UPF_INTERFACE_ROLES='{"eth0":["n3","n9"],"eth1":["n6"]}'` and
+`UPF_PROTECTED_PREFIXES=192.0.2.0/24,2001:db8:3::/64`. Specify every
+attached interface exactly once when using roles. Use distinct local N3 and
+N9 addresses on a combined link. An N9 link without the N3 role can distinguish
+Core ingress even if the addresses are shared.
+
+On an anchor UPF, include `n3` on the link facing the I-UPF. Access
+F-TEIDs use the anchor's N3 address even when the previous hop is an
+I-UPF. Use `[n3, n9]` if the same link also carries Core tunnels. When
+one UPF serves both roles, keep the data link at `[n6]`. Locally created
+tunnels can re-enter without granting tunnel access to the data network.
+
+For a Linux bond, configure the bond master in `interface_name` and
+`interface_roles`. Generic XDP sees the master index. Native XDP can see
+the receiving slave's index, so startup also assigns the bond's roles to
+its current members. The 256-index limit includes those members. Restart
+after a membership change to refresh the map. Bridge ports do not inherit
+roles from their master.
+
+Include all N3, N4, N9 and management networks that UEs must not reach.
+Use network addresses with host bits clear. Duplicate networks and IPv4-mapped
+IPv6 prefixes are invalid. No prefixes are inferred from the tunnel addresses.
+An IPv4 prefix does not cover IPv4-mapped IPv6 destinations. If N6 translates
+those destinations, enforce the corresponding restrictions at the translator.
+The [dataplane](dataplane.md#ingress-policy) also checks assigned UE sources
+automatically. GET configuration shows both policies. Restart to change these
+maps or to refresh a replaced interface's kernel index.
+
 ## PCC (predefined) rules
 
 PCC definitions can be loaded from a separate config file (default `./pcc.yaml`, override with `--pcc-config`). The path to the file is set with the `--pcc-config` flag; the loader accepts YAML or JSON and the PCC_ environment prefix. The file defines a list of rules under the `pcc_rules` key:
@@ -176,6 +220,8 @@ inventory. Set interfaces and addresses for the deployment before forwarding tra
 
 ```yaml
 interface_name: []
+interface_roles: {}
+protected_prefixes: []
 xdp_attach_mode: generic
 api_address: 127.0.0.1:8080
 api_token: ""
@@ -284,7 +330,7 @@ field listed in the Swagger schema; missing fields and JSON `null` return HTTP
 runtime or file change. A rejected candidate leaves the current configuration
 and selected configuration file unchanged.
 
-Use `[]` to remove all interfaces, GTP peers or PFCP remote nodes. Use `false`
+Use `[]` to remove all interfaces when roles are implicit, or to remove GTP peers or PFCP remote nodes. Use `false`
 to disable `logging_caller`, and an explicit `heartbeat_timeout: 0` to disable
 heartbeat probing. Omitting those fields does not disable them. The CLI sends
 complete sections, including empty lists and explicit zero values.

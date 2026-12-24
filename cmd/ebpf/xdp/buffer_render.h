@@ -3,8 +3,8 @@
 #pragma once
 
 // Private BPF_PROG_TEST_RUN renderer. The prefix has the buffer record's scalar
-// header; pdr_id carries the pinned current FAR slot on input, length carries
-// the resolved interface on output, and reserved carries the forwarding action.
+// header. On input pdr_id carries the pinned current FAR slot. The result
+// is published through buffer_rendered.
 // TS 29.244 V20.2.0 clause 5.2.4.2: buffered packets have already undergone
 // classification, QER policing and URR accounting. Native inner TTL/Hop Limit
 // was also processed before admission; only the resulting outer route remains.
@@ -43,20 +43,18 @@ int upf_buffer_render_func(struct xdp_md *xdp) {
     if (!far || !(far->action&FAR_BUFFER_RELEASE) || !binding || !input->cookie ||
         binding->session_id!=input->session_id || binding->cookie!=input->cookie ||
         binding->lane!=input->lane) return XDP_ABORTED;
-#ifdef BUFFER_CONTINUATION
     struct buffer_render_result *cached=buffer_current_result();
     if (!cached || __sync_val_compare_and_swap(&cached->status,0,1)!=0) return XDP_DROP;
-#endif
     int marking=input->marking;
     __u32 kind=input->kind;
     __u32 removal=input->outer_removal | ((__u32)input->outer_removal_present<<8) | ((__u32)input->extension_deletion<<16);
-    __u8 nr=input->nr,source=input->source_interface;
+    __u8 nr=input->nr,source=input->source_interface, mismatch=input->source_mismatch;
     __u32 key=0;
     struct upf_statistic *statistic=bpf_map_lookup_elem(&upf_ext_stat,&key);
     if (!statistic) { BUFFER_RETURN(xdp,XDP_ABORTED); }
     if (bpf_xdp_adjust_head(xdp,64)) { BUFFER_RETURN(xdp,XDP_ABORTED); }
     struct packet_context packet={.data=(void *)(long)xdp->data,.data_end=(void *)(long)xdp->data_end,.xdp_ctx=xdp,
-        .counters=&statistic->upf_counters,.n3_n6_counter=&statistic->upf_n3_n6_counter,.nr_flag=nr,.source_interface=source};
+        .counters=&statistic->upf_counters,.n3_n6_counter=&statistic->upf_n3_n6_counter,.nr_flag=nr,.source_interface=source,.source_mismatch=mismatch};
     int protocol=parse_ethernet(&packet);
     int action=XDP_ABORTED;
     __u32 output=0;
@@ -84,7 +82,6 @@ int upf_buffer_render_func(struct xdp_md *xdp) {
                (kind == 2 && protocol == ETH_P_IPV6 && parse_ip6(&packet) >= 0)) {
         action = send_to_gtp_tunnel(&packet,far,marking,&output);
     }
-#ifdef BUFFER_CONTINUATION
     if (action==UPF_DOWNLINK_IP4 || action==UPF_DOWNLINK_IP6) {
         bpf_tail_call(xdp,&jmp_table,4);
         return buffer_result_finish(xdp,XDP_ABORTED,0);
@@ -94,7 +91,7 @@ int upf_buffer_render_func(struct xdp_md *xdp) {
         return buffer_result_finish(xdp,action,0);
     }
     if (action==UPF_LOCAL_TUNNEL) {
-        bpf_tail_call(xdp,&jmp_table,packet.continuation);
+        continue_local_tunnel(xdp, packet.continuation);
         return buffer_result_finish(xdp,XDP_ABORTED,0);
     }
     if (action==UPF_BUFFER_PACKET) {
@@ -103,15 +100,6 @@ int upf_buffer_render_func(struct xdp_md *xdp) {
         return XDP_DROP;
     }
     return buffer_result_finish(xdp,action,output);
-#else
-    if (bpf_xdp_adjust_head(xdp,-64)) return XDP_ABORTED;
-    struct buffer_record *result=(void *)(long)xdp->data;
-    if ((char *)result+64>(char *)(long)xdp->data_end) return XDP_ABORTED;
-    __builtin_memset(result,0,64);
-    result->length=output;
-    result->reserved=action;
-    return XDP_PASS;
-#endif
 }
 
 #endif

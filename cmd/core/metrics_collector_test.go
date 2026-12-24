@@ -45,8 +45,8 @@ func TestDataplaneCollectorReadsEachMapOnce(t *testing.T) {
 	copy(values[0].XdpActions[:], []uint64{1, 2, 3, 4, 5})
 	copy(values[1].XdpActions[:], []uint64{10, 20, 30, 40, 50})
 	routes := &countingStatisticsMap{values: []ebpf.IpEntrypointRouteStat{
-		{FibLookupIp4Ok: 1, FibLookupIp4ErrorDrop: 2, FibLookupIp4ErrorPass: 3, FibLookupIp6Ok: 4, FibLookupIp6ErrorDrop: 5, FibLookupIp6ErrorPass: 6},
-		{FibLookupIp4Ok: 10, FibLookupIp6ErrorPass: 20},
+		{FibLookupIp4Ok: 1, FibLookupIp4ErrorDrop: 2, FibLookupIp4ErrorPass: 3, FibLookupIp6Ok: 4, FibLookupIp6ErrorDrop: 5, FibLookupIp6ErrorPass: 6, SpoofedSourceDrops: 1, ProtectedPrefixDrops: 2, InterfaceRoleDrops: 3},
+		{FibLookupIp4Ok: 10, FibLookupIp6ErrorPass: 20, SpoofedSourceDrops: 3, ProtectedPrefixDrops: 5, InterfaceRoleDrops: 7},
 	}}
 	collector := newDataplaneCollector(packets, routes)
 	registry := prometheus.NewPedanticRegistry()
@@ -100,6 +100,15 @@ upf_gtp_error_indications_suppressed_total 43
 # HELP upf_ecn_invalid_ce_drops_total Packets dropped for outer CE over a non-ECN-capable inner packet
 # TYPE upf_ecn_invalid_ce_drops_total counter
 upf_ecn_invalid_ce_drops_total 7
+# HELP upf_spoofed_source_drops_total Tunnel packets dropped for a source outside the assigned UE addresses
+# TYPE upf_spoofed_source_drops_total counter
+upf_spoofed_source_drops_total 4
+# HELP upf_protected_prefix_drops_total Decapsulated packets dropped for a protected destination
+# TYPE upf_protected_prefix_drops_total counter
+upf_protected_prefix_drops_total 7
+# HELP upf_interface_role_drops_total Local GTP-U packets dropped for an ingress role mismatch
+# TYPE upf_interface_role_drops_total counter
+upf_interface_role_drops_total 10
 `
 	for scrape := 1; scrape <= 2; scrape++ {
 		response := httptest.NewRecorder()

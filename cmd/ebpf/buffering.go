@@ -300,7 +300,7 @@ type BufferRecord struct {
 	QFIPresent                                                                      bool
 	PPI                                                                             uint8
 	Notify                                                                          bool
-	Downlink                                                                        bool
+	Downlink, SourceMismatch                                                        bool
 	Packet                                                                          []byte
 }
 
@@ -354,7 +354,7 @@ func parseBufferRecord(raw []byte) (BufferRecord, error) {
 	return BufferRecord{
 		SessionID: binary.LittleEndian.Uint64(raw), Cookie: binary.LittleEndian.Uint64(raw[8:]), Sequence: binary.LittleEndian.Uint64(raw[16:]), ReceivedNS: binary.LittleEndian.Uint64(raw[24:]),
 		Lane: binary.LittleEndian.Uint32(raw[32:]), PDRID: binary.LittleEndian.Uint32(raw[36:]), IngressIfindex: binary.LittleEndian.Uint32(raw[44:]), Marking: binary.LittleEndian.Uint16(raw[48:]),
-		Kind: raw[50], NR: raw[51], SourceInterface: raw[52], OuterRemoval: raw[53], OuterRemovalPresent: raw[54], ExtensionDeletion: raw[55], QFI: raw[56], QFIPresent: raw[57] != 0, PPI: raw[58], Notify: raw[59] != 0, Downlink: raw[60]&1 != 0,
+		Kind: raw[50], NR: raw[51], SourceInterface: raw[52], OuterRemoval: raw[53], OuterRemovalPresent: raw[54], ExtensionDeletion: raw[55], QFI: raw[56], QFIPresent: raw[57] != 0, PPI: raw[58], Notify: raw[59] != 0, Downlink: raw[60]&1 != 0, SourceMismatch: raw[61] != 0,
 		Packet: raw[64 : 64+length],
 	}, nil
 }

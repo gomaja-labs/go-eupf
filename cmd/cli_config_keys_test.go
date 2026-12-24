@@ -73,6 +73,8 @@ func TestConfigurationJSONKeysMatchServer(t *testing.T) {
 		}
 	}
 	wire, err := json.Marshal(config.UpfConfig{
+		InterfaceRoles:    map[string][]string{"access": {"n3", "n9"}, "data": {"n6"}},
+		ProtectedPrefixes: []string{"192.0.2.0/24", "2001:db8::/64"},
 		PfcpPeers: []config.PFCPPeerConfig{{
 			NodeID:    "smf.example",
 			Addresses: []string{"192.0.2.1"},
