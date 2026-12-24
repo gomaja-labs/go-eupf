@@ -711,7 +711,7 @@
               "type": "prometheus",
               "uid": "prometheus"
             },
-            "description": "The counts per sec of upf_pfcp_rx_errors number of received PFCP messages with cause code.\nrejeted session requests",
+            "description": "Rejected PFCP session requests per second by message and cause, from upf_pfcp_session_outcomes_total.",
             "fieldConfig": {
               "defaults": {
                 "color": {
@@ -808,10 +808,10 @@
                 },
                 "editorMode": "builder",
                 "exemplar": false,
-                "expr": "rate(sum by(cause_code, message_name) (upf_pfcp_rx_errors)[$__rate_interval:1s])",
+                "expr": "sum by(cause_code, message_name) (rate(upf_pfcp_session_outcomes_total{cause_code!=\"RequestAccepted\"}[$__rate_interval]))",
                 "hide": false,
                 "instant": false,
-                "legendFormat": "{{nname}}",
+                "legendFormat": "{{message_name}} {{cause_code}}",
                 "range": true,
                 "refId": "actual"
               }
@@ -947,7 +947,7 @@
               "type": "prometheus",
               "uid": "prometheus"
             },
-            "description": "upf_pfcp_rx_errors The total number of received PFCP messages with cause code\nThe total number of rejected session requests",
+            "description": "Rejected PFCP session requests by message and cause, from upf_pfcp_session_outcomes_total.",
             "fieldConfig": {
               "defaults": {
                 "color": {
@@ -1041,14 +1041,14 @@
                   "uid": "prometheus"
                 },
                 "editorMode": "builder",
-                "expr": "sum by(cause_code, message_name) (upf_pfcp_rx_errors)",
+                "expr": "sum by(cause_code, message_name) (upf_pfcp_session_outcomes_total{cause_code!=\"RequestAccepted\"})",
                 "hide": false,
                 "legendFormat": "__auto",
                 "range": true,
                 "refId": "actual"
               }
             ],
-            "title": "upf_pfcp_rx_errors The total number of received PFCP messages with cause code //Rejected requests total altogether",
+            "title": "Rejected PFCP session requests (upf_pfcp_session_outcomes_total)",
             "transformations": [],
             "type": "timeseries"
           },

@@ -67,12 +67,11 @@ COPY --from=builder /app/bin/ /app/bin/
 COPY --from=builder /app/cmd/docs/swagger.* /app/
 COPY --from=builder /app/cmd/ebpf/zeroentrypoint_bpf.o /app/
 COPY entrypoint.sh /app/bin/entrypoint.sh
-# Packet capture writes dumps/ from the image working directory (/). Give
-# root and the chart's GID access to the data directory.
+# The chart runs as UID 1000 and must own the private capture directory.
 RUN apk upgrade --no-cache \
     && mkdir /dumps \
-    && chown 0:1000 /dumps \
-    && chmod 770 /dumps \
+    && chown 1000:1000 /dumps \
+    && chmod 700 /dumps \
     && apk add --no-cache libcap \
     && setcap cap_net_admin,cap_net_raw,cap_sys_resource,cap_bpf,cap_perfmon=ep /app/bin/eupf \
     && apk del libcap

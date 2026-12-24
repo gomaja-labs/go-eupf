@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/gomaja-labs/go-eupf/cmd/core"
 	"github.com/gomaja-labs/go-eupf/cmd/core/tracing"
 )
 
@@ -73,7 +74,7 @@ func (h *ApiHandler) listTraces(c *gin.Context) {
 // StartTrace godoc
 //
 //	@Summary Start subscriber trace
-//	@Description Supply exactly one identifier (IMSI or MSISDN).
+//	@Description Supply exactly one identifier (IMSI or MSISDN). Each PFCP endpoint accepts up to 1024 active traces across both types. Repeating an active identifier is idempotent.
 //	@Tags Tracing
 //	@Produce json
 //	@Param imsi query string false "IMSI of subscriber"
@@ -81,7 +82,7 @@ func (h *ApiHandler) listTraces(c *gin.Context) {
 //	@Success 201 "Created"
 //	@Failure 400 {object} map[string]string
 //	@Failure 413 "Request body exceeds 64 KiB"
-//	@Failure 503 {object} map[string]string
+//	@Failure 503 {object} map[string]string "Trace capacity reached or service shutting down"
 //	@Router /subscriber_trace [post]
 func (h *ApiHandler) startTrace(c *gin.Context) {
 	q, ok := parseSelectors(c, "imsi", "msisdn")
@@ -95,14 +96,33 @@ func (h *ApiHandler) startTrace(c *gin.Context) {
 		return
 	}
 
+	// Serialize changes across endpoints. On capacity failure, roll back
+	// only the new traces so an idempotent retry preserves existing ones.
+	h.traceMu.Lock()
+	defer h.traceMu.Unlock()
+	var added []*core.PfcpConnection
 	for _, conn := range h.GetPFCPSrv() {
+		if conn.NeedSessionTrace(imsi, msisdn) {
+			continue
+		}
+		var err error
 		if imsi != "" {
-			_ = conn.EnableTracingByImsi(imsi)
+			err = conn.EnableTracingByImsi(imsi)
+		} else {
+			err = conn.EnableTracingByMsisdn(msisdn)
 		}
-
-		if msisdn != "" {
-			_ = conn.EnableTracingByMsisdn(msisdn)
+		if err != nil {
+			for _, prior := range added {
+				if imsi != "" {
+					_, _ = prior.DisableTracingByImsi(imsi)
+				} else {
+					_, _ = prior.DisableTracingByMsisdn(msisdn)
+				}
+			}
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "subscriber trace unavailable"})
+			return
 		}
+		added = append(added, conn)
 	}
 
 	c.Status(http.StatusCreated)
@@ -129,6 +149,8 @@ func (h *ApiHandler) stopTrace(c *gin.Context) {
 	}
 	imsi, msisdn := q.Get("imsi"), q.Get("msisdn")
 
+	h.traceMu.Lock()
+	defer h.traceMu.Unlock()
 	var subsList []tracing.TraceRecord
 	for _, conn := range h.GetPFCPSrv() {
 		if imsi != "" {

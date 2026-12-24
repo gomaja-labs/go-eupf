@@ -34,15 +34,50 @@ def wait_for_metric(name, expected):
 def set_buffering(peer, seid, hold):
     action = pfcp.IE_ApplyAction(BUFF=1) if hold else pfcp.IE_ApplyAction(FORW=1)
     rule = pfcp.IE_UpdateFAR(IE_list=[pfcp.IE_FAR_Id(id=1), action])
-    # First BUFF admission can wait for asynchronous verifier loading.
-    timeout = peer.sock.gettimeout()
-    try:
-        if hold:
-            peer.sock.settimeout(15)
+    # During startup Cause 75 is replayable. Use a fresh PFCP sequence on
+    # each retry so the first request after verification can be admitted.
+    deadline = time.monotonic() + 15
+    while True:
         response = peer.request(pfcp.PFCPSessionModificationRequest(IE_list=[rule]), seid)
-    finally:
-        peer.sock.settimeout(timeout)
+        if not hold or response[pfcp.IE_Cause].cause != 75:
+            break
+        assert time.monotonic() < deadline, "buffer forwarding did not become ready"
+        time.sleep(0.05)
     assert response[pfcp.IE_Cause].cause == 1
+
+
+def test_error_indication_budget_per_peer(server):
+    server(("--iface", "smoke-n6", "--restoration-period", "0"))
+    mac = Path("/sys/class/net/smoke-n6/address").read_text().strip()
+    ethernet = Ether(src="02:00:00:00:00:02", dst=mac)
+    inner = IP(src="198.18.0.10", dst="198.18.0.20") / UDP() / Raw(b"unknown tunnel")
+
+    def frame(address):
+        outer = IP(src=address, dst="127.0.0.1") / UDP(sport=2152, dport=2152)
+        return bytes(ethernet / outer / GTP_U_Header(gtp_type=255, teid=0x4567) / inner)
+
+    a, b = "192.0.2.21", "192.0.2.22"
+    burst, probe = frame(a), frame(b)
+    with socket.socket(socket.AF_PACKET, socket.SOCK_RAW) as sender, \
+            socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM) as receiver:
+        sender.bind(("smoke-dn", 0))
+        receiver.bind(("smoke-dn", 0x0800))
+        started = time.monotonic()
+        for _ in range(128):
+            sender.send(burst)
+        sender.send(probe)
+        assert time.monotonic() - started < 1.28
+        replies = 0
+        while True:
+            packet = receive_udp(receiver)
+            indication = bytes(packet[UDP].payload)
+            assert packet[UDP].dport == 2152 and indication[1] == 26
+            assert int.from_bytes(indication[13:17], "big") == 0x4567
+            if packet.dst == b:
+                break
+            assert packet.dst == a
+            replies += 1
+        assert 0 < replies < 128
 
 
 def tunnel_pdr(identifier, source, tunnel, prefix=None):

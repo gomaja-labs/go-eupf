@@ -88,7 +88,7 @@ Rule map sizes are admission capacities, with extra physical slots described bel
 | `far_map_size` | `UPF_FAR_MAP_SIZE` | `--farsize` | `0` | 0 derives from max_sessions; 1–2097152 | Restart | env | Committed live FAR limit; default twice max_sessions. |
 | `urr_map_size` | `UPF_URR_MAP_SIZE` | `--urrsize` | `0` | 0 derives from max_sessions; 1–2097152 | Restart | env | Committed live URR limit; default twice max_sessions. |
 | `pdr_map_size` | `UPF_PDR_MAP_SIZE` | `--pdrsize` | `0` | 0 derives from max_sessions; 1–2097152 | Restart | env | Capacity of each PDR key map; default twice max_sessions. |
-| `max_sessions` | `UPF_MAX_SESSIONS` | `--maxsessions` | `65535` | 1–1048576 | Restart | defaultEnv.UPF_MAX_SESSIONS = 1024 | Shared N4/Sxa/Sxb session-context admission limit, including retiring contexts. |
+| `max_sessions` | `UPF_MAX_SESSIONS` | `--maxsessions` | `65535` | 1–1048576 | Restart | defaultEnv.UPF_MAX_SESSIONS = 1024 | Shared N4/Sxa/Sxb session-context limit, including retiring contexts. Each association can admit up to the limit divided by the number of associations, rounded up. Existing sessions remain in place. |
 | `heartbeat_retries` | `UPF_HEARTBEAT_RETRIES` | `--hbretries` | `3` | 0–100 retransmissions | Restart | env | Heartbeat retransmissions before unreachable policy applies. |
 | `heartbeat_interval` | `UPF_HEARTBEAT_INTERVAL` | `--hbinterval` | `5` | 0 selects 5; 1–3600 seconds | Restart | env | Heartbeat probe interval; no overlapping probe for one peer. |
 | `heartbeat_timeout` | `UPF_HEARTBEAT_TIMEOUT` | `--hbtimeout` | `5` | 0 disables originated heartbeats; 1–3600 seconds | REST section or restart | env | Heartbeat T1. |

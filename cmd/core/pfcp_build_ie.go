@@ -11,7 +11,9 @@ import (
 // buildSessionReportUsageIEs builds the IEs for SendSessionReportUsage
 // (volume threshold report) without sending. Exposed for testability.
 func buildSessionReportUsageIEs(profile PfcpProfile, urrid, reportSeq uint32, uplink, downlink uint64, start, end time.Time) []*ie.IE {
-	usageReportIEs := append([]*ie.IE{
+	vendor := profile.UsageReportSessionReportVendorIEs()
+	usageReportIEs := make([]*ie.IE, 0, 6+len(vendor))
+	usageReportIEs = append(usageReportIEs,
 		ie.NewURRID(urrid),
 		profile.URSEQN(reportSeq),
 		ie.NewUsageReportTrigger(1<<1, 0, 0), //Volume Threshold
@@ -19,23 +21,11 @@ func buildSessionReportUsageIEs(profile PfcpProfile, urrid, reportSeq uint32, up
 		ie.NewStartTime(start),
 		ie.NewEndTime(end),
 		ie.NewVolumeMeasurement(0x7, uplink+downlink, uplink, downlink, 0, 0, 0),
-	}, profile.UsageReportSessionReportVendorIEs()...)
+	)
+	usageReportIEs = append(usageReportIEs, vendor...)
 	return []*ie.IE{
 		ie.NewReportType(ie.ReportTypeUSAR),
 		ie.NewUsageReportWithinSessionReportRequest(usageReportIEs...),
-	}
-}
-
-// buildSessionReportADCIEs builds the IEs for SendSessionReportADC
-// (ADC report) without sending. Exposed for testability.
-func buildSessionReportADCIEs(profile PfcpProfile, urrid, reportSeq uint32, sdfFilter string) []*ie.IE {
-	adcReportIEs := append([]*ie.IE{
-		ie.NewURRID(urrid),
-		profile.URSEQN(reportSeq),
-	}, profile.UsageReportADCVendorIEs(sdfFilter)...)
-	return []*ie.IE{
-		ie.NewReportType(ie.ReportTypeUSAR),
-		ie.NewUsageReportWithinSessionReportRequest(adcReportIEs...),
 	}
 }
 

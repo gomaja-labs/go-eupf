@@ -185,3 +185,25 @@ func TestPDRFenceMappingABI(t *testing.T) {
 		}
 	}
 }
+
+func TestGTPErrorBudgetLayout(t *testing.T) {
+	spec, err := LoadIpEntrypoint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := spec.Maps["gtp_error_budget"]
+	if m == nil || m.Type != cilium.LRUHash || m.MaxEntries != 4096 || m.KeySize != 17 || m.ValueSize != 8 {
+		t.Fatalf("expected a bounded per-address diagnostic budget, got %v", m)
+	}
+	checkBTFLayout(t, m.Name, m.Key, reflect.TypeOf(IpEntrypointGtpPeer{}))
+	total := spec.Maps["gtp_error_total"]
+	if total == nil || total.Type != cilium.Array || total.MaxEntries != 1 || total.KeySize != 4 || total.ValueSize != 8 {
+		t.Fatalf("expected one shared diagnostic deadline, got %v", total)
+	}
+}
+
+func TestQERMapTypeDiagnostic(t *testing.T) {
+	if _, err := ListQerMapContents(&cilium.Map{}); err == nil || !strings.Contains(err.Error(), "array") {
+		t.Fatalf("expected array map diagnostic, got %v", err)
+	}
+}

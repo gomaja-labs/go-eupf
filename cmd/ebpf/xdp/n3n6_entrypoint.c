@@ -298,39 +298,46 @@ static __always_inline const struct pdr* check_sdf_filters_ipv6(struct packet_co
     return select_pdr(ctx,session,&packet,ref);
 }
 
+// Verify inner classification independently of the outer IP family and
+// GTP diagnostic paths. Only scalar tuple fields cross the verifier boundary.
+__noinline int gtp_inner_tuple(struct xdp_md *xdp, __u32 offset, struct pdi_packet *packet) {
+    if (!packet) return -1;
+    char *data = (void *)(long)xdp->data;
+    const char *end = (void *)(long)xdp->data_end;
+    __u64 bounded = offset;
+    asm volatile("" : "+r"(bounded));
+    // Ethernet + longest IPv6 chain + UDP + bounded GTP header.
+    bounded &= 0xffff;
+    if (bounded > ETH_HLEN + 16424 + 8 + 16332) return -1;
+    char *payload = data + bounded;
+    if (payload + 1 > end) return -1;
+    struct packet_context inner = {.xdp_ctx=xdp, .data=payload, .data_end=end};
+    int protocol = guess_eth_protocol(payload);
+    if (protocol == ETH_P_IP_BE) {
+        int l4 = parse_ip4(&inner);
+        if (l4 < 0 || parse_l4(l4, &inner) < 0) return -1;
+        packet->source = inner.ip4->saddr;
+        packet->destination = inner.ip4->daddr;
+        packet->family = 1;
+        packet->protocol = l4;
+    } else if (protocol == ETH_P_IPV6_BE) {
+        int l4 = parse_ip6(&inner);
+        if (l4 < 0 || parse_l4(l4, &inner) < 0) return -1;
+        __builtin_memcpy(&packet->source, &inner.ip6->saddr, 16);
+        __builtin_memcpy(&packet->destination, &inner.ip6->daddr, 16);
+        packet->family = 2;
+        packet->protocol = l4;
+    } else return -1;
+    pdi_ports(&inner, packet);
+    return 0;
+}
+
 static __always_inline const struct pdr* check_sdf_filters_gtp(struct packet_context *ctx, struct pdr_info *session, __u32 ref) {
     const struct pdr *unfiltered = select_unfiltered_pdr(ctx, session);
     if (unfiltered) return unfiltered;
-    // Temporarily parse the inner tuple in the existing cursor. Keeping a
-    // second full context on the BPF stack would exceed the 512-byte bound
-    // when SDF matching calls its transport-specific subprogram.
-    struct iphdr *outer_ip = ctx->ip4;
-    struct ipv6hdr *outer_ip6 = ctx->ip6;
-    struct udphdr *outer_udp = ctx->udp;
-    char *payload = ctx->data;
-    const char *outer_end = ctx->ip_end;
-    const struct pdr *found = 0;
-    ctx->ip4=0; ctx->ip6=0; ctx->udp=0; ctx->ip_end=0;
-    ctx->source_port=0;ctx->destination_port=0;ctx->ports_present=0;
-    if (payload+1 > ctx->data_end) goto done;
-    int protocol = guess_eth_protocol(payload);
-    if (protocol == ETH_P_IP_BE) {
-        int l4 = parse_ip4(ctx);
-        if (l4 >= 0 && parse_l4(l4, ctx) >= 0) {
-            asm volatile("" ::: "memory");
-            found = check_sdf_filters_ipv4(ctx, session, ref);
-        }
-    } else if (protocol == ETH_P_IPV6_BE) {
-        int l4 = parse_ip6(ctx);
-        if (l4 >= 0 && parse_l4(l4, ctx) >= 0) {
-            asm volatile("" ::: "memory");
-            found = check_sdf_filters_ipv6(ctx, session, ref);
-        }
-    }
- done:
-    ctx->ip4=outer_ip; ctx->ip6=outer_ip6; ctx->udp=outer_udp;
-    ctx->data=payload;ctx->ip_end=outer_end;
-    return found;
+    struct pdi_packet packet = {.qfi=ctx->qfi, .qfi_present=ctx->qfi_present, .source_interface=ctx->source_interface};
+    if (gtp_inner_tuple(ctx->xdp_ctx, ctx->data - (char *)ctx->eth, &packet)) return 0;
+    return select_pdr(ctx, session, &packet, ref);
 }
 
 // TS 29.244 V20.2.0 clause 5.4.4: apply every QER in CP binding
@@ -1188,10 +1195,10 @@ int upf_ip_entrypoint_func(struct xdp_md *ctx) {
         .trace = 0};
 
     enum xdp_action action = process_packet(&context);
-    if (context.ip6 && (action == UPF_ERROR_INDICATION || action == UPF_SUPPORTED_EXTENSIONS))
+    if (context.ip6 && action == UPF_SUPPORTED_EXTENSIONS)
         action = XDP_DROP;
     if (action == UPF_ERROR_INDICATION)
-        action = reply_gtp_control(&context, GTPU_ERROR_INDICATION);
+        action = context.ip6 ? reply_gtp_error6(&context) : reply_gtp_control(&context, GTPU_ERROR_INDICATION);
     else if (action == UPF_ECHO_RESPONSE)
         action = reply_gtp_control(&context, GTPU_ECHO_RESPONSE);
     else if (action == UPF_SUPPORTED_EXTENSIONS)

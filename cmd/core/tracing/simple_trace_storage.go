@@ -1,8 +1,14 @@
 package tracing
 
 import (
+	"errors"
 	"sync"
 )
+
+// MaxTraceRecords bounds the combined identifier indexes of one endpoint.
+const MaxTraceRecords = 1024
+
+var ErrTraceCapacity = errors.New("subscriber trace capacity reached")
 
 type SimpleTraceRecordStorage struct {
 	subsImsi   map[string]*TraceRecord
@@ -58,6 +64,12 @@ func (ms *SimpleTraceRecordStorage) GetTraceRecordByMsisdn(msisdn string) (Trace
 func (ms *SimpleTraceRecordStorage) AddTraceRecordByImsi(imsi string) error {
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
+	if ms.subsImsi[imsi] != nil {
+		return nil
+	}
+	if len(ms.subsImsi)+len(ms.subsMsisdn) >= MaxTraceRecords {
+		return ErrTraceCapacity
+	}
 	ms.subsImsi[imsi] = NewTraceRecord(imsi, "", "")
 
 	return nil
@@ -66,6 +78,12 @@ func (ms *SimpleTraceRecordStorage) AddTraceRecordByImsi(imsi string) error {
 func (ms *SimpleTraceRecordStorage) AddTraceRecordByMsisdn(msisdn string) error {
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
+	if ms.subsMsisdn[msisdn] != nil {
+		return nil
+	}
+	if len(ms.subsImsi)+len(ms.subsMsisdn) >= MaxTraceRecords {
+		return ErrTraceCapacity
+	}
 	ms.subsMsisdn[msisdn] = NewTraceRecord("", msisdn, "")
 
 	return nil

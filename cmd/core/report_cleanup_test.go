@@ -30,7 +30,7 @@ func contextNotFoundUsageWindows(t *testing.T, deferByCapacity bool) {
 	session.CPFSEIDIPv4 = net.ParseIP("127.0.0.27")
 	session.NewUrr(9, 1, ebpf.UrrInfo{VolumeTrigger: true, VolumeThreshold: 10})
 	session.NewUrr(10, 2, ebpf.UrrInfo{VolumeTrigger: true, VolumeThreshold: 10})
-	assoc.Sessions[11] = session
+	conn.indexSession(assoc, session, 1)
 	before := counterValue(t, PfcpUndeliveredUsage)
 	conn.SendReports()
 	first, second := identityRead(t, cp), identityRead(t, cp)

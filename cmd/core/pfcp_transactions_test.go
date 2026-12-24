@@ -308,3 +308,51 @@ func TestCompletedSequenceCanCarryDifferentRequest(t *testing.T) {
 		t.Fatal("original retransmission lost its cached response after sequence reuse")
 	}
 }
+
+type countedRequest struct {
+	message.Message
+	lengths int
+}
+
+func (m *countedRequest) MarshalLen() int { m.lengths++; return m.Message.MarshalLen() }
+
+func TestRequestLengthAndDeadlineScale(t *testing.T) {
+	c := &PfcpConnection{requestTimeout: time.Hour, heartbeatTimeout: time.Second}
+	addr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8805}
+	for i := range 4096 {
+		var msg message.Message = message.NewAssociationUpdateRequest(0, ie.NewNodeIDFQDN("scale.example"))
+		if i == 2000 {
+			msg = message.NewHeartbeatRequest(0, ie.NewRecoveryTimeStamp(time.Now()))
+		}
+		req := &countedRequest{Message: msg}
+		if _, err := c.prepareRequest(req, addr, false, nil); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 && req.lengths != 1 {
+			t.Errorf("MarshalLen called %d times", req.lengths)
+		}
+	}
+	c.transport.deletePending(100)
+	c.serviceTransactions(time.Now().Add(time.Minute))
+	if len(c.transport.pending) != 4094 || len(c.transport.deadlines) != 4094 || c.transport.pending[2001] != nil {
+		t.Fatal("did not expire just the one due request")
+	}
+}
+
+func TestRetiringSessionReclaimsReportBeforeRetryDeadline(t *testing.T) {
+	c := &PfcpConnection{requestTimeout: time.Hour, maxOriginatedRequests: 1}
+	a := NewNodeAssociation("timer.example", "127.0.0.1")
+	c.NodeAssociations = map[string]*NodeAssociation{a.ID: a}
+	c.indexSession(a, NewSession(11, 77, "", "", false), 1)
+	addr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8805}
+	report := message.NewSessionReportRequest(77, 0, ie.NewReportType(ie.ReportTypeUSAR))
+	if _, err := c.prepareRequestContext(report, addr, false, nil, a.Addr, a, 11); err != nil {
+		t.Fatal(err)
+	}
+	pending := c.transport.pending[report.Sequence()]
+	c.forgetSession(a, 11)
+	c.serviceTransactions(time.Now())
+	if pending.completedOutcome != requestCanceled || len(c.transport.deadlines) != 0 || c.transport.pendingBytes != 0 {
+		t.Fatal("retired report occupied the request slot until its T1 deadline")
+	}
+}

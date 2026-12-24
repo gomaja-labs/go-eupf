@@ -3,6 +3,16 @@
 PFCP uses TS 29.244 V20.2.0. Each connection serializes association and session
 changes; REST and metrics readers take consistent snapshots. Heartbeat maintenance
 and retransmissions share the receive loop, with no goroutine per association.
+Each endpoint keeps originated requests in a sequence-number index and
+in a min-heap by retransmission deadline. Checking an idle queue takes constant
+time. Insertion, rescheduling and removal each take logarithmic time.
+
+Every five seconds, polling snapshots up to 64 threshold-enabled URRs at a time
+and reads `urr_map` outside the PFCP state lock. Before admitting a report the
+poller rechecks the association, committed session revision, rule lifetime,
+counter slot and report sequence. Failed reads of current rules increment
+`upf_pfcp_urr_read_failures_total`. Reports include Usage Report Trigger
+(TS 29.244 V20.2.0 Tables 7.5.5.2-1, 7.5.7.2-1 and 7.5.8.3-1).
 
 The following startup options use the listed YAML key. The environment name is
 `UPF_` followed by the uppercase key, and the CLI flag replaces underscores with
@@ -124,6 +134,15 @@ A Linux/amd64 Go 1.27.4 heap probe retaining 120000 80-byte replies measured
 Large replies consume the memory bound sooner. Reproduce the heap measurement
 with `EUPF_REPLAY_HEAP=/tmp/replay.heap go test ./cmd/core -run
 TestReplayOutcomeHeapProfile -count=1 -v`. The budgets do not multiply when Sxa/Sxb are enabled. The chart uses a 512 MiB memory limit and one CPU, with a 500m CPU request. The startup memory floor is `2 * replay budget + B + 32 KiB * max_sessions + 3 * (16 MiB + R) originated payloads and retained usage + 32 MiB transient headroom + H + K + W`, with `B = max(64 MiB, observed loaded cgroup charge + growing-map reserve)`. `R = max(16 MiB, 2048 * (urr_map_size + 128))` bytes reserves detached final usage per endpoint. Empty kernel metadata maps and the fixed ring contribute to `B`; their later growth is reserved separately in `K`. `max_sessions` is a process-wide admission limit shared by N4, Sxa and Sxb. Active contexts, empty contexts after rule removal, and invalidated contexts awaiting cleanup count toward it. Each slot remains reserved until both the transaction and deferred rule reclamation succeed; a failed deletion retains its slot, while a safely rolled-back establishment returns it. At the limit every new establishment receives Cause 75. A RESTI resource held by another live or retiring session returns Cause 73 with the Failed PDR ID; Cause 86 is reserved for addresses unavailable to every session. The per-session reserve rounds the measured live state to 16 KiB and reserves it twice for GC and replacement. A Linux/amd64 Go 1.27.4 synthetic Open5GS-shaped fixture (four PDRs, three FARs, two QERs and two URRs per session, each with a CP-provisioned 24-hour inactivity timer) retained 12,660 bytes/session at 8,192 sessions with real eBPF maps and their Go publication mirrors, including the URR measurement-window timestamps and excluding replay outcomes. This measurement uses two explicit garbage collections with replay outcomes cleared. These are retained Go-heap observations, not process RSS, compiler memory, or a packet-buffer budget. Different rule populations and forwarding load need separate sizing.
+
+An association may exceed its equal share while more than `ceil(max_sessions / 8)`
+slots are free. The last eighth is reserved for peers using fewer than
+`ceil(max_sessions / associated peers)` slots. With 1,024 slots and 1,024 peers,
+one peer can take 896 slots and 128 other peers can each take one. A sole
+association can use the full limit. Retained Setup preserves usage, and retiring
+contexts still count. Changes to the peer count affect future admissions without
+evicting existing sessions. Both the reserve and the process limit return
+Cause 75 (TS 29.244 V20.2.0 Table 8.2.1-1).
 
 The chart selects 96 MiB replay, 4096 packet slots and a four-packet per-session ceiling. Its minimum floor is 484.96875 MiB before a larger measured baseline raises it. Let `P = buffer_packets`, `N = max_sessions`, `F = far_map_size` (derived as `2*N`), and `U = urr_map_size` (derived as `2*N`). Let `V = F + min(F, 128)` and `J = U + min(U, 128)` count the nonzero physical FAR and URR versions, including replacement headroom. All terms below are bytes:
 
@@ -483,9 +502,11 @@ only before hand-over. See [data-plane ordering](dataplane.md#buffered-packet-ha
 
 After the API listener is ready, a background loader prepares and installs buffering
 control, admission, rendering, TC/veth and output sockets. Readiness does not wait
-for it. PFCP never loads or verifies a program; a BUFF request arriving during
-initialization waits for the remaining work and logs its wait duration once.
-Later requests use the prepared output immediately. Initialization failure is final
+for it. PFCP samples readiness before taking the state lock. During startup,
+an Establishment or Modification requesting BUFF receives Cause 75 (No
+resources available, TS 29.244 V20.2.0 Table 8.2.1-1) immediately. Other PFCP
+traffic continues. Retry with a new sequence number after initialization,
+since the original sequence replays the rejection. Initialization failure is final
 for the process: it is logged at error level and every later BUFF admission returns
 Cause 77 (System failure), before publishing buffering state. BAR-only metadata
 remains usable when its controller loaded successfully but forwarding failed.

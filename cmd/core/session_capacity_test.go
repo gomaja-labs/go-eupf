@@ -335,3 +335,22 @@ func TestSessionReleaseRequiresTransactionAndReclamation(t *testing.T) {
 }
 
 func (*sessionFailureTransaction) CheckRuleCapacity(ebpf.RuleCounts) (uint8, error) { return 0, nil }
+
+func TestAssociationShareAcrossEndpoints(t *testing.T) {
+	pipelineQuiet(t)
+	first := sessionLimitConnection(t, 4, nil, nil)
+	second := sessionLimitConnection(t, 4, first.ResourceManager, first.mapOperations)
+	a, b := transactionPeer(t), transactionPeer(t)
+	identitySetup(t, first, a, "one.example")
+	identitySetup(t, second, b, "two.example")
+	for i, want := range []uint8{1, 1, 1, 75} {
+		if got := pipelineCause(t, sessionLimitExchange(t, first, a, sessionLimitRequest("one.example", uint32(i+2), 1))); got != want {
+			t.Errorf("request %d cause %d, want %d", i, got, want)
+		}
+	}
+	for i, want := range []uint8{1, 75} {
+		if got := pipelineCause(t, sessionLimitExchange(t, second, b, sessionLimitRequest("two.example", uint32(i+2), 1))); got != want {
+			t.Errorf("second peer request %d cause %d, want %d", i, got, want)
+		}
+	}
+}

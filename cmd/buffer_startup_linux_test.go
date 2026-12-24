@@ -30,7 +30,7 @@ func (p *startupPlane) BeginRuleTransaction(id uint64) (ebpf.RuleTransaction, er
 	return tx, err
 }
 
-func TestBufferStartupBindFailureUnblocksEarlyBUFF(t *testing.T) {
+func TestBufferStartupRejectsEarlyBUFFBeforeBindFailure(t *testing.T) {
 	busy, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -41,6 +41,8 @@ func TestBufferStartupBindFailureUnblocksEarlyBUFF(t *testing.T) {
 	plane.SetPdrMapSize(8)
 	plane.SetFarMapSize(8)
 	plane.SetQerMapSize(8)
+	plane.SetUrrMapSize(8)
+	plane.SetBufferCapacity(64, 64)
 	if err := plane.Load(); err != nil {
 		t.Fatal(err)
 	}
@@ -86,18 +88,27 @@ func TestBufferStartupBindFailureUnblocksEarlyBUFF(t *testing.T) {
 	}()
 	select {
 	case <-plane.entered:
+		t.Fatal("unprepared BUFF entered the rule transaction")
 	case <-handled:
-		t.Fatal("BUFF request returned without entering the rule transaction")
 	case <-time.After(time.Second):
-		t.Fatal("BUFF request did not reach the rule transaction")
+		t.Fatal("BUFF waited for readiness")
 	}
-	select {
-	case <-handled:
-		t.Fatal("BUFF request did not wait for readiness")
-	case <-time.After(20 * time.Millisecond):
+	if err := cp.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
 	}
-	// Match startup ordering. Collecting failure channels can itself wait
-	// for the state lock held by the unprepared BUFF request.
+	buf := make([]byte, 1500)
+	n, _, err := cp.ReadFromUDP(buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := message.ParseSessionEstablishmentResponse(buf[:n])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cause, err := response.Cause.Cause(); err != nil || cause != ie.CauseNoResourcesAvailable {
+		t.Fatalf("early BUFF cause %d: %v", cause, err)
+	}
+	// Collecting failure channels still needs the PFCP state lock.
 	ctx := t.Context()
 	httpErrors := make(chan error, 1)
 	go func() { httpErrors <- runAPI(ctx, api, buffers) }()
@@ -114,11 +125,6 @@ func TestBufferStartupBindFailureUnblocksEarlyBUFF(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("API bind failure deadlocked behind BUFF admission")
-	}
-	select {
-	case <-handled:
-	case <-time.After(time.Second):
-		t.Fatal("BUFF admission did not wake up")
 	}
 	if conn.GetSessionCount() != 0 {
 		t.Fatal("BUFF session published after failed startup")

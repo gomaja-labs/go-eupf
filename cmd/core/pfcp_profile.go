@@ -81,13 +81,6 @@ type PfcpProfile interface {
 	// HuaweiProfile returns Huawei enterprise IEs (enterprise-id 2011);
 	// DefaultProfile returns nil.
 	UsageReportSessionReportVendorIEs() []*ie.IE
-
-	// UsageReportADCVendorIEs returns vendor-specific IEs for
-	// SendSessionReportADC, or nil. sdfFilter is passed for the
-	// conditional 36017 IE.
-	// HuaweiProfile returns Huawei enterprise IEs (enterprise-id 2011);
-	// DefaultProfile returns nil.
-	UsageReportADCVendorIEs(sdfFilter string) []*ie.IE
 }
 
 // DefaultProfile implements the standard 3GPP PFCP dialect using the go-pfcp
@@ -169,10 +162,6 @@ func (DefaultProfile) UsageReportDeletionVendorIEs() []*ie.IE {
 }
 
 func (DefaultProfile) UsageReportSessionReportVendorIEs() []*ie.IE {
-	return nil
-}
-
-func (DefaultProfile) UsageReportADCVendorIEs(sdfFilter string) []*ie.IE {
 	return nil
 }
 
@@ -333,34 +322,6 @@ func (h HuaweiProfile) UsageReportSessionReportVendorIEs() []*ie.IE {
 	}
 }
 
-func (h HuaweiProfile) UsageReportADCVendorIEs(sdfFilter string) []*ie.IE {
-	ies := []*ie.IE{
-		// CHOICE
-		// urr-type
-		//    enterprise-id: ---- 0x7db(2011)
-		//    urr-level-type: ---- charging(1)
-		//    urr-function-type: ---- charging(3)
-		//    urr-charging-type: ---- onlinepgw(6)
-		ie.NewVendorSpecificIE(34000, 2011, []byte{0x01, 0x03, 0x06}),
-		// CHOICE
-		// bearer-sequence
-		//    enterprise-id: ---- 0x7db(2011)
-		//    bearer-sequence-value: ---- 0x1(1)
-		ie.NewVendorSpecificIE(32843, 2011, []byte{1}),
-		// CHOICE
-		// ???
-		ie.NewVendorSpecificIE(36001, 2011, []byte{0x04}),
-	}
-	if len(sdfFilter) > 0 {
-		// "ff2f00003e7065726d697420696e20362066726f6d203130302e38392e322e312f333220343531323820746f2031302e3136392e32302e3137382f33322031303635300001ff0040000001000000054101010000000000000000000000000000000000"
-		unknownValue := []byte{0xff, 0x2f, 00, 00, (byte)(len(sdfFilter))}
-		unknownValue = append(unknownValue, []byte(sdfFilter)...)
-		unknownValue = append(unknownValue, []byte{0x0, 0x1, 0xff, 0x0, 0x40, 0x0, 0x0, 0x1, 0x0, 0x0, 0x0, 0x5, 0x41, 0x1, 0x1, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0}...)
-		ies = append(ies, ie.NewVendorSpecificIE(36017, 2011, unknownValue))
-	}
-	return ies
-}
-
 // validateLocalNodeID rejects configuration that cannot identify this node in a response.
 // TS 29.244 V20.2.0 clause 8.2.38 and Tables 7.4.4.2/4/6-1.
 func validateLocalNodeID(profile PfcpProfile, nodeID string) error {
@@ -372,4 +333,32 @@ func validateLocalNodeID(profile PfcpProfile, nodeID string) error {
 		return fmt.Errorf("local PFCP Node ID: %w", err)
 	}
 	return nil
+}
+
+// Classify only the normalized fields. Re-decoding the original group could
+// restore a QFI discarded for this reference point.
+func (views *ruleViews) classifyQFI(typ ie.IEType, field *ie.IE, other []*ie.IE, profile PfcpProfile) ParsedQFI {
+	if field != nil {
+		// TS 29.244 V20.2.0 §5.6.3. An explicit removal takes precedence
+		// over a vendor extension in the same update.
+		if typ == ie.UpdateQER && isNullIE(field) {
+			return ParsedQFI{Kind: QFIClear}
+		}
+		if value, err := cachedRuleView(views, field, (*ie.IE).QFI); err == nil {
+			return ParsedQFI{Value: value, Kind: QFIStandard}
+		}
+		return ParsedQFI{}
+	}
+	if len(other) > 0 {
+		if vendor, ok := profile.(interface{ extensionQFI([]*ie.IE) (uint8, bool) }); ok {
+			if value, ok := vendor.extensionQFI(other); ok {
+				return ParsedQFI{Value: value, Kind: QFIVendorQCI}
+			}
+			return ParsedQFI{}
+		}
+		// Give other profiles only the extensions. Re-reading the original
+		// rule would restore a QFI discarded on Sxb.
+		return profile.ParseQFI(ie.NewGroupedIE(typ, other...))
+	}
+	return ParsedQFI{}
 }

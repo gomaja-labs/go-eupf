@@ -108,15 +108,7 @@ type admittedRequest struct {
 	peer     *net.UDPAddr
 	socket   *net.UDPConn
 	trace    bool
-	finished chan<- time.Time
-}
-
-// Suspend T1 until the first write finishes. The buffered handoff lets a
-// canceled sender return without reacquiring either PFCP lock.
-func (req *pendingRequest) admitReleaseWrite() *admittedRequest {
-	finished := make(chan time.Time, 1)
-	req.initialWrite = finished
-	return &admittedRequest{req.wire, req.typ, req.peer, req.socket, req.trace, finished}
+	finished func(time.Time)
 }
 
 func (conn *PfcpConnection) sendAdmitted(requests []admittedRequest) error {
@@ -124,10 +116,10 @@ func (conn *PfcpConnection) sendAdmitted(requests []admittedRequest) error {
 	for _, request := range requests {
 		if err := conn.sendEncodedAtSocket(request.wire, request.typ, request.peer, request.trace, request.socket); err != nil {
 			result = errors.Join(result, err)
-			log.Warn().Err(err).Str("peer", request.peer.String()).Msg("Send association release indication; reliable delivery retains it")
+			log.Warn().Err(err).Str("peer", request.peer.String()).Msg("Send admitted PFCP request failed, retaining it for retry")
 		}
 		if request.finished != nil {
-			request.finished <- time.Now()
+			request.finished(time.Now())
 		}
 	}
 	return result
@@ -190,7 +182,7 @@ func (conn *PfcpConnection) prepareReleaseUnderLocks(assoc *NodeAssociation, now
 	pending.releasePeriod = period
 	assoc.releaseDeadline = time.Time{}
 	assoc.releaseRequestSent = true
-	return pending.admitReleaseWrite(), nil
+	return conn.transport.suspendRelease(pending), nil
 }
 
 func (assoc *NodeAssociation) releasing() bool {
@@ -342,6 +334,7 @@ func (conn *PfcpConnection) finishAssociationCleanupLocked(assoc *NodeAssociatio
 	for id := range assoc.Sessions {
 		conn.forgetSession(assoc, id)
 	}
+	conn.ResourceManager.UnregisterSessionPeer(assoc.sessionShare)
 	conn.indexAssociation(assoc, -1)
 	for key, current := range conn.NodeAssociations {
 		if current == assoc {

@@ -174,9 +174,12 @@ after the startup `restoration_period`; suppressed indications are counted in
 `upf_gtp_error_indications_suppressed_total` (TS 23.527 V20.0.0 clause 4.3.2);
 zero TEIDs are silently discarded (clause 7.3.1). Diagnostic replies target UDP
 2152; Echo Response returns to the request source port (clauses 4.4.2.2, 4.4.2.4
-and 4.4.2.5). Error Indications and Supported
-Extension Headers Notifications share a global 100 responses/second budget to
-bound reflection. Echo Responses are not policed by this budget.
+and 4.4.2.5). Error Indications and IPv4 Supported Extension Headers
+Notifications share two limits across all CPUs. A 4,096-entry LRU hash enforces
+at least 10 ms between replies to the same outer source, keyed by IP family
+and full address. A separate global budget allows a burst of 100 replies and
+refills at 1,000 replies per second across IPv4 and IPv6. Eviction resets
+only the per-source deadline. Echo Responses are exempt from both limits.
 
 Received End Markers for unknown contexts are consumed. An intermediate UPF
 selects a known End Marker by ingress interface and, when present, QFI. A
@@ -349,8 +352,9 @@ The URR subset measures volume after QoS, requires a positive total-volume
 threshold for VOLTH, and sends final reports on URR removal/session deletion. Duration,
 event, packet, quota, periodic, linked, application and other unimplemented
 measurement controls are rejected. Below-threshold octets remain unreported
-until a report is triggered; the threshold is disarmed after a report until
-updated. Removing the last PDR association reports non-null usage and retains a reset
+until a report is triggered. A VOLTH report starts another window with
+the same threshold. Delivery failure restores the unreported octets
+(TS 29.244 V20.2.0 §§5.2.2.3.1 and 6.3.5.2). Removing the last PDR association reports non-null usage and retains a reset
 URR. Reattaching a PDR resumes measurement from zero. Sequence numbers start
 at zero independently for each URR. Reports
 include total, uplink and downlink octets; packet timestamps are omitted because
@@ -438,8 +442,9 @@ is re-encapsulated with the destination tunnel's QFI. UP-to-CP FARs use ordinary
 GTP-U forwarding. N3 and N9 support IPv4 and optionally IPv6 for G-PDUs
 and End Markers. Configure both local IPv6 addresses to enable IPv6 outer
 headers. A dual-family CHOOSE offer selects IPv4 unless Outer Header Removal
-specifies IPv6. GTP-U path management and generated Error Indications remain
-IPv4-only. Inner IPv4 and IPv6 are independent of the tunnel family.
+specifies IPv6. Generated Error Indications use the triggering outer IP
+family and include the corresponding local address (TS 29.281 V19.2.0 §7.3.1).
+GTP-U path management remains IPv4-only. Inner IPv4 and IPv6 are independent of the tunnel family.
 
 CP-function packets use the Source Interface and retained FAR Destination
 Interface to choose UL versus DL, consistently for QoS, usage and SDF endpoint
@@ -455,6 +460,9 @@ transport load distribution without retaining arbitrary ingress source ports
 port handling is unchanged.
 
 ## Buffered packet hand-over
+
+During background verification, a BUFF request immediately receives PFCP
+Cause 75. Retry with a new sequence number once forwarding is ready.
 
 A BUFF-to-FORW transition retains a BUFF-class release version while packets are
 pending. Every retained packet of a FAR is handed to its continuation in arrival

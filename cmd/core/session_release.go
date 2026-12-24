@@ -76,11 +76,9 @@ func (conn *PfcpConnection) beginLocalSessionReleaseLocked(assoc *NodeAssociatio
 	// An earlier report owns its admitted octets until its terminal outcome.
 	// Wait for those outcomes before the last PSDBU; merge only failed windows.
 	conn.transport.mu.Lock()
-	for _, request := range conn.transport.pending {
-		if request.typ == message.MsgTypeSessionReportRequest && request.binding == binding {
-			request.localRelease = release
-			release.waiting++
-		}
+	for _, request := range conn.transport.reports[binding] {
+		request.localRelease = release
+		release.waiting++
 	}
 	conn.transport.mu.Unlock()
 	retained := conn.reportRetries[:0]

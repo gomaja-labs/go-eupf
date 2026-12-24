@@ -3,6 +3,8 @@
 
 package core
 
+import "container/list"
+
 // A binding identifies one UP session across Setup retention and committed
 // session revisions. stateMu owns both pointers, retirement and the SEID index.
 // Workers crossing an unlock must resolve the binding again after locking.
@@ -10,6 +12,7 @@ type sessionBinding struct {
 	association *NodeAssociation
 	session     *Session
 	retired     bool
+	thresholds  []*list.Element
 }
 
 func (b *sessionBinding) current() *Session {
@@ -79,6 +82,7 @@ func (conn *PfcpConnection) moveSessionLocked(from, target *NodeAssociation, sei
 		conn.indexSessionAddresses(target, session, 1)
 		return
 	}
+	conn.unindexThresholds(b)
 	b.retired = true
 	conn.watchSessionActivity(from, session, -1)
 	conn.retireSessionBuffersLocked(session)

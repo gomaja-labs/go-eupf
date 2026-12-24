@@ -198,7 +198,7 @@ func (conn *PfcpConnection) completeDeferredResponse(response *sessionResponse, 
 		}
 		conn.stateMu.Unlock()
 		if valid {
-			UpfMessageRxLatency.WithLabelValues(name).Observe(time.Since(started).Seconds())
+			observeProcessing(name, started, response.Message)
 			if err := conn.sendResponse(ctx, response.wire, response.MessageType(), trace); err != nil {
 				log.Warn().Err(err).Msg("Send fenced PFCP association response")
 			}
@@ -240,7 +240,7 @@ func (conn *PfcpConnection) completeDeferredResponse(response *sessionResponse, 
 		response.usage.delivery.recordLoss("deferred response invalidated")
 		return
 	}
-	UpfMessageRxLatency.WithLabelValues(name).Observe(time.Since(started).Seconds())
+	observeProcessing(name, started, response.Message)
 	if sendErr := conn.sendResponse(ctx, wire, response.MessageType(), trace); sendErr != nil {
 		log.Warn().Err(sendErr).Msg("Send final PFCP usage response")
 	}

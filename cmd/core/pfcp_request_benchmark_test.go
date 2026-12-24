@@ -230,3 +230,77 @@ func requestBenchmarkProfiles(b *testing.B, name string) func() {
 	b.Cleanup(finish)
 	return finish
 }
+
+// BenchmarkUsagePolling measures a full pass over 10k sessions with 1%
+// threshold-enabled URRs. Use the same mmap counter path as the service.
+func BenchmarkUsagePolling(b *testing.B) {
+	plane := ebpf.NewBpfObjects()
+	if err := ebpf.IncreaseResourceLimits(); err != nil {
+		b.Fatal(err)
+	}
+	if err := plane.ResizeAllMaps(8, 8, 8, 10001); err != nil {
+		b.Fatal(err)
+	}
+	if err := plane.Load(); err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() {
+		if err := plane.Close(); err != nil {
+			b.Error(err)
+		}
+	})
+	a := NewNodeAssociation("bench.example", "127.0.0.1")
+	c := &PfcpConnection{NodeAssociations: map[string]*NodeAssociation{a.ID: a}, mapOperations: plane}
+	for id := uint64(1); id <= 10000; id++ {
+		s := NewSession(id, id, "", "", false)
+		s.NewUrr(1, uint32(id), ebpf.UrrInfo{VolumeTrigger: id%100 == 0, VolumeThreshold: 1024})
+		c.indexSession(a, s, 1)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		c.SendReports()
+	}
+}
+
+func BenchmarkPendingDeadlines(b *testing.B) {
+	for _, count := range []int{1, 4096} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			c := &PfcpConnection{requestTimeout: time.Hour}
+			addr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8805}
+			for range count {
+				if _, err := c.prepareRequest(message.NewAssociationUpdateRequest(0, ie.NewNodeIDFQDN("bench.example")), addr, false, nil); err != nil {
+					b.Fatal(err)
+				}
+			}
+			now := time.Now()
+			b.ReportAllocs()
+			for b.Loop() {
+				c.serviceTransactions(now)
+			}
+		})
+	}
+}
+
+func BenchmarkPFCPRuleViews(b *testing.B) {
+	req := message.NewSessionModificationRequest(1, 1,
+		ie.NewCreateQER(ie.NewQERID(1), ie.NewGateStatus(0, 0), ie.NewMBR(1000, 2000), ie.NewQFI(9)),
+		ie.NewCreateURR(ie.NewURRID(1), ie.NewMeasurementMethod(false, true, false), ie.NewReportingTriggers(2, 0, 0), ie.NewVolumeThreshold(1, 1000, 0, 0)))
+	session := NewSession(1, 1, "", "", false)
+	b.ReportAllocs()
+	for b.Loop() {
+		v, failure := normalizeRequest(req, N4PFCPKeyName, DefaultProfile{})
+		if failure != nil {
+			b.Fatal(failure)
+		}
+		if err := validateSessionRuleIDs(session, &v.views, req.CreateQER, req.CreateURR); err != nil {
+			b.Fatal(err)
+		}
+		var q ebpf.QerInfo
+		var u ebpf.UrrInfo
+		v.views.updateQer(&q, req.CreateQER[0], v.profile)
+		v.views.updateUrr(&u, req.CreateURR[0])
+		if q.Qfi != 9 || u.VolumeThreshold != 1000 {
+			b.Fatal("missing rule fields")
+		}
+	}
+}

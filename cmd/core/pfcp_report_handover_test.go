@@ -15,7 +15,7 @@ import (
 // TS 29.244 V20.2.0 table 7.5.4.1-1 and clause 6.3.5.3: failure
 // at a superseded CP F-SEID says nothing about the current session context.
 func TestFailedReportFollowsCurrentCPFSEID(t *testing.T) {
-	for _, origin := range []string{"usage", "adc", "dldr", "queued", "threshold"} {
+	for _, origin := range []string{"usage", "dldr", "queued", "threshold"} {
 		for _, order := range []string{"change_first", "answer_first"} {
 			for _, failure := range []string{"context_not_found", "rejected", "timeout"} {
 				for _, changeMode := range []string{"seid", "address", "both"} {
@@ -30,13 +30,11 @@ func TestFailedReportFollowsCurrentCPFSEID(t *testing.T) {
 						s := NewSession(11, 77, "001010000000017", "", false)
 						s.CPFSEIDIPv4 = net.ParseIP("127.0.0.25")
 						s.NewUrr(9, 1, ebpf.UrrInfo{VolumeTrigger: true, VolumeThreshold: 10})
-						assoc.Sessions[11] = s
+						conn.indexSession(assoc, s, 1)
 						conn.requestTimeout = time.Millisecond
 						switch origin {
 						case "usage":
 							SendSessionReportUsage(conn, 11, 0, assoc.ID, 9, 0, 20, 0, time.Now(), false)
-						case "adc":
-							SendSessionReportADC(conn, 11, 0, assoc.ID, 9, 0, "permit out ip from any to any", false)
 						case "dldr":
 							SendDownlinkNotificationReport(conn, 11, 0, assoc.ID, 1, false)
 						case "queued":
@@ -121,7 +119,7 @@ func TestFailedReportUsageSurvivesCounterSlotSwap(t *testing.T) {
 			s := NewSession(11, 77, "", "", false)
 			s.CPFSEIDIPv4 = net.ParseIP("127.0.0.25")
 			s.NewUrr(9, 1, ebpf.UrrInfo{VolumeTrigger: true, VolumeThreshold: 10})
-			assoc.Sessions[11] = s
+			conn.indexSession(assoc, s, 1)
 			conn.SendReports()
 			report := identityRead(t, cp)
 			if recreate {
@@ -161,7 +159,7 @@ func TestFailedUsageReportSurvivesLastPDRDissociation(t *testing.T) {
 	urr.windowStart = oldStart
 	s.URRs[9] = urr
 	s.PDRs[1] = SPDRInfo{PdrID: 1, URRIDs: []uint32{9}, PdrInfo: ebpf.PdrInfo{UrrIDs: []uint32{1}}}
-	assoc.Sessions[11] = s
+	conn.indexSession(assoc, s, 1)
 	conn.SendReports()
 	report := identityRead(t, cp)
 	urr = s.URRs[9]
@@ -213,7 +211,7 @@ func TestAssociationRetentionPreservesPendingUsageDebt(t *testing.T) {
 	s := NewSession(11, 77, "", "", false)
 	s.CPFSEIDIPv4 = net.ParseIP("127.0.0.26")
 	s.NewUrr(9, 1, ebpf.UrrInfo{VolumeTrigger: true, VolumeThreshold: 10})
-	conn.associationByID("retention.example").Sessions[11] = s
+	conn.indexSession(conn.associationByID("retention.example"), s, 1)
 	conn.SendReports()
 	first := identityRead(t, entity).(*message.SessionReportRequest)
 	conn.Handle(protocolWire(t, message.NewAssociationSetupRequest(900, ie.NewNodeIDFQDN("retention.example"), ie.NewRecoveryTimeStamp(time.Now()), ie.NewPFCPSessionRetentionInformation())), cp.LocalAddr().(*net.UDPAddr))

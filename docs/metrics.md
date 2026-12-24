@@ -8,19 +8,22 @@ The wildcard value `:9090` listens on all interfaces.
 
 ## PFCP message metrics
 
-This set of metrics describes how many requests of each type has been processed with outcome specified.
-
-**Note:** `upf_pfcp_rx` and `upf_pfcp_rx_errors` have different implementation and counted at different points, we will drop one or another after evaluation, or implement a different counters altogether.
+`upf_pfcp_session_outcomes_total` counts each original Establishment, Modification
+or Deletion response once by final cause. For a failure rate, exclude `cause_code="RequestAccepted"`
+from the numerator. Cached replays contribute no additional outcome or processing time.
 
 Metric Name         | Description                                                | Labels
 ------------------- | ---------------------------------------------------------- | ----------------------------
 upf_pfcp_rx         | The total number of received PFCP messages                 | `message_name`
 upf_pfcp_tx         | The total number of transmitted PFCP messages              | `message_name`
-upf_pfcp_rx_errors  | The total number of received PFCP messages with cause code | `message_name`, `cause_code`
+upf_pfcp_session_outcomes_total | Accepted and rejected PFCP session requests by final cause | `message_name`, `cause_code`
 upf_pfcp_datagram_parse_errors_total | Datagrams with parse errors, counted once even when several frames fail | `reason` (`budget` or `malformed`)
 upf_pfcp_discarded_ies_total | Semantically incorrect optional request IEs discarded under TS 29.244 V20.2.0 §7.6.8 | `ie_type` (decimal)
 upf_pfcp_inapplicable_ies_total | Request IEs discarded because they do not apply to the receiving reference point (§7.6.9) | `ie_type` (decimal)
-upf_pfcp_rx_duration_seconds | PFCP processing duration in seconds (summary)      | `message_type`
+upf_pfcp_rx_duration_seconds | Processing time through response preparation, observed once at send including deferred final usage (summary) | `message_type`
+upf_pfcp_final_usage_wait_seconds | Time waiting for final usage counters after rule retirement (histogram). This time is included in processing duration. | `message_type`
+upf_pfcp_urr_read_failures_total | Failed polling reads of still-active volume threshold counters. A failed read leaves the measurement window open. | None
+upf_pcap_drops_total | Packets skipped when the 1,024-packet capture queue is full. PFCP processing continues while the disk writer catches up. | None
 
 Both IE counters count each discarded occurrence. Each warning reports the
 count for one IE type in the request. Replaying a cached response leaves the

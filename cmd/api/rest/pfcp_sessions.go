@@ -13,7 +13,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/gomaja-labs/go-eupf/cmd/core"
-	"github.com/rs/zerolog/log"
 )
 
 // DeletePfcpSessions godoc
@@ -38,7 +37,6 @@ func (h *ApiHandler) deletePfcpSessions(c *gin.Context) {
 		return
 	}
 	if len(query) != 1 {
-		log.Warn().Msg("Ambiguous session deletion query")
 		c.JSON(http.StatusBadRequest, gin.H{"error": "ambiguous query parameter"})
 		return
 	}
@@ -61,7 +59,6 @@ func (h *ApiHandler) deletePfcpSessions(c *gin.Context) {
 			}
 		}
 
-		log.Warn().Msg("Session ID not found")
 		c.JSON(http.StatusNotFound, gin.H{"error": "can't release session by id"})
 		return
 	}
@@ -82,7 +79,6 @@ func (h *ApiHandler) deletePfcpSessions(c *gin.Context) {
 		}
 	}
 
-	log.Warn().Msgf("can't release session")
 	c.JSON(http.StatusNotFound, gin.H{"error": "can't release session"})
 }
 

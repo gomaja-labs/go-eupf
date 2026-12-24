@@ -50,7 +50,7 @@ func (conn *PfcpConnection) prepareEnhancedUnderLocks(assoc *NodeAssociation, pr
 		assoc.releaseDeadline = time.Time{}
 		assoc.enhancedRelease = enhancedWaiting
 	}
-	return pending.admitReleaseWrite(), nil
+	return conn.transport.suspendRelease(pending), nil
 }
 
 func (conn *PfcpConnection) serviceEnhancedAssociationLocked(assoc *NodeAssociation, now time.Time) []admittedRequest {

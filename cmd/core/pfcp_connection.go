@@ -5,6 +5,7 @@
 package core
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -69,6 +70,8 @@ type PfcpConnection struct {
 	// transport.mu -> socketMu, and before the shared packet registry lock.
 	// Grace notifications must not take any of these locks.
 	stateMu               sync.RWMutex
+	pollMu                sync.Mutex
+	thresholds            list.List // thresholdRule entries, owned by stateMu
 	socketGeneration      uint64
 	peerBindings          map[string][]netip.Prefix
 	transport             transportState
@@ -326,6 +329,9 @@ func (connection *PfcpConnection) updateEndpoint(pfcpAddress, pfcpNodeId string,
 			connection.completeRequestLocked(req, requestResult{outcome: requestCanceled, err: net.ErrClosed})
 		}
 		clear(connection.transport.pending)
+		connection.transport.reports = nil
+		connection.transport.deadlines = nil
+		connection.transport.takeWrites()
 		connection.transport.clearResponses()
 		connection.transport.pendingBytes = 0
 		connection.transport.mu.Unlock()
@@ -536,9 +542,9 @@ func (connection *PfcpConnection) SendAssociationReleaseRequestContext(ctx conte
 		err := connection.sendEncodedContext(ctx, req.wire, req.typ, req.peer, req.trace, req.socket)
 		interrupted := err != nil && ctx.Err() != nil
 		if interrupted {
-			req.finished <- time.Time{}
+			req.finished(time.Time{})
 		} else {
-			req.finished <- time.Now()
+			req.finished(time.Now())
 		}
 		if err != nil && !interrupted {
 			log.Warn().Err(err).Msg("Send release indication failed, reliable delivery retains it")
@@ -638,6 +644,9 @@ func (connection *PfcpConnection) Close() {
 			connection.completeRequestLocked(req, requestResult{outcome: requestCanceled, err: net.ErrClosed})
 		}
 		clear(connection.transport.pending)
+		connection.transport.reports = nil
+		connection.transport.deadlines = nil
+		connection.transport.takeWrites()
 		connection.transport.clearResponses()
 		connection.transport.pendingBytes = 0
 		connection.transport.mu.Unlock()
@@ -932,76 +941,6 @@ func (connection *PfcpConnection) ReleaseResources(seID uint64) {
 	}
 }
 
-func (connection *PfcpConnection) SendReports() {
-	connection.stateMu.Lock()
-	type admittedReport struct {
-		wire   []byte
-		peer   *net.UDPAddr
-		socket *net.UDPConn
-		trace  bool
-	}
-	var admitted []admittedReport
-	defer func() {
-		connection.stateMu.Unlock()
-		for _, r := range admitted {
-			if err := connection.sendEncodedAtSocket(r.wire, message.MsgTypeSessionReportRequest, r.peer, r.trace, r.socket); err != nil {
-				log.Warn().Err(err).Msg("Send admitted usage report; reliable delivery retains it")
-			}
-		}
-	}()
-
-	for _, association := range connection.NodeAssociations {
-		if association.cleaning {
-			continue
-		}
-		for seid, session := range association.Sessions {
-			for urrid, urr := range session.URRs {
-
-				newReport, err := connection.mapOperations.GetUrr(urr.GlobalId)
-				if err != nil {
-					continue
-				}
-
-				uplink := newReport.UplinkVolume - urr.UrrInfo.UplinkVolume + urr.UnreportedUplink
-				downlink := newReport.DownlinkVolume - urr.UrrInfo.DownlinkVolume + urr.UnreportedDownlink
-
-				// TS 29.244 V20.2.0 clause 5.2.2.3.1: every VOLTH report
-				// starts another window using the provisioned threshold. Failed
-				// delivery restores the admitted octets (clause 6.3.5.2).
-				if urr.UrrInfo.VolumeTrigger && urr.UrrInfo.VolumeThreshold > 0 && uplink+downlink >= urr.UrrInfo.VolumeThreshold {
-					end := time.Now()
-					report := message.NewSessionReportRequest(session.RemoteSEID, 0, buildSessionReportUsageIEs(connection.profile, urrid, urr.ReportSeqNumber, uplink, downlink, urr.measurementStart(), end)...)
-					peer := session.reportPeer(connection)
-					if peer == nil {
-						continue
-					}
-					socket := connection.socket()
-					entity := association.sessionEntities[seid]
-					if entity == "" {
-						entity = association.Addr
-					}
-					wire, err := connection.prepareRequestContext(report, peer, session.IsSessionTraced(), socket, entity, association, seid)
-					if err != nil {
-						log.Warn().Err(err).Uint64("session", seid).Uint32("urr", urrid).Msg("Retain unreported usage until report admission succeeds")
-						continue
-					}
-					connection.bindReportUsageLocked(report, association, seid)
-					urr.UnreportedUplink, urr.UnreportedDownlink = 0, 0
-					urr.windowStart, urr.unreportedStart = end, time.Time{}
-					admitted = append(admitted, admittedReport{wire, peer, socket, session.IsSessionTraced()})
-					urr.ReportSeqNumber++
-					urr.UrrInfo.UplinkVolume = newReport.UplinkVolume
-					urr.UrrInfo.DownlinkVolume = newReport.DownlinkVolume
-					session.URRs[urrid] = urr
-				}
-
-			}
-
-		}
-
-	}
-}
-
 // SDF events are diagnostics. Unsupported application/start-of-traffic URRs
 // are rejected when provisioned; a tuple match must not fabricate Usage Reports.
 func (connection *PfcpConnection) handleSDFNotification(notification ebpf.SdfFlowNotification) {
@@ -1168,21 +1107,6 @@ func SendSessionReportUsage(conn *PfcpConnection, seid uint64, sequenceID uint32
 	start time.Time,
 	traced bool) {
 	additionalIEs := buildSessionReportUsageIEs(conn.profile, urrid, reportSeq, uplink, downlink, start, time.Now())
-
-	sessionReport := message.NewSessionReportRequest(seid, sequenceID, additionalIEs...)
-	log.Debug().Msgf("Sent Session Report Request to: %s", associationAddr)
-	if err := conn.sendAssociationRequest(sessionReport, associationAddr, traced, seid); err != nil {
-		log.Info().Err(err).Msg("Failed to send Session Report Request")
-	}
-
-}
-
-func SendSessionReportADC(conn *PfcpConnection, seid uint64, sequenceID uint32, associationAddr string,
-	urrid uint32,
-	reportSeq uint32,
-	sdfFilter string,
-	traced bool) {
-	additionalIEs := buildSessionReportADCIEs(conn.profile, urrid, reportSeq, sdfFilter)
 
 	sessionReport := message.NewSessionReportRequest(seid, sequenceID, additionalIEs...)
 	log.Debug().Msgf("Sent Session Report Request to: %s", associationAddr)
