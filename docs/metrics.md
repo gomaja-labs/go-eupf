@@ -51,6 +51,40 @@ terminates the tunnel. A GTP-U relay skips the two inner IP checks.
 | `upf_protected_prefix_drops_total` | `protected_prefix_drops` | Decapsulated destination in a protected IPv4 or IPv6 network |
 | `upf_interface_role_drops_total` | `interface_role_drops` | Local GTP-U on an interface without the corresponding tunnel role |
 
+## Policing and tunnel output
+
+The first four counters are sums across CPUs, also available at
+`GET /route_stats`. Each counts one outcome per event, independent of how
+many IP fragments the kernel eventually sends.
+
+| Prometheus counter | REST field | Counted event |
+| --- | --- | --- |
+| `upf_policer_rate_drops_total` | `policer_rate_drops` | A QER has insufficient credit for this packet. |
+| `upf_policer_contention_drops_total` | `policer_contention_drops` | All four attempts to update an otherwise eligible credit window lost a compare-and-swap race. |
+| `upf_tunnel_slow_path_total` | `tunnel_slow_path` | A live downlink encapsulation or N9 relay entered the output queue on `FRAG_NEEDED` or `NO_NEIGH`. |
+| `upf_tunnel_queue_drops_total` | `tunnel_queue_drops` | A producer hit its rate or frame limit, failed to copy, or found the shared ring full. |
+| `upf_tunnel_worker_errors_total` | — | A userspace queue read, render or send failed. |
+| `upf_tunnel_fragment_evictions_total` | — | A new key displaced the oldest incomplete outer datagram in a full reassembly table. Expired entries do not count. |
+
+A closed gate increments neither policer counter. A credit failure on a
+retry counts once as a rate drop. The shared five-millisecond budget and
+the four-attempt limit are unchanged (TS 29.244 V20.2.0 §§5.4.4, 8.2.8).
+
+XDP actions describe what happened to the original frame. Mirrored outer
+fragments return `XDP_PASS`. After copying an identifiable G-PDU head, XDP
+sets its host-side UDP Length to 1. Linux counts the completed host copy
+in `UdpInErrors` or `Udp6InErrors` even when the worker delivers the G-PDU.
+Queueing live tunnel output returns `XDP_DROP`. Reassembled packets traverse
+the classifier once and contribute their own actions. Fragment expiry,
+overlap and eviction happen after enqueue and are outside the queue counter.
+Buffered release sends synchronously and bypasses the live output queue.
+
+The [MTU policy](dataplane.md#outer-gtp-u-fragments-and-mtu) allows the
+tunnel source to fragment either outer IP family, irrespective of inner DF.
+A queued datagram can wait for ARP or IPv6 neighbour discovery. No inner
+ICMP MTU error is synthesized. The handoff count measures acceptance by the
+queue and cannot establish delivery or neighbour reachability.
+
 ## Packet metrics
 
 Various packet counters with `packet_type` label.

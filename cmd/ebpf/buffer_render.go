@@ -39,17 +39,40 @@ func (b *BpfObjects) RenderBufferedPacket(record BufferRecord, far uint32) (Rend
 	}
 	if errors.Is(err, cilium.ErrKeyNotExist) {
 		saved.IngressIfindex = record.IngressIfindex
-		saved.Reserved = uint64(record.PDRID)
+		saved.PDRID = record.PDRID
 		if err := collection.Maps["buffer_rendered"].Update(key, &saved, cilium.UpdateNoExist); err != nil {
 			return RenderedBuffer{}, err
 		}
 	}
+	return runRenderer(collection, "upf_buffer_render_func", key, record.IngressIfindex, bufferRenderInput(record, far))
+}
+
+// RenderReassembledPacket starts at classification, before PDR, QER or URR
+// processing (TS 29.244 V20.2.0 §§5.2.1, 5.4.4, 5.4.13). Use the same
+// private dispatcher and shared maps as a local tunnel continuation, without
+// granting a local role. Cookie zero can never identify a buffered packet.
+func (b *BpfObjects) RenderReassembledPacket(ingress uint32, frame []byte) (RenderedBuffer, error) {
+	b.renderMutex.Lock()
+	defer b.renderMutex.Unlock()
+	if b.renderClosed || b.renderCollection == nil || ingress == 0 || len(frame) < 14 || len(frame) > ReassemblyFrameSize {
+		return RenderedBuffer{}, errors.New("invalid reassembly request")
+	}
+	key := renderKey{}
+	results := b.renderCollection.Maps["buffer_rendered"]
+	if err := results.Put(key, &renderResult{IngressIfindex: ingress}); err != nil {
+		return RenderedBuffer{}, err
+	}
+	packet, err := runRenderer(b.renderCollection, "upf_ip_entrypoint_func", key, ingress, frame)
+	return packet, errors.Join(err, results.Delete(key))
+}
+
+func runRenderer(collection *cilium.Collection, program string, key renderKey, ingress uint32, data []byte) (RenderedBuffer, error) {
+	var saved renderResult
 	if err := collection.Maps["buffer_current"].Put(uint32(0), key); err != nil {
 		return RenderedBuffer{}, err
 	}
-	data := bufferRenderInput(record, far)
-	inputContext := struct{ Data, DataEnd, DataMeta, IngressIfindex, RxQueueIndex, EgressIfindex uint32 }{DataEnd: uint32(len(data)), IngressIfindex: record.IngressIfindex}
-	_, runErr := collection.Programs["upf_buffer_render_func"].Run(&cilium.RunOptions{Data: data, Context: &inputContext, Repeat: 1})
+	inputContext := struct{ Data, DataEnd, DataMeta, IngressIfindex, RxQueueIndex, EgressIfindex uint32 }{DataEnd: uint32(len(data)), IngressIfindex: ingress}
+	_, runErr := collection.Programs[program].Run(&cilium.RunOptions{Data: data, Context: &inputContext, Repeat: 1})
 	if err := collection.Maps["buffer_rendered"].Lookup(key, &saved); err != nil {
 		return RenderedBuffer{}, errors.Join(runErr, err)
 	}

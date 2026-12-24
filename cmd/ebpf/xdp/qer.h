@@ -5,6 +5,7 @@
 #include <bpf/bpf_helpers.h>
 #include <linux/bpf.h>
 
+#include "xdp/statistics.h"
 #include "xdp/sizing.h"
 #include "xdp/rate_math.h"
 
@@ -70,6 +71,18 @@ __u64 qer_credit_finish(__u64 start, __u64 now, __u64 tx_time) {
     return base+tx_time;
 }
 
+// TS 29.244 V20.2.0 §§5.4.4, 8.2.8. No credit and an exhausted
+// compare-and-swap budget are independent reasons for dropping a packet.
+static __always_inline int policer_drop(int contention) {
+    __u32 zero = 0;
+    struct route_stat *stats = bpf_map_lookup_elem(&upf_route_stat, &zero);
+    if (stats) {
+        if (contention) stats->policer_contention_drops++;
+        else stats->policer_rate_drops++;
+    }
+    return XDP_DROP;
+}
+
 enum xdp_action limit_rate_sliding_window(const __u64 packet_size, volatile __u64 *windows_start, const __u64 rate) {
     if (!windows_start || packet_size>65575) return XDP_DROP;
     if (!rate) return XDP_PASS;
@@ -80,8 +93,8 @@ enum xdp_action limit_rate_sliding_window(const __u64 packet_size, volatile __u6
     for (int i=0;i<4;i++) {
         __u64 start=*windows_start;
         __u64 finish=qer_credit_finish(start,now,tx_time);
-        if (!finish) return XDP_DROP;
+        if (!finish) return policer_drop(0);
         if (__sync_val_compare_and_swap(windows_start,start,finish)==start) return XDP_PASS;
     }
-    return XDP_DROP;
+    return policer_drop(1);
 }

@@ -40,24 +40,32 @@ static __always_inline int parse_ethernet(struct packet_context *ctx) {
 /* 0x3FFF mask to check for fragment offset field */
 #define IP_FRAGMENTED 65343
 
-static __always_inline int parse_ip4(struct packet_context *ctx) {
+static __always_inline int parse_ip4_mode(struct packet_context *ctx, int outer) {
     struct iphdr *ip4 = (struct iphdr *)ctx->data;
     if ((const char *)(ip4 + 1) > ctx->data_end)
         return -1;
 
     // RFC 791 section 3.1: IHL, total length and fragment offsets delimit L4.
-    // Fragments stay intact for kernel reassembly; never classify fragment data.
+    // The outer dispatcher handles fragments separately. Never classify fragment data.
     __u32 ihl = ip4->ihl * 4;
     __u32 total = bounded_wire_length(ip4->tot_len);
     if (ip4->version != 4 || ihl < sizeof(*ip4) || total < ihl ||
         (const char *)ip4 + ihl > ctx->data_end ||
-        (const char *)ip4 + total > ctx->data_end ||
-        (ip4->frag_off & bpf_htons(0x3fff)))
+        (const char *)ip4 + total > ctx->data_end)
         return -1;
+    if (ip4->frag_off & bpf_htons(0x3fff)) {
+        if (!outer) return -1;
+        ctx->fragmented = 1;
+        ctx->nonfirst_fragment = !!(ip4->frag_off & bpf_htons(0x1fff));
+    }
     ctx->ip_end = (const char *)ip4 + total;
     ctx->data += ihl;
     ctx->ip4 = ip4;
     return ip4->protocol;
+}
+
+static __always_inline int parse_ip4(struct packet_context *ctx) {
+    return parse_ip4_mode(ctx, 0);
 }
 
 struct ipv6_metadata {
@@ -70,7 +78,7 @@ struct ipv6_metadata {
 
 // Verify the bounded walker separately from policy selection. Only scalar
 // offsets and flags cross this boundary; no packet pointer escapes it.
-int walk_ipv6_headers(struct xdp_md *xdp, __u32 ip_offset, struct ipv6_metadata *meta) {
+int walk_ipv6_headers(struct xdp_md *xdp, __u32 ip_offset, struct ipv6_metadata *meta, int tunnel) {
     const char *end=(const void *)(long)xdp->data_end;
     char *base=(void *)(long)xdp->data;
     if (!meta || ip_offset>32767) return -1;
@@ -106,6 +114,15 @@ int walk_ipv6_headers(struct xdp_md *xdp, __u32 ip_offset, struct ipv6_metadata 
             saw_fragment=1;
             __u16 bits=bpf_ntohs(*(__be16 *)(cursor+2));
             __u16 offset=bits & 0xfff8;
+            // RFC 8200 §4.5, Errata 5945, RFC 6946 §4. Only the
+            // initial fragment can locate UDP beyond further extensions.
+            if (tunnel && offset) {
+                meta->fragmented=1;
+                meta->nonfirst_fragment=1;
+                meta->offset=cursor+8-(char *)ip6;
+                meta->protocol=following;
+                return 0;
+            }
             // RFC 6733 section 4.3.1: offset-one fragments are discarded.
             if (offset==8) return -2;
             meta->fragmented=(offset!=0 || (bits&1));
@@ -131,13 +148,13 @@ int walk_ipv6_headers(struct xdp_md *xdp, __u32 ip_offset, struct ipv6_metadata 
     meta->offset=cursor-(char *)ip6;meta->protocol=next;return 0;
 }
 
-static __always_inline int parse_ip6(struct packet_context *ctx) {
+static __always_inline int parse_ip6_mode(struct packet_context *ctx, int tunnel) {
     struct ipv6hdr *ip6=(void *)ctx->data;
     if ((const char *)(ip6+1)>ctx->data_end) return -1;
     struct ipv6_metadata meta={0};
     __u64 offset=ctx->data-(char *)(long)ctx->xdp_ctx->data;
     if (offset>32767) return -1;
-    int result=walk_ipv6_headers(ctx->xdp_ctx,offset,&meta);
+    int result=walk_ipv6_headers(ctx->xdp_ctx,offset,&meta,tunnel);
     if (result<0) return result;
     // Bound every scalar exported by the independently verified walker.
     __u64 length=meta.offset & 0x7fff;
@@ -153,6 +170,10 @@ static __always_inline int parse_ip6(struct packet_context *ctx) {
     ctx->nonfirst_fragment=meta.nonfirst_fragment;
     ctx->ports_present=0;
     return meta.protocol;
+}
+
+static __always_inline int parse_ip6(struct packet_context *ctx) {
+    return parse_ip6_mode(ctx, 0);
 }
 
 static __always_inline int parse_udp(struct packet_context *ctx) {

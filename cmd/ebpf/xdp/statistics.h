@@ -47,3 +47,26 @@ struct
 } upf_ext_stat SEC(".maps");
 
 
+struct route_stat {
+    __u64 fib_lookup_ip4_ok;
+    __u64 fib_lookup_ip4_error_drop;
+    __u64 fib_lookup_ip4_error_pass;
+    __u64 fib_lookup_ip6_ok;
+    __u64 fib_lookup_ip6_error_drop;
+    __u64 fib_lookup_ip6_error_pass;
+    __u64 spoofed_source_drops;
+    __u64 protected_prefix_drops;
+    __u64 interface_role_drops;
+    __u64 policer_rate_drops;
+    __u64 policer_contention_drops;
+    __u64 tunnel_slow_path;
+    __u64 tunnel_queue_drops;
+};
+
+struct
+{
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __type(key, __u32);
+    __type(value, struct route_stat);
+    __uint(max_entries, 1);
+} upf_route_stat SEC(".maps");

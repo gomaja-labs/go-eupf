@@ -19,7 +19,7 @@ static __noinline void buffer_restore_reply(struct packet_context *packet) {
     if (!current || current->session_id!=key->session_id) return;
     for (int i=0;i<PDR_LIST_SIZE;i++) {
         if (i>=current->count) break;
-        if (current->entries[i].pdr_id==saved->reserved) {
+        if (current->entries[i].pdr_id==saved->pdr_id) {
             packet->return_pdr=&current->entries[i].return_pdr;
             packet->return_nr_flag=current->entries[i].return_nr_flag;
             return;

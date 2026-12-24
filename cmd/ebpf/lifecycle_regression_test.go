@@ -253,6 +253,10 @@ func TestLowRateAdmitsOnePacket(t *testing.T) {
 	if action != 1 {
 		t.Error("low MBR admitted a second packet before its transmission interval")
 	}
+	stats := (&UpfXdpActionStatistic{BpfObjects: b}).GetUpfRouteStat()
+	if stats.PolicerRateDrops != 1 || stats.PolicerContentionDrops != 0 {
+		t.Errorf("wrong policer drop reason: %+v", stats)
+	}
 }
 
 func TestFailedRuleCreationReturnsID(t *testing.T) {

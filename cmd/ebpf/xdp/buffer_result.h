@@ -5,7 +5,8 @@
 #ifdef BUFFER_CONTINUATION
 #include <linux/pkt_cls.h>
 
-#define BUFFER_OUTPUT_SIZE (BUFFER_FRAME_SIZE+64)
+// ReassemblyFrameSize plus the largest generated tunnel header.
+#define BUFFER_OUTPUT_SIZE (3328+64)
 struct buffer_render_key {
     __u64 session_id,cookie,sequence;
     __u32 lane,reserved;
@@ -13,8 +14,8 @@ struct buffer_render_key {
 struct buffer_render_result {
     __u64 status;
     __u32 action,ifindex,ingress_ifindex,length;
-    __u64 reserved;
-    __u8 packet[BUFFER_OUTPUT_SIZE];
+    __u32 pdr_id,tunnel_output;
+    __u8 frame[BUFFER_OUTPUT_SIZE];
 };
 struct {
     __uint(type,BPF_MAP_TYPE_HASH);
@@ -62,7 +63,7 @@ static __noinline int buffer_result_finish(struct xdp_md *ctx, int action, __u32
     __u32 length=raw;
     asm volatile("" : "+r"(length));length &= 0xfff;
     if (length<14 || length>BUFFER_OUTPUT_SIZE) { result->action=XDP_ABORTED;result->status=2;return XDP_DROP; }
-    if (bpf_probe_read_kernel(result->packet,length,(void *)(long)ctx->data)) result->action=XDP_ABORTED;
+    if (bpf_probe_read_kernel(result->frame,length,(void *)(long)ctx->data)) result->action=XDP_ABORTED;
     else result->length=length;
     result->status=2;
     return XDP_PASS;

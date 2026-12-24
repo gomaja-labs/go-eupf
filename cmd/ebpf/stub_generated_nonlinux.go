@@ -14,6 +14,10 @@ type IpEntrypointIpv4PrefixKey struct {
 }
 
 type IpEntrypointObjects struct {
+	TunnelBudgets             *ebpf.Map
+	TunnelEvents              *ebpf.Map
+	TunnelScratch             *ebpf.Map
+	TunnelWorkerEnabled       *ebpf.Variable
 	InterfaceRoles            *ebpf.Map
 	ProtectedIp4              *ebpf.Map
 	ProtectedIp6              *ebpf.Map
@@ -192,20 +196,35 @@ type IpEntrypointUrrInfo struct {
 }
 
 type IpEntrypointUpfStatistic struct {
-	XdpActions  [16]uint64
-	UpfCounters UpfCounters
+	UpfCounters    UpfCounters
+	UpfN3N6Counter struct{ RxN3, TxN3, RxN6, TxN6 uint64 }
+	XdpActions     [8]uint64
+}
+
+type IpEntrypointTunnelBudget struct {
+	Second uint64
+	Count  uint32
+	_      [4]byte
+}
+type IpEntrypointTunnelRecord struct {
+	Ingress, Kind, Length, Egress uint32
+	Frame                         [9216]uint8
 }
 
 type IpEntrypointRouteStat struct {
-	FibLookupIp4Ok        uint64
-	FibLookupIp4ErrorDrop uint64
-	FibLookupIp4ErrorPass uint64
-	FibLookupIp6Ok        uint64
-	FibLookupIp6ErrorDrop uint64
-	FibLookupIp6ErrorPass uint64
-	SpoofedSourceDrops    uint64
-	ProtectedPrefixDrops  uint64
-	InterfaceRoleDrops    uint64
+	FibLookupIp4Ok         uint64
+	FibLookupIp4ErrorDrop  uint64
+	FibLookupIp4ErrorPass  uint64
+	FibLookupIp6Ok         uint64
+	FibLookupIp6ErrorDrop  uint64
+	FibLookupIp6ErrorPass  uint64
+	SpoofedSourceDrops     uint64
+	ProtectedPrefixDrops   uint64
+	InterfaceRoleDrops     uint64
+	PolicerRateDrops       uint64
+	PolicerContentionDrops uint64
+	TunnelSlowPath         uint64
+	TunnelQueueDrops       uint64
 }
 
 func LoadIpEntrypoint() (*ebpf.CollectionSpec, error) {

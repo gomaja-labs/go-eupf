@@ -45,8 +45,8 @@ func TestDataplaneCollectorReadsEachMapOnce(t *testing.T) {
 	copy(values[0].XdpActions[:], []uint64{1, 2, 3, 4, 5})
 	copy(values[1].XdpActions[:], []uint64{10, 20, 30, 40, 50})
 	routes := &countingStatisticsMap{values: []ebpf.IpEntrypointRouteStat{
-		{FibLookupIp4Ok: 1, FibLookupIp4ErrorDrop: 2, FibLookupIp4ErrorPass: 3, FibLookupIp6Ok: 4, FibLookupIp6ErrorDrop: 5, FibLookupIp6ErrorPass: 6, SpoofedSourceDrops: 1, ProtectedPrefixDrops: 2, InterfaceRoleDrops: 3},
-		{FibLookupIp4Ok: 10, FibLookupIp6ErrorPass: 20, SpoofedSourceDrops: 3, ProtectedPrefixDrops: 5, InterfaceRoleDrops: 7},
+		{FibLookupIp4Ok: 1, FibLookupIp4ErrorDrop: 2, FibLookupIp4ErrorPass: 3, FibLookupIp6Ok: 4, FibLookupIp6ErrorDrop: 5, FibLookupIp6ErrorPass: 6, SpoofedSourceDrops: 1, ProtectedPrefixDrops: 2, InterfaceRoleDrops: 3, PolicerRateDrops: 1, PolicerContentionDrops: 2, TunnelSlowPath: 3, TunnelQueueDrops: 4},
+		{FibLookupIp4Ok: 10, FibLookupIp6ErrorPass: 20, SpoofedSourceDrops: 3, ProtectedPrefixDrops: 5, InterfaceRoleDrops: 7, PolicerRateDrops: 2, PolicerContentionDrops: 4, TunnelSlowPath: 6, TunnelQueueDrops: 8},
 	}}
 	collector := newDataplaneCollector(packets, routes)
 	registry := prometheus.NewPedanticRegistry()
@@ -109,6 +109,18 @@ upf_protected_prefix_drops_total 7
 # HELP upf_interface_role_drops_total Local GTP-U packets dropped for an ingress role mismatch
 # TYPE upf_interface_role_drops_total counter
 upf_interface_role_drops_total 10
+# HELP upf_policer_rate_drops_total QER packets dropped for insufficient rate credit
+# TYPE upf_policer_rate_drops_total counter
+upf_policer_rate_drops_total 3
+# HELP upf_policer_contention_drops_total QER packets dropped after four conflicting credit updates
+# TYPE upf_policer_contention_drops_total counter
+upf_policer_contention_drops_total 6
+# HELP upf_tunnel_slow_path_total Encapsulated packets handed to local IP output
+# TYPE upf_tunnel_slow_path_total counter
+upf_tunnel_slow_path_total 9
+# HELP upf_tunnel_queue_drops_total Tunnel records lost to slow path limits or copy errors
+# TYPE upf_tunnel_queue_drops_total counter
+upf_tunnel_queue_drops_total 12
 `
 	for scrape := 1; scrape <= 2; scrape++ {
 		response := httptest.NewRecorder()

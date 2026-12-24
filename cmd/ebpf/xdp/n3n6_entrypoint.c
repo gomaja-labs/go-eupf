@@ -26,6 +26,7 @@
 #define DEFAULT_XDP_ACTION XDP_PASS
 #include "xdp/buffer_envelope.h"
 #include "xdp/buffer_result.h"
+#include "xdp/tunnel_worker.h"
 #include "xdp/utils/packet_trace.h"
 #include "xdp/utils/parsers.h"
 #include "xdp/utils/csum.h"
@@ -105,6 +106,7 @@ static __always_inline int local_tunnel(const struct packet_context *ctx) {
 static __always_inline enum xdp_action send_to_gtp_tunnel(struct packet_context *ctx,
         const struct far_info *far, __u16 marking, __u32 *output) {
     if (add_gtp_headers(ctx, far, marking)) return XDP_ABORTED;
+    ctx->encapsulated = 1;
     if (local_tunnel(ctx)) return UPF_LOCAL_TUNNEL;
     if (!output) increment_counter(ctx->n3_n6_counter, tx_n3);
     if (ctx->ip4) return route_ipv4(ctx, output);
@@ -133,6 +135,7 @@ static __always_inline enum xdp_action relay_tunnel(struct packet_context *ctx,
     }
     int to_cp = far->destination_interface_present && far->destination_interface == 3;
     if (update_gtp_tunnel(ctx, far, tc, to_cp)) return XDP_ABORTED;
+    ctx->encapsulated = 1;
     if (local_tunnel(ctx)) return UPF_LOCAL_TUNNEL;
     if (ctx->ip4) return route_ipv4(ctx, output);
     if (ctx->ip6) return route_ipv6(ctx, output);
@@ -830,8 +833,41 @@ static __always_inline enum xdp_action dispatch_gtpu(struct packet_context *ctx,
     return handle_gtpu(ctx);
 }
 
+// TS 29.281 V19.2.0 §§4.2.5, 4.4.2. Non-initial fragments have no
+// port. Mirror candidates and preserve host delivery of unrelated UDP.
+// Keep fragment zero in the host queue for completion or timeout (RFC 1122 §3.3.2).
+static __always_inline int outer_fragment(struct packet_context *ctx, int roles, int next, int first) {
+    if (!roles || !(roles & ingress_roles(ctx))) return XDP_PASS;
+    if (next != IPPROTO_UDP && next != IPPROTO_DSTOPTS && next != IPPROTO_AH) return XDP_PASS;
+    struct udphdr *gpdu = NULL;
+    if (first && next == IPPROTO_UDP) {
+        struct udphdr *udp = (void *)ctx->data;
+        if ((const char *)(udp + 1) > ctx->data_end || (const char *)(udp + 1) > ctx->ip_end ||
+            udp->dest != bpf_htons(GTP_UDP_PORT))
+            return XDP_PASS;
+        const __u8 *gtp = (void *)(udp + 1);
+        if ((const char *)gtp + 2 <= ctx->data_end && (const char *)gtp + 2 <= ctx->ip_end) {
+            if (gtp[1] != GTPU_G_PDU) return XDP_PASS;
+            gpdu = udp;
+        }
+    }
+    queue_tunnel(ctx->xdp_ctx, OUTER_FRAGMENT, 0);
+    // Only the host copy gets an invalid length (RFC 768, Length, minimum 8).
+    // UDP discards it after IP reassembly, before port lookup.
+    if (gpdu) gpdu->len = bpf_htons(1);
+    return XDP_PASS;
+}
+
 static __always_inline enum xdp_action handle_ip4(struct packet_context *ctx) {
-    int l4_protocol = parse_ip4(ctx);
+    int l4_protocol = parse_ip4_mode(ctx, 1);
+    if (ctx->fragmented) {
+        if (!tunnel_worker_enabled || l4_protocol != IPPROTO_UDP || !ctx->ip4->daddr)
+            return XDP_PASS;
+        __u32 dst = ctx->ip4->daddr;
+        int roles = (dst == global_config.n3_ipv4_address ? ROLE_N3 : 0) |
+                    (dst == global_config.n9_ipv4_address ? ROLE_N9 : 0);
+        return outer_fragment(ctx, roles, IPPROTO_UDP, !ctx->nonfirst_fragment);
+    }
     switch (l4_protocol) {
         case IPPROTO_ICMP: {
             increment_counter(ctx->counters, rx_icmp);
@@ -865,7 +901,14 @@ static __always_inline enum xdp_action handle_ip4(struct packet_context *ctx) {
 }
 
 static __always_inline enum xdp_action handle_ip6(struct packet_context *ctx) {
-    int l4_protocol=parse_ip6(ctx);
+    struct ipv6hdr *outer = (void *)ctx->data;
+    if ((const char *)(outer+1) > ctx->data_end) return XDP_PASS;
+    int destinations = (tunnel_ip6(outer, global_config.n3_ipv6_address) ? ROLE_N3 : 0) |
+                       (tunnel_ip6(outer, global_config.n9_ipv6_address) ? ROLE_N9 : 0);
+    int tunnel = destinations && tunnel_worker_enabled;
+    int l4_protocol=parse_ip6_mode(ctx,tunnel);
+    if (tunnel && l4_protocol >= 0 && ctx->fragmented)
+        return outer_fragment(ctx, destinations, l4_protocol, !ctx->nonfirst_fragment);
     if (l4_protocol==-2) return XDP_DROP;
     if (l4_protocol<0) return DEFAULT_XDP_ACTION;
     if (parse_l4(l4_protocol,ctx)<0) return XDP_DROP;
@@ -874,9 +917,7 @@ static __always_inline enum xdp_action handle_ip6(struct packet_context *ctx) {
         case IPPROTO_UDP:
             increment_counter(ctx->counters,rx_udp);
             if (!ctx->fragmented && ctx->destination_port == GTP_UDP_PORT) {
-                int roles = (tunnel_ip6(ctx->ip6, global_config.n3_ipv6_address) ? ROLE_N3 : 0) |
-                            (tunnel_ip6(ctx->ip6, global_config.n9_ipv6_address) ? ROLE_N9 : 0);
-                if (roles) return dispatch_gtpu(ctx, roles);
+                if (destinations) return dispatch_gtpu(ctx, destinations);
             }
             break;
         case IPPROTO_TCP: increment_counter(ctx->counters,rx_tcp);break;
@@ -1103,6 +1144,15 @@ int upf_buffer_process_func(struct xdp_md *xdp) {
 SEC("xdp/upf_ip_entrypoint")
 int upf_ip_entrypoint_func(struct xdp_md *ctx) {
     __u8 local_reentry = take_local_reentry();
+#ifdef BUFFER_CONTINUATION
+    // A reassembled datagram enters as external traffic, with the original
+    // ifindex. Claim it once even if BPF_PROG_TEST_RUN gets interrupted.
+    if (!local_reentry) {
+        struct buffer_render_result *saved = buffer_current_result();
+        if (!saved || __sync_val_compare_and_swap(&saved->status, 0, 1) != 0)
+            return XDP_DROP;
+    }
+#endif
 #ifdef BUFFER_ADMISSION
     void *data=(void *)(long)ctx->data,*end=(void *)(long)ctx->data_end;
     if (data+ETH_HLEN<=end && *(__u16 *)(data+12)==bpf_htons(BUFFER_ETHERTYPE))

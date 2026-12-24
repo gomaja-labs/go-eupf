@@ -33,12 +33,16 @@ type PacketStats struct {
 }
 
 type RouteStats struct {
-	SpoofedSourceDrops    uint64 `json:"spoofed_source_drops"`
-	ProtectedPrefixDrops  uint64 `json:"protected_prefix_drops"`
-	InterfaceRoleDrops    uint64 `json:"interface_role_drops"`
-	FibLookupIp4Ok        uint64 `json:"fib_lookup_ip4_ok"`
-	FibLookupIp4ErrorDrop uint64 `json:"fib_lookup_ip4_error_drop"`
-	FibLookupIp4ErrorPass uint64 `json:"fib_lookup_ip4_error_pass"`
+	SpoofedSourceDrops     uint64 `json:"spoofed_source_drops"`
+	ProtectedPrefixDrops   uint64 `json:"protected_prefix_drops"`
+	InterfaceRoleDrops     uint64 `json:"interface_role_drops"`
+	PolicerRateDrops       uint64 `json:"policer_rate_drops"`
+	PolicerContentionDrops uint64 `json:"policer_contention_drops"`
+	TunnelSlowPath         uint64 `json:"tunnel_slow_path"`
+	TunnelQueueDrops       uint64 `json:"tunnel_queue_drops"`
+	FibLookupIp4Ok         uint64 `json:"fib_lookup_ip4_ok"`
+	FibLookupIp4ErrorDrop  uint64 `json:"fib_lookup_ip4_error_drop"`
+	FibLookupIp4ErrorPass  uint64 `json:"fib_lookup_ip4_error_pass"`
 
 	FibLookupIp6Ok        uint64 `json:"fib_lookup_ip6_ok"`
 	FibLookupIp6ErrorDrop uint64 `json:"fib_lookup_ip6_error_drop"`
@@ -100,12 +104,16 @@ func (h *ApiHandler) displayPacketStats(c *gin.Context) {
 func (h *ApiHandler) displayRouteStats(c *gin.Context) {
 	route := h.ForwardPlaneStats.GetUpfRouteStat()
 	c.IndentedJSON(http.StatusOK, RouteStats{
-		SpoofedSourceDrops:    route.SpoofedSourceDrops,
-		ProtectedPrefixDrops:  route.ProtectedPrefixDrops,
-		InterfaceRoleDrops:    route.InterfaceRoleDrops,
-		FibLookupIp4Ok:        route.FibLookupIp4Ok,
-		FibLookupIp4ErrorDrop: route.FibLookupIp4ErrorDrop,
-		FibLookupIp4ErrorPass: route.FibLookupIp4ErrorPass,
+		SpoofedSourceDrops:     route.SpoofedSourceDrops,
+		ProtectedPrefixDrops:   route.ProtectedPrefixDrops,
+		InterfaceRoleDrops:     route.InterfaceRoleDrops,
+		PolicerRateDrops:       route.PolicerRateDrops,
+		PolicerContentionDrops: route.PolicerContentionDrops,
+		TunnelSlowPath:         route.TunnelSlowPath,
+		TunnelQueueDrops:       route.TunnelQueueDrops,
+		FibLookupIp4Ok:         route.FibLookupIp4Ok,
+		FibLookupIp4ErrorDrop:  route.FibLookupIp4ErrorDrop,
+		FibLookupIp4ErrorPass:  route.FibLookupIp4ErrorPass,
 
 		FibLookupIp6Ok:        route.FibLookupIp6Ok,
 		FibLookupIp6ErrorDrop: route.FibLookupIp6ErrorDrop,

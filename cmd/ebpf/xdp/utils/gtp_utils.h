@@ -109,7 +109,7 @@ __noinline int inspect_gtp(struct xdp_md *xdp, __u32 offset, struct gtp_metadata
         if (version == 4) {
             struct iphdr *ip=(void *)cursor;
             if ((const char *)(ip+1)>data_end || (const char *)(ip+1)>end) return -1;
-            // Fragments use the same intact kernel slow path as outer IP.
+            // Inner IPv4 fragmentation is outside outer tunnel reassembly.
             if (ip->frag_off & bpf_htons(0x3fff)) return -3;
             if (parse_ip4(&inner) < 0 || inner.ip_end != end) return -1;
             if (parse_l4(ip->protocol,&inner)<0) return -1;

@@ -581,6 +581,27 @@ func TestDatapathIPv6TrafficClassPreservesFlowLabel(t *testing.T) {
 	}
 }
 
+func TestDatapathOuterFragmentHostCopy(t *testing.T) {
+	b := loadDatapath(t)
+	if err := b.TunnelWorkerEnabled.Set(uint32(1)); err != nil {
+		t.Fatal(err)
+	}
+	for _, typ := range []byte{255, 1} {
+		head := gtpDatapath(t, udpDatapath(t, false), nil, 0x30, false)[:66]
+		binary.BigEndian.PutUint16(head[16:], 52)
+		binary.BigEndian.PutUint16(head[20:], 0x2000)
+		head[24], head[25], head[43] = 0, 0, typ
+		binary.BigEndian.PutUint16(head[24:], checksumDatapath(head[14:34]))
+		want := bytes.Clone(head)
+		if typ == 255 {
+			binary.BigEndian.PutUint16(want[38:], 1)
+		}
+		if action, got := runDatapath(t, b, head); action != 2 || !bytes.Equal(got, want) {
+			t.Errorf("GTP type %d: action=%d host copy=%x, want PASS and %x", typ, action, got, want)
+		}
+	}
+}
+
 func TestDatapathOuterFragmentIsNotGTPHeader(t *testing.T) {
 	// RFC 791 section 3.1: a nonzero fragment offset means the fragment
 	// does not begin with the transport header of the original datagram.
