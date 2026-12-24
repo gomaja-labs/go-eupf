@@ -30,6 +30,20 @@ func checkBufferService(t *testing.T, conn *PfcpConnection) {
 	}
 }
 
+// These fixtures drive maintenance manually, without the receive loop.
+func serviceAfterFence(t *testing.T, conn *PfcpConnection, assoc *NodeAssociation) {
+	t.Helper()
+	conn.stateMu.RLock()
+	fence := assoc.fence
+	conn.stateMu.RUnlock()
+	select {
+	case <-fence:
+	case <-time.After(5 * time.Second):
+		t.Fatal("association reader barrier stalled")
+	}
+	conn.serviceHeartbeats(time.Now())
+}
+
 func waitBufferRelease(t *testing.T, conn *PfcpConnection, owner *bufferOwner) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -120,10 +134,8 @@ func TestBufferRestartMidDrain(t *testing.T) {
 		t.Error("restart left the retired drain or its notification active")
 	}
 	resume()
-	for _, retired := range conn.retiredAssociations {
-		conn.cleanupAssociationLocked(retired, time.Now())
-	}
 	conn.stateMu.Unlock()
+	serviceAfterFence(t, conn, assoc)
 	waitBufferRelease(t, conn, owner)
 	waitBufferStorage(t, buffering, 0)
 	checkBufferService(t, conn)

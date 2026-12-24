@@ -16,6 +16,9 @@ import (
 // RenderBufferedPacket applies forwarding to an already processed packet.
 // The caller pins the FAR slot until all rendering and transmission I/O ends.
 func (b *BpfObjects) RenderBufferedPacket(record BufferRecord, far uint32) (RenderedBuffer, error) {
+	if b.forwardingFenced(record.SessionID) {
+		return RenderedBuffer{Action: 1}, nil // XDP_DROP
+	}
 	b.renderMutex.Lock()
 	defer b.renderMutex.Unlock()
 	if b.UpfIpEntrypointFunc == nil || b.UpfIpEntrypointFunc.FD() < 0 || len(record.Packet) < 14 || len(record.Packet) > BufferFrameSize || record.Kind < 1 || record.Kind > 3 || record.Cookie == 0 || far == 0 {
@@ -101,4 +104,17 @@ func bufferRenderInput(record BufferRecord, far uint32) []byte {
 	}
 	copy(data[64:], record.Packet)
 	return data
+}
+
+// A renderer may reuse a cached result without entering XDP. Check the
+// session before either path. PFCP also drains any already admitted send.
+func (b *BpfObjects) forwardingFenced(owner uint64) bool {
+	b.ruleMutex.Lock()
+	defer b.ruleMutex.Unlock()
+	for key := range b.ruleKeys.owners[owner] {
+		if b.ruleImages[key].fenced {
+			return true
+		}
+	}
+	return false
 }

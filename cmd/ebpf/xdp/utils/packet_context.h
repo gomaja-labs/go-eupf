@@ -28,7 +28,6 @@ struct packet_context {
     struct iphdr *ip4;
     struct ipv6hdr *ip6;
     struct udphdr *udp;
-    struct tcphdr *tcp;
     struct gtpuhdr *gtp;
     const char *ip_end;
     __u16 gtp_header_length;

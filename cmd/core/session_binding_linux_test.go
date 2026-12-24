@@ -55,7 +55,7 @@ func TestSessionBindingSuspendedBuffer(t *testing.T) {
 	if !stopped || counterValue(t, counter) != initial+1 {
 		t.Fatal("release did not cancel the suspended cycle before cleanup")
 	}
-	conn.serviceHeartbeats(time.Now())
+	serviceAfterFence(t, conn, fresh)
 	waitBufferRelease(t, conn, owner)
 	waitBufferStorage(t, buffering, 0)
 	if counterValue(t, counter) != initial+1 {
@@ -167,8 +167,14 @@ func TestSessionBindingLockOrder(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("restart waited on a blocked sender")
 	}
+	conn.stateMu.RLock()
+	waiting := assoc.fencePending()
+	conn.stateMu.RUnlock()
+	if !waiting {
+		t.Fatal("restart did not wait for the in-flight send")
+	}
 	unblock()
-	conn.serviceHeartbeats(time.Now())
+	serviceAfterFence(t, conn, assoc)
 	waitBufferRelease(t, conn, owner)
 	finish()
 	waitBufferStorage(t, buffering, 0)

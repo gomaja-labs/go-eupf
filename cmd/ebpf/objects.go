@@ -27,7 +27,7 @@ import (
 //		- enables debug output to tracepipe (`bpftool prog tracelog`)
 //
 
-//go:generate go tool bpf2go -tags linux,!mips,!mips64,!ppc64,!s390x -cflags "$BPF_CFLAGS" -type pdr_entry -target bpf IpEntrypoint 	xdp/n3n6_entrypoint.c -- -I. -O2 -Wall -g
+//go:generate go tool bpf2go -tags linux,!mips,!mips64,!ppc64,!s390x -cflags "$BPF_CFLAGS" -type pdr_entry -type pdr_info -target bpf IpEntrypoint 	xdp/n3n6_entrypoint.c -- -I. -O2 -Wall -g
 //go:generate go tool bpf2go -tags linux,!mips,!mips64,!ppc64,!s390x -cflags "$BPF_CFLAGS" -target bpf BufferAdmission xdp/n3n6_entrypoint.c -- -DBUFFER_ADMISSION -I. -O2 -Wall -g
 //go:generate go tool bpf2go -tags linux,!mips,!mips64,!ppc64,!s390x -cflags "$BPF_CFLAGS" -target bpf BufferEntrypoint xdp/n3n6_entrypoint.c -- -DBUFFER_CONTINUATION -I. -O2 -Wall -g
 //go:generate go tool bpf2go -tags linux,!mips,!mips64,!ppc64,!s390x -target bpf ZeroEntrypoint 	xdp/zero_entrypoint.c -- -I. -O2 -Wall

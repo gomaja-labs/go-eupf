@@ -73,7 +73,7 @@ struct pdr_entry {
 
 struct pdr_info {
     __u64 session_id;
-    __u32 count;
+    volatile __u32 count; // Aligned mmap fence, TS 29.244 V20.2.0 §§6.2.8.2–3.
     struct pdr_entry entries[PDR_LIST_SIZE];
 };
 
@@ -86,14 +86,14 @@ struct pdr_index {
 };
 struct pdr_bucket {
     __u32 key;
-    __u32 kind; // 0: TEID, 1: IPv4 destination (network byte order)
+    __u32 kind; // 0: TEID, 1: IPv4 destination, 2: IPv6 prefix length
     struct pdr_info info;
 };
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
     __type(key, __u32);
     __type(value, struct pdr_bucket);
-    __uint(max_entries, PDR_MAP_SIZE * 4 + 1);
+    __uint(max_entries, PDR_MAP_SIZE * 3 + 256 + 1);
     __uint(map_flags, BPF_F_MMAPABLE);
 } pdr_buckets SEC(".maps");
 
@@ -112,13 +112,17 @@ struct ipv6_pdr_key {
     __u8 address[16];
 };
 
-/* IPv6 address/prefix -> session PDRs */
+// LPM updates replace the entire RCU-protected node. Unlike hash entries,
+// these descriptors need no in-place update or spin lock.
+struct ipv6_pdr_index {
+    __u32 slot;
+};
 struct
 {
     __uint(type, BPF_MAP_TYPE_LPM_TRIE);
     __uint(map_flags, BPF_F_NO_PREALLOC);
     __type(key, struct ipv6_pdr_key);
-    __type(value, struct pdr_info);
+    __type(value, struct ipv6_pdr_index);
     __uint(max_entries, PDR_MAP_SIZE);
 } pdr_map_downlink_ip6 SEC(".maps");
 

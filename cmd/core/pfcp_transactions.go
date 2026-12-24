@@ -618,8 +618,10 @@ func (conn *PfcpConnection) completeDeferredReply(ctx RequestContext, response *
 		state.removeResponse(entry)
 		return false
 	}
-	entry.delivery = response.usage.delivery
-	response.usage.delivery = usageDelivery{}
+	if response.usage != nil {
+		entry.delivery = response.usage.delivery
+		response.usage.delivery = usageDelivery{}
+	}
 	conn.cacheReplyLocked(ctx.replayKey, wire, entry.entity, entry.budget.host, false)
 	return true
 }

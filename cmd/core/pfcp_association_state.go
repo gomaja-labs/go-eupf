@@ -80,6 +80,7 @@ func (conn *PfcpConnection) replaceAssociation(id string, source netip.Addr, ret
 			}
 		}
 		conn.retireAssociationLocked(old)
+		fresh.fence = old.fence
 	}
 	for peer, old := range conn.NodeAssociations {
 		if old.ID == id {
@@ -179,7 +180,9 @@ func (conn *PfcpConnection) applyEntityRecovery(assoc *NodeAssociation, entity s
 			}
 			conn.moveSessionLocked(assoc, retired, seid, true)
 		}
+		retired.fence = assoc.fence
 		conn.retireAssociationLocked(retired)
+		assoc.fence = retired.fence
 		conn.forgetEntityTransactions(assoc.ID, entity)
 	}
 	conn.trackRecovery(assoc, entity, recoveryEntry{stamp: stamp, idle: assoc.recoveries[entity].idle})
@@ -312,6 +315,7 @@ func (conn *PfcpConnection) AssociationSnapshots() map[string]*NodeAssociation {
 		copy.UPFeatures = append([]byte(nil), assoc.UPFeatures...)
 		copy.cleanupFailures = nil
 		copy.cleanupError = nil
+		copy.fence, copy.pendingRelease = nil, nil
 		copy.sessionIDs = nil
 		copy.sessionEntities = nil
 		copy.RecoveryTimestamp = assoc.recoveryStamp(assoc.Addr)

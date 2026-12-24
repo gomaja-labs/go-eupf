@@ -213,7 +213,7 @@ func (handlerMap PfcpHandlerMap) handleMessage(conn *PfcpConnection, incomingMsg
 			outgoing = conn.errorResponse(incomingMsg.MessageType()+1, seid, incomingMsg.Sequence(), ie.CauseRequestRejected, nil)
 		}
 	}
-	// Stateless Heartbeat and Release always bypass capacity (6.2.2.2,
+	// Heartbeat and Release always bypass ordinary replay capacity (6.2.2.2,
 	// 6.2.8.3 NOTE). Replays are checked before session lookup: Deletion may
 	// already have removed its context. No new unassociated outcome is cached.
 	cacheable := incomingMsg.IsRequest() && incomingMsg.MessageType() != message.MsgTypeHeartbeatRequest && incomingMsg.MessageType() != message.MsgTypeAssociationReleaseRequest && handlerErr == nil
@@ -255,7 +255,7 @@ func (handlerMap PfcpHandlerMap) handleMessage(conn *PfcpConnection, incomingMsg
 	}
 
 	waiting, prepared := outgoing.(*sessionResponse)
-	deferred := prepared && waiting.ready != nil
+	deferred := prepared && (waiting.ready != nil || waiting.fence != nil)
 	var wire []byte
 	if prepared {
 		if incomingMsg.MessageType() == message.MsgTypeSessionModificationRequest {
@@ -294,6 +294,7 @@ func (handlerMap PfcpHandlerMap) handleMessage(conn *PfcpConnection, incomingMsg
 		}
 		if current != nil && activeAssociation(conn.associationByID(current.ID)) == current {
 			if deferred {
+				ctx.association = current
 				ctx.replayEntry = conn.deferReply(ctx, waiting)
 			} else {
 				conn.cacheReply(key, digest, wire, ctx.entity, current.ID)
@@ -325,11 +326,11 @@ func (handlerMap PfcpHandlerMap) handleMessage(conn *PfcpConnection, incomingMsg
 	if trace && IsMessageTraceable(incomingMsg.MessageType()) {
 		conn.traceMessageAtLocal(buf, addr, ctx.socket.LocalAddr().(*net.UDPAddr).AddrPort(), true)
 	}
-	UpfMessageRxLatency.WithLabelValues(incomingMsg.MessageTypeName()).Observe(time.Since(startTime).Seconds())
 	if deferred {
-		go conn.completeUsageResponse(waiting, ctx, trace, startTime)
+		go conn.completeDeferredResponse(waiting, ctx, trace, startTime)
 		return handlerErr
 	}
+	UpfMessageRxLatency.WithLabelValues(incomingMsg.MessageTypeName()).Observe(time.Since(startTime).Seconds())
 	if wire != nil {
 		handlerErr = errors.Join(handlerErr, conn.sendResponse(ctx, wire, outgoing.MessageType(), trace))
 	}
@@ -384,12 +385,17 @@ func HandlePfcpAssociationReleaseRequest(conn *PfcpConnection, msg message.Messa
 	if failure := ctx.validateRequest(conn, request); failure != nil {
 		return conn.errorResponse(message.MsgTypeAssociationReleaseResponse, 0, request.Sequence(), failure.cause, ie.NewOffendingIE(failure.offending)), true, failure
 	}
-	for peer, assoc := range conn.NodeAssociations {
-		if assoc.ID == ctx.nodeID {
-			conn.deleteAssociation(peer)
+	assoc := conn.associationByID(ctx.nodeID)
+	if assoc != nil {
+		// One in-progress Release per retiring epoch, independent of the
+		// ordinary replay budget. Retries cannot start another fence.
+		if assoc.pendingRelease != nil || conn.terminalError != nil {
+			return nil, false, nil
 		}
+		conn.beginAssociationCleanupLocked(assoc, time.Now())
 	}
-	return message.NewAssociationReleaseResponse(request.Sequence(), conn.profile.NodeID(conn.nodeId), ie.NewCause(ie.CauseRequestAccepted)), true, nil
+	response := message.NewAssociationReleaseResponse(request.Sequence(), conn.profile.NodeID(conn.nodeId), ie.NewCause(ie.CauseRequestAccepted))
+	return conn.associationResponse(assoc, response)
 }
 func HandlePfcpAssociationSetupRequest(conn *PfcpConnection, msg message.Message, ctx RequestContext) (message.Message, bool, error) {
 	request := msg.(*message.AssociationSetupRequest)
@@ -413,7 +419,7 @@ func HandlePfcpAssociationSetupRequest(conn *PfcpConnection, msg message.Message
 	if retained {
 		ies = append(ies, ie.NewPFCPASRspFlags(1))
 	}
-	return message.NewAssociationSetupResponse(request.Sequence(), ies...), true, nil
+	return conn.associationResponse(conn.associationByID(ctx.nodeID), message.NewAssociationSetupResponse(request.Sequence(), ies...))
 }
 func HandlePfcpAssociationUpdateRequest(conn *PfcpConnection, msg message.Message, ctx RequestContext) (message.Message, bool, error) {
 	request := msg.(*message.AssociationUpdateRequest)

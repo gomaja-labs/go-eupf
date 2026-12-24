@@ -12,6 +12,7 @@ import (
 
 // sharedRuleMemory is owned by ruleMutex, including unmapping during Close.
 // Only unreachable, exclusively reserved versions may be initialized here.
+// The sole live PDR write is an aligned, one-way count fence.
 // The subsequent locked descriptor publication makes the completed image
 // visible; retired slots still require the ordinary kernel reader grace.
 // Linux array mappings: https://docs.kernel.org/bpf/map_array.html
@@ -98,4 +99,42 @@ func (v *IpEntrypointUrrInfo) load() UrrInfo {
 func (v *IpEntrypointUrrInfo) store(c UrrInfo) {
 	atomic.StoreUint64(&v.Ul, c.UplinkVolume)
 	atomic.StoreUint64(&v.Dl, c.DownlinkVolume)
+}
+
+// FencePDRs commits the forwarding cut before returning. The session allocator
+// is shared by every endpoint. CheckPDRPlan excludes foreign keys and prefix
+// overlaps, so even a multi-PDR bucket belongs to exactly one local SEID.
+// TS 29.244 V20.2.0 §§6.2.6.2.2, 6.2.8.2–3.
+func (b *BpfObjects) FencePDRs(owners []uint64) (<-chan error, error) {
+	b.ruleMutex.Lock()
+	defer b.ruleMutex.Unlock()
+	if b.ruleClosed || b.grace == nil || b.bucketMemory == nil {
+		return nil, fmt.Errorf("rule maps are not loaded")
+	}
+	m := b.bucketMemory
+	for _, owner := range owners {
+		for key := range b.ruleKeys.owners[owner] {
+			image, ok := b.ruleImages[key]
+			if !ok || image.owner != owner || image.slot == 0 || image.slot >= m.entries {
+				return nil, fmt.Errorf("invalid PDR ownership for session %d", owner)
+			}
+			offset := uint64(image.slot) * m.stride
+			bucket := (*IpEntrypointPdrBucket)(unsafe.Pointer(&m.data[offset]))
+			if bucket.Info.SessionId != owner {
+				return nil, fmt.Errorf("PDR slot %d belongs to another session", image.slot)
+			}
+			atomic.StoreUint32(&bucket.Info.Count, 0)
+			image.fenced = true
+			b.ruleImages[key] = image
+		}
+	}
+	if b.rulePoison != nil {
+		return nil, b.rulePoison
+	}
+	if err := b.grace.failure(); err != nil {
+		return nil, err
+	}
+	done := make(chan error, 1)
+	b.grace.enqueue(graceWork{done: done})
+	return done, nil
 }

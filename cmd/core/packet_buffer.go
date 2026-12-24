@@ -250,6 +250,16 @@ func (buffering *PacketBuffering) signal() {
 	}
 }
 
+// drainTunnels waits for the tunnel output queued before the call.
+func (buffering *PacketBuffering) drainTunnels() {
+	if buffering == nil {
+		return
+	}
+	if sender, ok := buffering.sender.(interface{ drainTunnels() }); ok {
+		sender.drainTunnels()
+	}
+}
+
 // SetPacketBuffering binds an endpoint before it admits buffering lifetimes.
 func (conn *PfcpConnection) SetPacketBuffering(buffering *PacketBuffering) error {
 	if buffering == nil {

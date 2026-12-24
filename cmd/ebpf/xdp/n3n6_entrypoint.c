@@ -310,7 +310,7 @@ static __always_inline const struct pdr* check_sdf_filters_gtp(struct packet_con
     char *payload = ctx->data;
     const char *outer_end = ctx->ip_end;
     const struct pdr *found = 0;
-    ctx->ip4=0; ctx->ip6=0; ctx->udp=0; ctx->tcp=0; ctx->ip_end=0;
+    ctx->ip4=0; ctx->ip6=0; ctx->udp=0; ctx->ip_end=0;
     ctx->source_port=0;ctx->destination_port=0;ctx->ports_present=0;
     if (payload+1 > ctx->data_end) goto done;
     int protocol = guess_eth_protocol(payload);
@@ -328,7 +328,7 @@ static __always_inline const struct pdr* check_sdf_filters_gtp(struct packet_con
         }
     }
  done:
-    ctx->ip4=outer_ip; ctx->ip6=outer_ip6; ctx->udp=outer_udp;ctx->tcp=0;
+    ctx->ip4=outer_ip; ctx->ip6=outer_ip6; ctx->udp=outer_udp;
     ctx->data=payload;ctx->ip_end=outer_end;
     return found;
 }
@@ -410,12 +410,13 @@ static __noinline enum xdp_action handle_n6_packet_ipv4(struct packet_context *c
     if (!ctx->ip4 || (const char *)(ctx->ip4+1) > ctx->data_end) return XDP_ABORTED;
     struct iphdr *ip4 = ctx->ip4;
     int stale=0;
-        struct pdr_info *session = lookup_pdr4(&pdr_map_downlink_ip4, ip4->daddr, 1, &stale);
+    struct pdr_info *session = lookup_pdr4(&pdr_map_downlink_ip4, ip4->daddr, 1, &stale);
     if (!session) {
         upf_printk("upf: [n6] no downlink session for ip:%pI4", &ip4->daddr);
         return DEFAULT_XDP_ACTION;
     }
 
+    if (!session->count) return XDP_DROP;
     ctx->source_interface=1;
     const struct pdr *pdr = check_sdf_filters_ipv4(ctx,session,ip4->daddr);
     if (!pdr || !pdr->far_id) return XDP_DROP;
@@ -508,9 +509,13 @@ static __noinline enum xdp_action forward_n6_packet_ipv6(struct packet_context *
 static __noinline const struct pdr *find_downlink_ipv6(struct packet_context *ctx) {
     struct ipv6_pdr_key key={.prefix_length=128};
     __builtin_memcpy(key.address,&ctx->ip6->daddr,16);
-    struct pdr_info *session=bpf_map_lookup_elem(&pdr_map_downlink_ip6,&key);
-    ctx->pdr_matched_key=session!=0;
-    if (!session) return 0;
+    const struct ipv6_pdr_index *index=bpf_map_lookup_elem(&pdr_map_downlink_ip6,&key);
+    ctx->pdr_matched_key=index!=0;
+    if (!index) return 0;
+    __u32 slot=index->slot;
+    struct pdr_bucket *bucket=bpf_map_lookup_elem(&pdr_buckets,&slot);
+    if (!slot || !bucket || bucket->kind!=2 || !bucket->info.count) return 0;
+    struct pdr_info *session=&bucket->info;
     ctx->source_interface=1;
     return check_sdf_filters_ipv6(ctx,session,0);
 }
@@ -636,6 +641,8 @@ static __noinline enum xdp_action handle_gtp_packet(struct packet_context *ctx) 
         }
         return UPF_ERROR_INDICATION;
     }
+
+    if (!session->count) return XDP_DROP;
 
     // TS 29.244 V20.2.0 clause 5.3.1: the UP-allocated N4-u TEID
     // identifies the CP-side ingress context, even on the same local address.

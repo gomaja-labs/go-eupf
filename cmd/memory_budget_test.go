@@ -12,11 +12,11 @@ func TestMemoryBudgetReservesGrowingMapCapacity(t *testing.T) {
 		reserve, err := growingMapMemory(
 			&kernel.MapInfo{Type: kernel.Hash, MaxEntries: entries, KeySize: 4, ValueSize: 8},
 			&kernel.MapInfo{Type: kernel.Hash, MaxEntries: entries, KeySize: 4, ValueSize: 8},
-			&kernel.MapInfo{Type: kernel.LPMTrie, MaxEntries: entries, KeySize: 20, ValueSize: 3728})
+			&kernel.MapInfo{Type: kernel.LPMTrie, MaxEntries: entries, KeySize: 20, ValueSize: 4})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if entries == 2048 && reserve != 23<<20 {
+		if entries == 2048 && reserve != 8<<20 {
 			t.Fatalf("default map reserve %d", reserve)
 		}
 		c := config.UpfConfig{MaxSessions: entries / 2, PfcpReplayMemoryMiB: 64}

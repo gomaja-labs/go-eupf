@@ -54,8 +54,8 @@ TS 29.244 clause 6.4 requires identical retransmissions and endpoint/sequence
 matching. Originated sequence numbers are unique across the local endpoint
 while outstanding. A duplicate request replays the encoded outcome without
 repeating session operations. The entire configured `pfcp_response_retention`
-protects an outcome; there is no shorter eviction window. A duplicate whose
-final-usage response is still waiting is dropped until that response is ready.
+protects an outcome; there is no shorter eviction window. Duplicates receive no reply while
+final usage or an association forwarding fence is pending.
 Its state change has already committed, so a later request sees the changed
 session. Responses can leave in sequence-independent order.
 
@@ -111,7 +111,9 @@ unexpired outcome is evicted. A peer arriving at a full cache must therefore
 wait for expiry even when the current holders exceed its eventual share. A
 single admitted response can exceed its byte share, after which further new
 work is deferred. Heartbeat and Association Release always bypass replay
-capacity. `upf_pfcp_replay_capacity_drops_total` counts capacity deferrals.
+capacity. A closing association stores its pending Release separately so a full
+cache cannot block the procedure or let a retry bypass the fence.
+`upf_pfcp_replay_capacity_drops_total` counts capacity deferrals.
 
 Capacity planning uses `rate * retention` entries and
 `entries * (encoded response bytes + peer/entity bytes + 640 + 24 * URR slots)` bytes,
@@ -139,9 +141,17 @@ The chart validation fixture uses UID 1000 and the chart capabilities, 512 MiB a
 
 The earlier fixture used 128 MiB replay and excluded packet buffers and their new kernel maps. In that measured process, loaded charge was 54,755,328 bytes and the growing-map reserve was 24,117,248 bytes (23 MiB), yielding a 464,748,544-byte requirement (443.2 MiB) and a 424,443,904-byte Go soft limit (404.8 MiB). The process resolves its own cgroup through `/proc/self/cgroup` and `/proc/self/mountinfo`, uses the smallest visible ancestor hard limit, reads its own cgroup's charge (or the nearest charging ancestor when the controller is disabled below it), and logs the resolved path, charge source and limiting file. This works with private and host cgroup namespaces; no visible hard limit leaves refusal and automatic Go soft-limit selection disabled. A smaller `GOMEMLIMIT` is honored only if it fits replay, session, buffer, URR-window and originated reserves. Go's soft limit does not include BPF kernel memory.
 
-For `M = pdr_map_size`, the PDR bucket array has `2*M + min(2*M, 128) + 1` slots. The two hash maps can own at most `2*M` live keys. The shared rule mutex permits one publication transaction at a time, and the existing limit of 64 PDRs per session bounds its nonempty final hash buckets to 64, including key moves. Another 64 slots allow one retired transaction batch to overlap it. Further retirement batches apply backpressure rather than reserving another copy of every configured key. Slot zero stays unused; IPv6 LPM nodes continue to use kernel RCU reclamation.
+For `M = pdr_map_size`, the PDR bucket array has `3*M + min(3*M, 256) + 1`
+slots. TEID, IPv4 and IPv6 maps can each own M live keys. A serialized
+transaction can replace up to 128 buckets for 64 dual-stack PDRs. A second
+batch of up to 128 can await reader grace. Further batches wait for capacity.
+Slot zero stays unused.
 
-At chart capacity this is 4,225 slots instead of 8,193; standalone defaults use 262,269 instead of 524,281. The current value is 3,808 bytes, including the activity binding and key tag; 3,744 bytes described an earlier layout. Isolated cgroup kernel creation deltas for the bucket array changed from 31,203,328 to 16,097,280 bytes at chart capacity and from 1,996,464,128 to 998,731,776 at standalone capacity: observed savings of 14.41 and 951.51 MiB. Allocator and cgroup accounting round these observations; multiplying value size alone is not a kernel-memory measurement.
+Chart defaults allocate 6,401 slots and standalone defaults allocate 393,467.
+Each bucket occupies 3,808 bytes. A four-byte IPv6 slot index replaces the
+inline trie value. The startup calculation reserves 4,096 bytes per configured
+key across the three growing maps (8 MiB at chart capacity), in addition to
+the measured charge for the arrays and other loaded objects.
 
 PDR, FAR, QER and URR slot allocation share a deadline one second after a transaction's first capacity shortage. The minimum kernel's non-expedited grace period can exceed 100 ms while making progress. Waiting uses one shared grace completion, including after callers time out; stalled readers cannot retain one barrier per rejected request. Exhaustion returns No resources available, Cause 75 (TS 29.244 V20.2.0 table 8.2.1-1), because safe publication capacity is temporarily unavailable. A recovery I/O failure remains a dataplane failure. The deadline bounds capacity waiting; scheduling, other transaction work and lock acquisition can add response delay.
 
@@ -313,19 +323,43 @@ stays with the original transaction for delivery. Shutdown joins the worker
 before initiating a final release. A management wait
 timeout is logged and does not terminate the UPF.
 
-CP Association Release that passes admission is accepted, including unknown Node IDs and
-retransmissions. Its response precedes cleanup. Admission to that association
-stops immediately, and receive-loop maintenance deletes sessions in batches of
-64, releasing locks between batches. Successful progress has no cleanup time
-limit. Callers requiring forwarding to have stopped must wait until the affected
-sessions disappear from `GET /api/v1/pfcp_sessions`. The registered-port release
-regression permits at most two seconds for its single-session reclamation before
-testing that a subsequent packet is not delivered; that fixture bound is not a
-maximum cleanup time for an arbitrarily large association. Each session that actually fails deletion starts its own three-second retry window, with
+The UPF accepts an admitted CP Association Release, including an unknown
+Node ID (TS 29.244 V20.2.0 §§6.2.8.2–3). For an existing association, the UPF
+stops admission, retires the sessions and atomically zeros the entry count in
+every affected TEID, IPv4 and IPv6 bucket under the PFCP state lock. Local
+SEIDs are unique across endpoints. All PDRs sharing a key belong to one
+session, and admission rejects overlapping prefixes from other sessions.
+
+Before sending the Release Response, the UPF waits for one kernel RCU grace
+period covering the whole set and for any admitted buffered sends to finish.
+It then drains output already queued to the userspace tunnel worker, even if
+the last session was deleted just before Release. The worker counts the bytes
+already queued so traffic from other sessions cannot prolong the wait. The
+state lock stays free throughout. Packets already handed to host or NIC queues,
+including those awaiting neighbour resolution, are outside the UPF process
+and may arrive later. Retransmissions
+during the wait receive no reply. On terminal grace failure the transaction
+stays pending, the UPF sends neither success nor rejection and the supervisor
+stops the process with ownership and slots still reserved.
+
+After grace, receive-loop maintenance deletes up to 64 sessions per batch,
+releasing the state lock between batches. Session visibility in
+`GET /api/v1/pfcp_sessions` tracks cleanup and can outlast forwarding.
+Successful progress has no cleanup time limit.
+Each session that actually fails deletion starts its own three-second retry window, with
 100, 200, 400 and then at most 500 ms backoff. Retired-map reclamation and failed
 rollback use the same bounded recovery policy. A successful deletion clears that session's failure history; a transient error cannot give healthy remaining sessions a deadline. Affected IDs stay reserved.
 Exhaustion logs affected sessions and exits non-zero through the supervisor;
 it never silently leaves admission poisoned indefinitely.
+
+`TestReleaseForwardingFenceWire` populates 10,000 sessions, retains them across
+Setup and sends four sweeps of TEID, IPv4 and IPv6 probes. In the privileged
+Linux development container, run `go test -exec 'sudo env EUPF_FENCE_PCAP=/tmp/fence.pcap' -count=1 -run '^TestReleaseForwardingFenceWire$' ./cmd/core`
+to keep the capture. In TShark, read `frame.time_epoch` for
+`pfcp.msg_type == 10 && pfcp.cause == 1`. All 10,000 distinct egress tunnels
+matching `gtp && ip.dst == 198.18.1.2` must appear before that timestamp.
+None may appear at or after it. The test also checks that probes for every
+session reached the input after the response and that the capture lost no packets.
 
 During process shutdown, an already released association, or an expired release
 period, requires no per-session map deletion: the UPF closes its bpf_link XDP
@@ -358,7 +392,19 @@ CP processed a report whose responses were lost; retrying its information in a
 new report can therefore duplicate usage in that case. Association Update
 completion never substitutes for the CP Release procedure.
 
-Setup replacement and changed CP recovery timestamps invalidate affected session contexts immediately and reclaim their rules in maintenance batches of 64. Setup/Heartbeat responses precede deletion. Only sessions requested for retention remain active; PSREI confirms that operation. Requests for an invalidated local SEID receive Cause 65 while its detached context awaits cleanup. New establishments use the current association immediately; identifiers still held for reclamation can produce No resources available, or the restoration resource-unavailable cause for an explicit RESTI reservation. `upf_pfcp_cleanup_sessions` counts detached contexts still awaiting deletion.
+Setup replaces the association regardless of its Recovery Time Stamp
+(TS 29.244 V20.2.0 §6.2.6.2.2). The UPF moves sessions selected by PFCP
+Session Retention Information to the new association without touching their
+buckets. PSREI confirms retention. An unchanged timestamp alone does not
+request retention. The UPF fences only the dropped sessions and defers the
+Setup Response until the same reader grace, buffered sends and userspace
+tunnel output drain as for Release have completed.
+A detected CP restart immediately fences the affected entity's sessions.
+Heartbeat processing continues while grace runs. Later Setup and Release
+inherit any outstanding barrier. Maintenance reclaims detached sessions in
+batches of 64 after grace.
+
+Requests for an invalidated local SEID receive Cause 65 while its detached context awaits cleanup. New establishments use the current association immediately; identifiers still held for reclamation can produce No resources available, or the restoration resource-unavailable cause for an explicit RESTI reservation. `upf_pfcp_cleanup_sessions` counts detached contexts still awaiting deletion.
 
 `restoration_period` (default 60 seconds, range 0–86400) is the time after a UPF start reserved for the SMF to restore its sessions. Set it with `UPF_RESTORATION_PERIOD` or `--restoration-period`. Only automatic UE IPv4 allocation (`feature_ueip`) waits for this period; such requests receive Cause 75 while explicit RESTI reservations remain available. Zero disables this hold and permits immediate reuse of an unrestored predecessor UE IPv4 address. During this same period, the data plane silently discards G-PDUs for unknown nonzero TEIDs instead of sending GTP-U Error Indication, and counts them in `upf_gtp_error_indications_suppressed_total` (TS 23.527 V20.0.0 clause 4.3.2; TS 23.007 V19.2.0 clauses 16.1A.4 and 17.1b.1). The guard starts before XDP attachment and uses the kernel monotonic clock. It expires automatically, does not suppress Echo Responses or consume the diagnostic rate budget, and has no lookup on known-tunnel forwarding. Zero disables both restoration holds. The 60-second default is an initial deployment value: size it to exceed restart detection, association establishment and the deployment's complete proactive restoration time (TS 23.527 clause 4.3.4 NOTE 2; TS 23.007 clause 16.1A.4 NOTE 3).
 
@@ -474,7 +520,7 @@ Each endpoint retains at most 128 local-release contexts, additionally bounded b
 
 Enhanced PFCP Association Release is advertised as EPFAR (TS 29.244 V20.2.0 clauses 5.18.1 and 6.2.7.3.1). It is used only when the CP also advertises EPFAR. A CP's PARPS is acknowledged and stops new session admission. A local association release first sends PARPS. After its terminal response outcome, local policy proceeds with preparation even if the CP rejected it or exhausted N1; it never waits indefinitely for that request. Each session then uses the same local deletion and final-report procedure described above. URSS is sent only after all session reports reach terminal outcomes, including accounted delivery failures. The CP's Association Release Request completes the procedure; otherwise the existing T1/N1 window plus the exactly encoded release period bounds the final wait. Heartbeat failure cannot bypass preparation.
 
-An early CP Association Release is accepted and starts asynchronous reclamation. Reports that can no longer be delivered are canceled and their outstanding octets counted. The API/session reclamation bound in the synthetic release fixture applies before testing absence of forwarding, including EPFAR. Shutdown uses one overall T1/N1-plus-release-period bound for each enhanced association. If safe deletion has not finished by that deadline, shutdown reports failure and retains unreclaimed ownership. Non-EPFAR shutdown keeps the existing asynchronous local deletion without inventing an enhanced exchange with that CP.
+An early CP Association Release uses the same forwarding fence before the response. Reports that can no longer be delivered are canceled and their outstanding octets counted. Shutdown uses one overall T1/N1-plus-release-period bound for each enhanced association. If safe deletion has not finished by that deadline, shutdown reports failure and retains unreclaimed ownership. Non-EPFAR shutdown keeps the existing asynchronous local deletion without inventing an enhanced exchange with that CP.
 
 `inactivity_release_timeout` is a startup setting in seconds: 0 disables local inactivity release (the default), and 1–86400 enables it. Configure it in the configuration file, with `--inactivity-release-timeout`, or through `UPF_INACTIVITY_RELEASE_TIMEOUT`; the CLI schema and Helm values expose the same setting. This is local release policy under clause 5.18.2. It is independent of the CP's session-level User Plane Inactivity Timer, which requests a UPIR report under clause 5.11.2 and leaves the session forwarding.
 
@@ -484,7 +530,13 @@ Each session uses observation interval `I = min(5 seconds, max(100 ms, T / 40))`
 
 A detached release context retains its CP entity address reference until its terminal outcome. A CP entity restart invalidates delivery even while final counter grace is pending; Setup replacement and association release do the same. Reclamation still collects the final counters, then records unsent octets without sending them to the retired context. Crossing session requests from an additional admitted CP address resolve the detached SEID and receive Cause 65 with zero response SEID. Late or repeated responses to canceled reports do not restore their context or count usage again.
 
-At standalone defaults (65,535 sessions, 128 MiB replay and 4,096 packet slots), the mapped-backend runtime measured a 1,053,753,344-byte loaded charge and a 1,543,480,320-byte growing-PDR-map reserve. The current session, queue, buffer, authorization and URR-window terms require about 7.34 GiB with that baseline; provision 8 GiB. Startup enforces the budget against its observed charge and visible limit. The sizing fixture checks readiness and refusal of 512 MiB; it does not exercise 65,535 live forwarding sessions.
+At standalone defaults (65,535 sessions, 128 MiB replay and 4,096 packet slots),
+the growing PDR maps reserve 536,862,720 bytes. The earlier inline IPv6 layout
+measured a 1,053,753,344-byte loaded charge with a 1,543,480,320-byte growth
+reserve. The bucket array now accounts for more of the loaded charge. Provision
+8 GiB and check the actual startup budget against the visible limit. The sizing
+fixture checks readiness and refusal of 512 MiB without exercising 65,535 live
+forwarding sessions.
 
 The configured FAR, QER and URR sizes bound committed live rules; slot zero and
 replacement headroom are additional physical slots. For live capacity L and
@@ -502,7 +554,8 @@ FAR/QER/URR each use 2,177 physical slots; standalone defaults each use 131,199.
 
 The journal initializes complete PDR buckets and fresh FAR configurations through
 owned shared mappings of the arrays. A new slot remains unreachable during the
-copy. Locked hash descriptors publish the completed bucket; old slots remain
+copy. Locked hash descriptors and RCU-replaced IPv6 trie nodes publish the
+completed bucket. Old slots remain
 reserved until their kernel readers finish. Mapping ownership ends explicitly
 on loader close. Retirements arriving together are coalesced for one millisecond
 before the kernel barrier, within the existing one-second capacity-wait budget.

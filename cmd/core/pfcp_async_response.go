@@ -74,6 +74,8 @@ type sessionResponse struct {
 	wire        []byte
 	usage       *detachedUsage
 	ready       <-chan error
+	fence       <-chan struct{}
+	release     *NodeAssociation
 	done        chan struct{}
 	waitStarted time.Time
 }
@@ -149,15 +151,71 @@ func (r *sessionResponse) committed(ctx RequestContext, ready <-chan error) mess
 	return r
 }
 
-// Final usage is the only response work that waits for reclamation. State and
-// admission have already committed. A duplicate finds the nil cached outcome
-// and is dropped while this one response waits (TS 29.244 V20.2.0 clause 6.4).
-func (conn *PfcpConnection) completeUsageResponse(response *sessionResponse, ctx RequestContext, trace bool, started time.Time) {
+// State and admission have committed. No post-commit error may be encoded
+// as a rejection. Setup uses the replacement's replay entry. Release keeps
+// one pending reply on the closing association even at full replay capacity.
+func (conn *PfcpConnection) associationResponse(assoc *NodeAssociation, msg message.Message) (message.Message, bool, error) {
+	if assoc == nil || (assoc.fence == nil && conn.terminalError == nil) {
+		return msg, true, nil
+	}
+	r := &sessionResponse{Message: msg, fence: assoc.fence, wire: make([]byte, msg.MarshalLen()), done: make(chan struct{})}
+	if err := msg.MarshalTo(r.wire); err != nil {
+		conn.failRulesLocked(err)
+	}
+	if r.fence == nil {
+		done := make(chan struct{})
+		close(done)
+		r.fence = done
+	}
+	if msg.MessageType() == message.MsgTypeAssociationReleaseResponse {
+		r.release = assoc
+		assoc.pendingRelease = r
+	}
+	return r, true, nil
+}
+
+func (conn *PfcpConnection) completeDeferredResponse(response *sessionResponse, ctx RequestContext, trace bool, started time.Time) {
 	// Even on shutdown the grace callback owns the counters until it signals.
 	// Drain it once so an invalidated response still accounts for every octet.
 	defer close(response.done)
-	err := <-response.ready
 	name := message.MessageTypeName(ctx.replayKey.typ)
+	if response.fence != nil {
+		<-response.fence
+		conn.stateMu.Lock()
+		if conn.terminalError != nil {
+			conn.stateMu.Unlock()
+			return
+		}
+		valid := ctx.currentSocket(conn)
+		if assoc := response.release; assoc != nil {
+			valid = valid && conn.associationByID(assoc.ID) == assoc && assoc.pendingRelease == response
+		} else {
+			var wire []byte
+			if valid && activeAssociation(conn.associationByID(ctx.nodeID)) == ctx.association {
+				wire = response.wire
+			}
+			valid = conn.completeDeferredReply(ctx, response, wire)
+		}
+		conn.stateMu.Unlock()
+		if valid {
+			UpfMessageRxLatency.WithLabelValues(name).Observe(time.Since(started).Seconds())
+			if err := conn.sendResponse(ctx, response.wire, response.MessageType(), trace); err != nil {
+				log.Warn().Err(err).Msg("Send fenced PFCP association response")
+			}
+		}
+		// Keep the retiring epoch and its duplicate guard until the socket
+		// attempt returns, even if maintenance runs between validation and I/O.
+		if assoc := response.release; assoc != nil {
+			conn.stateMu.Lock()
+			if assoc.pendingRelease == response {
+				assoc.pendingRelease = nil
+				assoc.fence = nil
+			}
+			conn.stateMu.Unlock()
+		}
+		return
+	}
+	err := <-response.ready
 	PfcpFinalUsageWait.WithLabelValues(name).Observe(time.Since(response.waitStarted).Seconds())
 	if err != nil {
 		// Never complete the in-progress replay entry with a rejection.

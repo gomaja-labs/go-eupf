@@ -206,7 +206,6 @@ static __always_inline int parse_tcp(struct packet_context *ctx) {
         return -1;
 
     ctx->data += len;
-    ctx->tcp = tcp;
     ctx->source_port = bpf_ntohs(tcp->source);
     ctx->destination_port = bpf_ntohs(tcp->dest);
     ctx->ports_present = 1;
@@ -299,7 +298,6 @@ static __always_inline void context_reset(struct packet_context *ctx, char *data
     ctx->ip6 = 0;
     ctx->udp = 0;
     ctx->gtp = 0;
-    ctx->tcp = 0;
     ctx->ip_end = 0;
     ctx->source_port = 0; ctx->destination_port = 0; ctx->ports_present = 0;
     ctx->locally_generated = 0;

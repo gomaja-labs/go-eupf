@@ -244,7 +244,12 @@ Method | URL                              | Description                         
 ------ | -------------------------------- | --------------------------------------------------------------------------- | --------------------------------
 `GET`  | `/api/v1/pfcp_associations`      | Lists the PFCP associations. Returns a list of `NodeAssociationDescription` | `/api/v1/pfcp_associations`
 `GET`  | `/api/v1/pfcp_associations/full` | Lists the full PFCP associations. Returns objects of `NodeAssociation`      | `/api/v1/pfcp_associations/full`
-`POST` | `/api/v1/pfcp_associations/release` | Starts the UP-initiated release of every association; associations and sessions stay until the CP releases them or the grace period ends ([PFCP transport](pfcp-transport.md)). Returns 204 when the supervisor accepts the request and 503 when unavailable or shutting down | `/api/v1/pfcp_associations/release`
+`POST` | `/api/v1/pfcp_associations/release` | Starts UP-initiated release of every association. Returns 204 when the supervisor accepts the request and 503 when unavailable or shutting down. | `/api/v1/pfcp_associations/release`
+
+Forwarding can continue after HTTP 204 during the graceful release period.
+When the CP sends Association Release, the UPF stops forwarding before its
+PFCP Release Response (TS 29.244 V20.2.0 §§6.2.8.2–3). Sessions can remain
+visible while [cleanup](pfcp-transport.md) proceeds in batches of 64.
 
 ### - PFCP sessions
 
