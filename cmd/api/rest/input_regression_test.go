@@ -11,6 +11,23 @@ import (
 	"github.com/gomaja-labs/go-eupf/cmd/core"
 )
 
+func TestRuleWritesRejectedBeforeDataplaneAccess(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h := &ApiHandler{}
+	for name, handler := range map[string]gin.HandlerFunc{
+		"uplink PDR": h.setUplinkPdrValue, "downlink PDR": h.setDownlinkPdrValue,
+		"FAR": h.setFarValue, "QER": h.setQerValue,
+	} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPut, "/", nil)
+		handler(c)
+		if w.Code != http.StatusMethodNotAllowed || w.Header().Get("Allow") != http.MethodGet {
+			t.Errorf("%s write: status %d, Allow %q", name, w.Code, w.Header().Get("Allow"))
+		}
+	}
+}
+
 func TestInvalidPFCPTimersDoNotReplaceTicker(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, body := range []string{"{", "{}", `{"association_setup_timeout":0,"heartbeat_timeout":5}`} {

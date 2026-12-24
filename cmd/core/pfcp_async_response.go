@@ -1,6 +1,8 @@
 package core
 
 import (
+	"encoding/binary"
+	"fmt"
 	"time"
 
 	"github.com/gomaja-labs/go-eupf/cmd/ebpf"
@@ -15,6 +17,7 @@ import (
 // owns one window until the reclaimer signals completion.
 type detachedUsage struct {
 	reports  []*ie.IE
+	volumes  []*ie.IE
 	delivery usageDelivery
 }
 type usageDelivery struct {
@@ -27,15 +30,32 @@ type detachedCounter struct {
 	up, down  uint64
 }
 
-func (u *detachedUsage) detach(id uint32, urr SUrrInfo) func(ebpf.UrrInfo) (uint64, uint64) {
+// Build the complete group while the journal is private. End Time marks the
+// measurement cut, not the later completion of the RCU wait (TS 29.244
+// V20.2.0 §§5.2.2.3.1, 8.2.53 and Tables 7.5.5.2-1, 7.5.7.2-1).
+func (u *detachedUsage) report(profile PfcpProfile, id uint32, urr SUrrInfo, deletion bool) func(ebpf.UrrInfo) {
+	volume := ie.NewVolumeMeasurement(7, 0, 0, 0, 0, 0, 0)
+	fields := []*ie.IE{ie.NewURRID(id), profile.URSEQN(urr.ReportSeqNumber), ie.NewUsageReportTrigger(0, 1<<3, 0), ie.NewStartTime(urr.measurementStart()), ie.NewEndTime(time.Now()), volume}
+	var report *ie.IE
+	if deletion {
+		report = ie.NewUsageReportWithinSessionDeletionResponse(append(fields, profile.UsageReportDeletionVendorIEs()...)...)
+	} else {
+		report = ie.NewUsageReportWithinSessionModificationResponse(fields...)
+	}
+	u.reports = append(u.reports, report)
+	u.volumes = append(u.volumes, volume)
 	i := len(u.delivery.windows)
 	u.delivery.windows = append(u.delivery.windows, detachedCounter{id: id, up: urr.UnreportedUplink, down: urr.UnreportedDownlink})
-	return func(c ebpf.UrrInfo) (uint64, uint64) {
+	return func(c ebpf.UrrInfo) {
 		w := &u.delivery.windows[i]
 		w.up = c.UplinkVolume - urr.UrrInfo.UplinkVolume + urr.UnreportedUplink
 		w.down = c.DownlinkVolume - urr.UrrInfo.DownlinkVolume + urr.UnreportedDownlink
 		w.collected = true
-		return w.up, w.down
+		// TS 29.244 V20.2.0 §8.2.44, flags 0x07. The three 64-bit
+		// fields are the only bytes still unknown at publication.
+		binary.BigEndian.PutUint64(volume.Payload[1:], w.up+w.down)
+		binary.BigEndian.PutUint64(volume.Payload[9:], w.up)
+		binary.BigEndian.PutUint64(volume.Payload[17:], w.down)
 	}
 }
 
@@ -49,73 +69,111 @@ func (d *usageDelivery) recordLoss(reason string) {
 	d.windows = nil
 }
 
-type usageResponse struct {
+type sessionResponse struct {
 	message.Message
-	binding     *sessionBinding
+	wire        []byte
 	usage       *detachedUsage
 	ready       <-chan error
 	done        chan struct{}
 	waitStarted time.Time
 }
 
-func (r *usageResponse) finalize() {
-	switch m := r.Message.(type) {
-	case *message.SessionDeletionResponse:
-		m.UsageReport = r.usage.reports
-	case *message.SessionModificationResponse:
-		m.UsageReport = r.usage.reports
+// TS 29.244 V20.2.0 §§6.3.2.3, 6.3.3.3, 7.2.2. Check both the PFCP
+// encoding and the UDP payload limit before making any rule visible.
+func prepareSessionResponse(msg message.Message, usage *detachedUsage, seid uint64, ipv6 bool) (*sessionResponse, error) {
+	if usage != nil {
+		usage.delivery.seid = seid
+		switch m := msg.(type) {
+		case *message.SessionDeletionResponse:
+			m.UsageReport = usage.reports
+		case *message.SessionModificationResponse:
+			m.UsageReport = usage.reports
+		}
 	}
+	limit := 65507
+	if ipv6 {
+		limit = 65527
+	}
+	n := msg.MarshalLen()
+	if n <= 0 || n > limit {
+		return nil, fmt.Errorf("PFCP response length %d exceeds datagram bounds", n)
+	}
+	r := &sessionResponse{Message: msg, wire: make([]byte, n), usage: usage}
+	if err := msg.MarshalTo(r.wire); err != nil {
+		return nil, err
+	}
+	if usage == nil || len(usage.volumes) == 0 {
+		return r, nil
+	}
+	r.done = make(chan struct{})
+	// The decoder borrows the encoded bytes. Bind each private callback
+	// to its fixed-size payload in the final datagram before it can run.
+	decoded, err := message.Parse(r.wire)
+	if err != nil {
+		return nil, err
+	}
+	var reports []*ie.IE
+	switch m := decoded.(type) {
+	case *message.SessionDeletionResponse:
+		reports = m.UsageReport
+	case *message.SessionModificationResponse:
+		reports = m.UsageReport
+	}
+	if len(reports) != len(usage.volumes) {
+		return nil, fmt.Errorf("missing encoded usage reports")
+	}
+	for i, report := range reports {
+		var payload []byte
+		for _, field := range report.ChildIEs {
+			if field.Type == ie.VolumeMeasurement {
+				payload = field.Payload
+				break
+			}
+		}
+		if len(payload) != 25 || payload[0] != 7 {
+			return nil, fmt.Errorf("invalid encoded usage volume")
+		}
+		usage.volumes[i].Payload = payload
+	}
+	return r, nil
 }
 
-func (conn *PfcpConnection) deferredUsageResponse(ctx RequestContext, binding *sessionBinding, msg message.Message, usage *detachedUsage) message.Message {
-	usage.delivery.seid = binding.session.LocalSEID
-	result := &usageResponse{Message: msg, binding: binding, usage: usage, ready: conn.responseWait}
-	conn.responseWait = nil
-	if result.ready == nil {
-		result.finalize()
-		if ctx.replayEntry != nil {
-			conn.transport.mu.Lock()
-			ctx.replayEntry.delivery = usage.delivery
-			conn.transport.mu.Unlock()
-		}
-		return msg
+func (r *sessionResponse) committed(ctx RequestContext, ready <-chan error) message.Message {
+	r.ready = ready
+	if ready != nil {
+		r.waitStarted = time.Now()
+	} else if ctx.replayEntry == nil {
+		// Direct handler callers consume the concrete response.
+		return r.Message
 	}
-	result.done = make(chan struct{})
-	result.waitStarted = time.Now()
-	return result
+	return r
 }
 
 // Final usage is the only response work that waits for reclamation. State and
 // admission have already committed. A duplicate finds the nil cached outcome
 // and is dropped while this one response waits (TS 29.244 V20.2.0 clause 6.4).
-func (conn *PfcpConnection) completeUsageResponse(response *usageResponse, ctx RequestContext, trace bool, started time.Time) {
+func (conn *PfcpConnection) completeUsageResponse(response *sessionResponse, ctx RequestContext, trace bool, started time.Time) {
 	// Even on shutdown the grace callback owns the counters until it signals.
 	// Drain it once so an invalidated response still accounts for every octet.
 	defer close(response.done)
 	err := <-response.ready
 	name := message.MessageTypeName(ctx.replayKey.typ)
 	PfcpFinalUsageWait.WithLabelValues(name).Observe(time.Since(response.waitStarted).Seconds())
-	msg := response.Message
-	response.finalize()
 	if err != nil {
-		log.Error().Err(err).Uint64("seid", msg.SEID()).Msg("Final usage unavailable after bounded data-plane recovery")
-		conn.stateMu.RLock()
-		msg = conn.errorResponse(msg.MessageType(), msg.SEID(), msg.Sequence(), ie.CauseSystemFailure, nil)
-		conn.stateMu.RUnlock()
-	}
-	var wire []byte
-	if msg != nil {
-		wire = make([]byte, msg.MarshalLen())
-		if encodeErr := msg.MarshalTo(wire); encodeErr != nil {
-			log.Error().Err(encodeErr).Msg("Encode deferred PFCP response")
-			wire = nil
-		}
-	}
-	if err != nil {
+		// Never complete the in-progress replay entry with a rejection.
+		// Restart is observable in Heartbeats (TS 29.244 V20.2.0 §§6.2.2,
+		// 7.4.2, 8.2.65). Association Setup (§6.2.6) ignores the stamp.
 		response.usage.delivery.recordLoss("final usage reclamation failed")
+		conn.stateMu.Lock()
+		conn.failRulesLocked(err)
+		conn.stateMu.Unlock()
+		return
 	}
+	wire := response.wire
 	conn.stateMu.Lock()
-	if !ctx.currentSocket(conn) || ctx.association == nil || activeAssociation(conn.associationByID(ctx.nodeID)) != ctx.association || (ctx.replayKey.typ == message.MsgTypeSessionModificationRequest && response.binding.current() == nil) {
+	// A later Deletion cannot revoke a committed Modification's reply
+	// or its retransmissions (TS 29.244 V20.2.0 §6.4).
+	if !ctx.currentSocket(conn) || ctx.association == nil || activeAssociation(conn.associationByID(ctx.nodeID)) != ctx.association {
 		wire = nil
 	}
 	completed := conn.completeDeferredReply(ctx, response, wire)
@@ -125,7 +183,7 @@ func (conn *PfcpConnection) completeUsageResponse(response *usageResponse, ctx R
 		return
 	}
 	UpfMessageRxLatency.WithLabelValues(name).Observe(time.Since(started).Seconds())
-	if sendErr := conn.sendResponse(ctx, wire, msg.MessageType(), trace); sendErr != nil {
+	if sendErr := conn.sendResponse(ctx, wire, response.MessageType(), trace); sendErr != nil {
 		log.Warn().Err(sendErr).Msg("Send final PFCP usage response")
 	}
 }
@@ -137,4 +195,19 @@ func (conn *PfcpConnection) ruleFailureChannel() <-chan error {
 		return plane.RuleFailures()
 	}
 	return nil
+}
+
+// The supervisor owns shutdown and drains outstanding work before unmapping.
+func (conn *PfcpConnection) failRulesLocked(err error) {
+	if conn.terminalError != nil {
+		return
+	}
+	conn.terminalError = err
+	if conn.failures == nil {
+		conn.failures = make(chan error, 1)
+	}
+	select {
+	case conn.failures <- err:
+	default:
+	}
 }

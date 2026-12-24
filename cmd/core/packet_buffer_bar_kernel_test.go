@@ -31,16 +31,16 @@ func TestPacketBufferBARCountsShareDirectionsWithoutRestrictingOtherFARs(t *test
 	far.BARID = &barID
 	after.FARs[1] = far
 	after.FARs[2] = SFarInfo{FarInfo: ebpf.FarInfo{Action: 4}}
-	start, finish := conn.prepareSessionMutation(after, updateSessionMutation, true)
+	mutation := conn.prepareSessionMutation(after, updateSessionMutation, true)
 	defer func() {
 		conn.stateMu.Lock()
 		defer conn.stateMu.Unlock()
-		if err := finish(false); err != nil {
+		if err := mutation.rollback(); err != nil {
 			t.Error(err)
 		}
 	}()
 	conn.stagePacketBuffering(assoc, session, after, updateSessionMutation, false)
-	if err := start(); err != nil {
+	if err := mutation.start(); err != nil {
 		conn.stateMu.Unlock()
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestPacketBufferBARCountsShareDirectionsWithoutRestrictingOtherFARs(t *test
 		conn.stateMu.Unlock()
 		t.Fatal(err)
 	}
-	if err := finish(true); err != nil {
+	if err := mutation.publish(); err != nil {
 		conn.stateMu.Unlock()
 		t.Fatal(err)
 	}

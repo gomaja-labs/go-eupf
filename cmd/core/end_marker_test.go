@@ -12,7 +12,7 @@ import (
 	"github.com/gomaja-labs/go-pfcp/message"
 )
 
-// TS 29.244 V20.2.0 table 7.5.4.3-1 and clause 5.3.2;
+// TS 29.244 V20.2.0 table 7.5.4.3-2 and clause 5.3.2;
 // TS 29.281 V19.2.0 clauses 4.4.2.6, 4.4.3.6 and 7.3.2.
 func TestEndMarkerOnChangedDownstreamFTEID(t *testing.T) {
 	for _, tc := range []struct {
@@ -141,12 +141,8 @@ func TestEndMarkerShutdownReturnsQueuedReservations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := first.submit(); err != nil {
-		t.Fatal(err)
-	}
-	if err := second.submit(); err != nil {
-		t.Fatal(err)
-	}
+	first.submit()
+	second.submit()
 	go s.run()
 	<-entered
 	closed := make(chan struct{})

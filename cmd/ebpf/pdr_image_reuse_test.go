@@ -31,7 +31,7 @@ func TestPDRImageReuseKeepsCommittedAndRollbackImages(t *testing.T) {
 			_ = tx.Rollback()
 			t.Fatal(err)
 		}
-		if err := tx.publishPDRs(); err != nil {
+		if err := tx.flushPDRs(); err != nil {
 			_ = tx.Rollback()
 			t.Fatal(err)
 		}

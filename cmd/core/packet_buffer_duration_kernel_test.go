@@ -79,17 +79,17 @@ func installPacketBufferDuration(t *testing.T, conn *PfcpConnection, assoc *Node
 	far := after.FARs[1]
 	far.BARID = &barID
 	after.FARs[1] = far
-	start, finish := conn.prepareSessionMutation(after, updateSessionMutation, true)
+	mutation := conn.prepareSessionMutation(after, updateSessionMutation, true)
 	defer func() {
-		if err := finish(false); err != nil {
+		if err := mutation.rollback(); err != nil {
 			t.Error(err)
 		}
 	}()
 	conn.stagePacketBuffering(assoc, before, after, updateSessionMutation, false)
-	if err := start(); err != nil {
+	if err := mutation.start(); err != nil {
 		t.Fatal(err)
 	}
-	if err := finish(true); err != nil {
+	if err := mutation.publish(); err != nil {
 		t.Fatal(err)
 	}
 	assoc.Sessions[11] = after

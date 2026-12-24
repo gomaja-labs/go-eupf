@@ -18,13 +18,13 @@ func setBufferAction(conn *PfcpConnection, assoc *NodeAssociation, before *Sessi
 	far := after.FARs[1]
 	far.FarInfo.Action = action
 	after.FARs[1] = far
-	start, finish := conn.prepareSessionMutation(after, updateSessionMutation, true)
+	mutation := conn.prepareSessionMutation(after, updateSessionMutation, true)
 	conn.stagePacketBuffering(assoc, before, after, updateSessionMutation, false)
-	if err := start(); err != nil {
-		_ = finish(false)
+	if err := mutation.start(); err != nil {
+		_ = mutation.rollback()
 		return nil, err
 	}
-	if err := finish(true); err != nil {
+	if err := mutation.publish(); err != nil {
 		return nil, err
 	}
 	assoc.Sessions[after.LocalSEID] = after

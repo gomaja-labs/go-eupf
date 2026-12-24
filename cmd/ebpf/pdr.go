@@ -376,15 +376,14 @@ func (bpfObjects *BpfObjects) NewUrr(urrInfo UrrInfo) (uint32, error) {
 	}
 	log.Debug().Msgf("EBPF: Put URR: internalId=%d, urrInfo=%+v", internalId, urrInfo)
 
-	urrToStore := IpEntrypointUrrInfo{
-		Ul: urrInfo.UplinkVolume,
-		Dl: urrInfo.DownlinkVolume,
-	}
-
-	if err := bpfObjects.UrrMap.Put(internalId, &urrToStore); err != nil {
+	bpfObjects.urrMemoryMu.RLock()
+	defer bpfObjects.urrMemoryMu.RUnlock()
+	slot, err := bpfObjects.urrMemory.urr(internalId)
+	if err != nil {
 		bpfObjects.ReleaseURR(internalId)
 		return 0, fmt.Errorf("create URR: %w", err)
 	}
+	slot.store(urrInfo)
 	return internalId, nil
 }
 
@@ -401,44 +400,27 @@ func (bpfObjects *BpfObjects) UpdateUrr(internalId uint32, urrInfo UrrInfo) erro
 	return err
 }
 
-func (bpfObjects *BpfObjects) GetUrr(internalId uint32) (UrrInfo, error) {
-	log.Debug().Msgf("EBPF: Get URR: internalId=%d", internalId)
-
-	urrToStore := IpEntrypointUrrInfo{}
-	if err := bpfObjects.UrrMap.Lookup(internalId, &urrToStore); err != nil {
+func (b *BpfObjects) GetUrr(id uint32) (UrrInfo, error) {
+	b.urrMemoryMu.RLock()
+	defer b.urrMemoryMu.RUnlock()
+	slot, err := b.urrMemory.urr(id)
+	if err != nil {
 		return UrrInfo{}, err
 	}
-
-	urrInfo := UrrInfo{
-		UplinkVolume:   urrToStore.Ul,
-		DownlinkVolume: urrToStore.Dl,
-	}
-	return urrInfo, nil
+	return slot.load(), nil
 }
 
-func (bpfObjects *BpfObjects) DeleteUrr(internalId uint32) (UrrInfo, error) {
-	if internalId == 0 {
-		return UrrInfo{}, fmt.Errorf("cannot delete reserved URR 0")
-	}
-	log.Debug().Msgf("EBPF: Delete URR: internalId=%d", internalId)
-
-	urrToStore := IpEntrypointUrrInfo{}
-	if err := bpfObjects.UrrMap.Lookup(internalId, &urrToStore); err != nil {
-		if isKeyAbsent(err) {
-			return UrrInfo{}, nil
-		}
+func (b *BpfObjects) DeleteUrr(id uint32) (UrrInfo, error) {
+	b.urrMemoryMu.RLock()
+	defer b.urrMemoryMu.RUnlock()
+	slot, err := b.urrMemory.urr(id)
+	if err != nil {
 		return UrrInfo{}, err
 	}
-	if err := bpfObjects.UrrMap.Update(internalId, &IpEntrypointUrrInfo{}, ebpf.UpdateExist); err != nil && !isKeyAbsent(err) {
-		return UrrInfo{}, err
-	}
-
-	bpfObjects.ReleaseURR(internalId)
-	urrInfo := UrrInfo{
-		UplinkVolume:   urrToStore.Ul,
-		DownlinkVolume: urrToStore.Dl,
-	}
-	return urrInfo, nil
+	final := slot.load()
+	slot.store(UrrInfo{})
+	b.ReleaseURR(id)
+	return final, nil
 }
 
 type ForwardingPlaneController interface {
@@ -755,7 +737,14 @@ func (b *BpfObjects) ResetUrr(id uint32) error {
 	if id == 0 {
 		return fmt.Errorf("reserved URR slot")
 	}
-	return b.UrrMap.Put(id, &IpEntrypointUrrInfo{})
+	b.urrMemoryMu.RLock()
+	defer b.urrMemoryMu.RUnlock()
+	slot, err := b.urrMemory.urr(id)
+	if err != nil {
+		return err
+	}
+	slot.store(UrrInfo{})
+	return nil
 }
 
 // lookupRuleValue requires an exact rule key. LPM lookup may otherwise return a

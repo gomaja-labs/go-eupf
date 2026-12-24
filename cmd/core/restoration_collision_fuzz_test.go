@@ -42,8 +42,8 @@ func FuzzRestorationCollisionPreservesLeases(f *testing.F) {
 		for _, field := range request.CreatePDR {
 			_ = context.extractPDR(field, &SPDRInfo{PdrID: 1})
 		}
-		if err := reclaimReservations(journal.Rollback()); err != nil {
-			t.Fatal(err)
+		if reclaim := journal.Rollback(); reclaim != nil {
+			reclaim()
 		}
 		if !resources.FTEIDM.HasTEID(1) {
 			t.Fatal("collision lookup changed the explicit lease")

@@ -362,13 +362,6 @@ func (conn *PfcpConnection) reserveBoundPacketBuffers(binding *sessionBinding, s
 	return owner, nil
 }
 
-func (conn *PfcpConnection) activatePacketBuffers(owner *bufferOwner) {
-	conn.registerBindingLocked(owner.binding)
-	owner.active = true
-	conn.applyDownlinkDurationLocked(owner.binding.session, time.Now())
-	conn.packetBuffers.noteQueued(owner)
-}
-
 // Publication can finish after the reader has already copied a record. Keep
 // notification progress separate from consumption so the first committed
 // packet remains the first one reported, including out-of-order ring delivery.

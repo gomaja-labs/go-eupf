@@ -21,25 +21,40 @@ import (
 // calls remain inside that reader; redirects consume no rule pointers after
 // return. This also covers every local-tunnel tail call in the same invocation.
 type ruleGrace struct {
-	inner, outer  *cilium.Map
-	mu            sync.Mutex
-	pending       []graceWork
-	wake          chan struct{}
-	stop          chan struct{}
-	done          chan struct{}
-	err           error
-	failures      chan error
-	synchronize   func() error
-	capacityReady chan struct{}
+	inner, outer              *cilium.Map
+	mu                        sync.Mutex
+	firstPending, lastPending *graceWork
+	wake                      chan struct{}
+	stop                      chan struct{}
+	done                      chan struct{}
+	err                       error
+	failures                  chan error
+	synchronize               func() error
+	capacityReady             chan struct{}
 }
 
 type graceWork struct {
+	next      *graceWork
+	usage     []func()
 	reclaim   func() error
 	done      chan error
 	graced    bool
 	sessionID uint64
 	failedAt  time.Time
 	delay     time.Duration
+}
+
+// A successful barrier settles the detached windows exactly once. Retrying
+// unrelated slot cleanup must neither reread a reused ID nor delay the reply.
+func (w *graceWork) collectUsage() {
+	if len(w.usage) == 0 {
+		return
+	}
+	for _, collect := range w.usage {
+		collect()
+	}
+	w.done <- nil
+	w.usage, w.done = nil, nil
 }
 
 func newRuleGrace() (*ruleGrace, error) {
@@ -59,9 +74,22 @@ func newRuleGrace() (*ruleGrace, error) {
 	return g, nil
 }
 
-func (g *ruleGrace) enqueue(work graceWork) {
+// The journal reserves its queue node before publishing descriptors. Linking
+// it into the ordered batch requires no growing slice on the commit path.
+func (g *ruleGrace) pushLocked(work *graceWork) {
+	if g.lastPending == nil {
+		g.firstPending = work
+	} else {
+		g.lastPending.next = work
+	}
+	g.lastPending = work
+}
+
+func (g *ruleGrace) enqueue(work graceWork) { g.enqueuePrepared(&work) }
+
+func (g *ruleGrace) enqueuePrepared(work *graceWork) {
 	g.mu.Lock()
-	g.pending = append(g.pending, work)
+	g.pushLocked(work)
 	g.mu.Unlock()
 	select {
 	case g.wake <- struct{}{}:
@@ -74,7 +102,7 @@ func (g *ruleGrace) retire(reclaims []func() error, graced bool) {
 	}
 	g.mu.Lock()
 	for _, reclaim := range reclaims {
-		g.pending = append(g.pending, graceWork{reclaim: reclaim, graced: graced})
+		g.pushLocked(&graceWork{reclaim: reclaim, graced: graced})
 	}
 	g.mu.Unlock()
 	select {
@@ -112,7 +140,7 @@ func (g *ruleGrace) waitForCapacity(deadline time.Time) error {
 	if ready == nil {
 		ready = make(chan struct{})
 		g.capacityReady = ready
-		g.pending = append(g.pending, graceWork{reclaim: func() error {
+		g.pushLocked(&graceWork{reclaim: func() error {
 			g.mu.Lock()
 			g.capacityReady = nil
 			close(ready)
@@ -152,52 +180,57 @@ const ruleGraceBatchWindow = time.Millisecond
 
 func (g *ruleGrace) reclaimBatch(barrier func() error) {
 	g.mu.Lock()
-	work := g.pending
-	g.pending = nil
+	work := g.firstPending
+	g.firstPending, g.lastPending = nil, nil
 	g.mu.Unlock()
-	for len(work) > 0 {
-		var retry []graceWork
+	for work != nil {
 		var graceErr error
-		for _, item := range work {
+		for item := work; item != nil; item = item.next {
 			if !item.graced {
 				graceErr = barrier()
 				break
 			}
 		}
-		for _, item := range work {
-			if graceErr != nil {
-				if g.retryWork(&item, graceErr) {
-					retry = append(retry, item)
-				}
-				continue
-			}
-			item.graced = true
-			if item.reclaim != nil {
-				if err := item.reclaim(); err != nil {
-					if g.retryWork(&item, err) {
-						retry = append(retry, item)
-					}
-					continue
+
+		var retry, last *graceWork
+		var delay time.Duration
+		for work != nil {
+			item := work
+			work, item.next = item.next, nil
+			err := graceErr
+			if err == nil {
+				item.graced = true
+				item.collectUsage()
+				if item.reclaim != nil {
+					err = item.reclaim()
 				}
 			}
-			if item.done != nil {
-				item.done <- nil
+			if err == nil {
+				if item.done != nil {
+					item.done <- nil
+				}
+			} else if g.retryWork(item, err) {
+				if last == nil {
+					retry = item
+				} else {
+					last.next = item
+				}
+				last = item
+				delay = max(delay, item.delay)
 			}
 		}
-		if len(retry) == 0 {
+		if last == nil {
 			return
-		}
-		delay := time.Duration(0)
-		for _, item := range retry {
-			delay = max(delay, item.delay)
 		}
 		time.Sleep(delay)
 		g.mu.Lock()
-		work = append(retry, g.pending...)
-		g.pending = nil
+		last.next = g.firstPending
+		g.firstPending, g.lastPending = nil, nil
 		g.mu.Unlock()
+		work = retry
 	}
 }
+
 func (g *ruleGrace) retryWork(item *graceWork, err error) bool {
 	now := time.Now()
 	if item.failedAt.IsZero() {

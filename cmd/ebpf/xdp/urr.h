@@ -13,10 +13,13 @@ struct urr_info {
     __u64 dl;
 };
 
-/* URR ID -> URR */
+/* Shared with Go. XDP adds to each aligned counter independently. */
+_Static_assert(sizeof(struct urr_info) == 16 && __alignof__(struct urr_info) == 8,
+               "URR counter ABI");
 struct
 {
     __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, __u32);
     __type(value, struct urr_info);
     __uint(max_entries, URR_MAP_SIZE);

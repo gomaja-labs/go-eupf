@@ -9,6 +9,10 @@ import (
 	cilium "github.com/cilium/ebpf"
 )
 
+type bufferPreparation struct{}
+
+func (*bufferPreparation) stopPreparationLocked() {}
+
 func (b *BpfObjects) RenderBufferedPacket(record BufferRecord, far uint32) (RenderedBuffer, error) {
 	return RenderedBuffer{}, errors.New("buffer rendering requires Linux")
 }

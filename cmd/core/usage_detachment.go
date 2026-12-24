@@ -3,8 +3,6 @@ package core
 import (
 	"time"
 
-	"github.com/gomaja-labs/go-eupf/cmd/ebpf"
-
 	"github.com/gomaja-labs/go-pfcp/ie"
 )
 
@@ -33,14 +31,6 @@ func (conn *PfcpConnection) planStoppedUsage(pool *OperationPool, session *Sessi
 		}
 		old := session.URRs[id]
 		replacement := uint32(0)
-		collect := usage.detach(id, old)
-		emit := func(counters ebpf.UrrInfo) {
-			up, down := collect(counters)
-			if up != 0 || down != 0 || replacement != 0 {
-				// TS 29.244 V20.2.0 table 7.5.5.2-1.
-				usage.reports = append(usage.reports, ie.NewUsageReportWithinSessionModificationResponse(ie.NewURRID(id), conn.profile.URSEQN(old.ReportSeqNumber), ie.NewUsageReportTrigger(0, 1<<3, 0), ie.NewStartTime(old.measurementStart()), ie.NewEndTime(time.Now()), ie.NewVolumeMeasurement(7, up+down, up, down, 0, 0, 0)))
-			}
-		}
 		pool.AddRule(ie.RuleIDTypeURR, id, Operation{
 			Reserve: func() error {
 				proxy, ok := maps.(*sessionMapProxy)
@@ -69,7 +59,7 @@ func (conn *PfcpConnection) planStoppedUsage(pool *OperationPool, session *Sessi
 			},
 			Retire: func() error {
 				if replacement != 0 {
-					return deferUsage(maps, old.GlobalId, emit)
+					return deferUsage(maps, old.GlobalId, usage.report(conn.profile, id, old, false))
 				}
 				counters, err := maps.GetUrr(old.GlobalId)
 				if err != nil {
@@ -78,9 +68,9 @@ func (conn *PfcpConnection) planStoppedUsage(pool *OperationPool, session *Sessi
 				if err := maps.ResetUrr(old.GlobalId); err != nil {
 					return err
 				}
-				emit(counters)
 				urr := old
 				if counters.UplinkVolume != old.UrrInfo.UplinkVolume || counters.DownlinkVolume != old.UrrInfo.DownlinkVolume || old.UnreportedUplink+old.UnreportedDownlink > 0 {
+					usage.report(conn.profile, id, old, false)(counters)
 					urr.ReportSeqNumber++
 				}
 				urr.UrrInfo.UplinkVolume, urr.UrrInfo.DownlinkVolume = 0, 0

@@ -33,10 +33,33 @@ func (conn *PfcpConnection) sessionResources() *service.ResourceManager {
 	return conn.ResourceManager
 }
 
+type sessionMutation struct {
+	install      func()
+	discardIndex func()
+	markers      *endMarkerBatch
+	start        func() error
+	publish      func() error
+	rollback     func() error
+	ready        <-chan error
+}
+
+type deferredRetirement interface {
+	RetireResources(func() error)
+	UsageCompletion() <-chan error
+}
+
+func retireAfterGrace(tx deferredRetirement, reclaim func()) {
+	if reclaim == nil {
+		tx.RetireResources(nil)
+		return
+	}
+	tx.RetireResources(func() error { reclaim(); return nil })
+}
+
 // prepareSessionMutation creates the private reservation view under stateMu.
 // Parsing and validation finish before map publication. Commit then
 // reserves every rule slot before applying the first map write.
-func (conn *PfcpConnection) prepareSessionMutation(session *Session, kind sessionMutationKind, resourceChanges bool) (func() error, func(bool) error) {
+func (conn *PfcpConnection) prepareSessionMutation(session *Session, kind sessionMutationKind, resourceChanges bool) *sessionMutation {
 	previous := sessionRuleCounts(session)
 	if kind == createSessionMutation {
 		previous = ebpf.RuleCounts{}
@@ -56,12 +79,15 @@ func (conn *PfcpConnection) prepareSessionMutation(session *Session, kind sessio
 	}
 	proxy := &sessionMapProxy{maps}
 	conn.mapOperations, conn.reservation = proxy, journal.View()
+	m := new(sessionMutation)
 	var tx ebpf.RuleTransaction
-	start := func() error {
+	var async deferredRetirement
+	m.start = func() error {
 		var err error
 		tx, err = maps.BeginRuleTransaction(session.LocalSEID)
 		if err == nil {
 			proxy.ForwardingPlaneController = tx
+			async, _ = tx.(deferredRetirement)
 		}
 		if err != nil {
 			return &requestIEError{ie.CauseSystemFailure, 0, err}
@@ -101,142 +127,151 @@ func (conn *PfcpConnection) prepareSessionMutation(session *Session, kind sessio
 		return nil
 	}
 	finished := false
-	finish := func(commit bool) error {
+	closeJournal := func() {
+		finished = true
+		session.bufferPlan = nil
+		conn.mapOperations, conn.reservation = maps, nil
+		unlockReservations()
+	}
+	retirement := func(reclaim func(), committing bool) (func(), func()) {
+		release := kind == createSessionMutation && !committing || kind == deleteSessionMutation && committing
+		activity := session.activity
+		releaseActivity := activity != nil && (kind == deleteSessionMutation && committing || !committing && session.activityReserved)
+		releaseBufferOwner := !committing && session.bufferPlan != nil && session.bufferPlan.created && session.bufferPlan.owner != nil
+		if !release && !releaseActivity && !releaseBufferOwner {
+			return reclaim, func() {}
+		}
+		releaseResources := func() {
+			if releaseActivity {
+				activity.controller.ReleaseSessionActivity(activity.slot)
+			}
+			if release {
+				resources.ReleaseSession(owner)
+			}
+		}
+		completion := &sessionRetirement{release: func() {
+			if releaseActivity {
+				activity.afterReadings(releaseResources)
+			} else {
+				releaseResources()
+			}
+		}}
+		var packetOwner *bufferOwner
+		if release && session.buffers != nil && session.bufferPlan != nil && session.bufferPlan.owner != nil {
+			packetOwner = session.buffers.owner
+		} else if releaseBufferOwner {
+			packetOwner = session.bufferPlan.owner
+		}
+		resourcesDone := make(chan struct{})
+		var resourceCompletion sync.Once
+		allow := func() {
+			if packetOwner != nil {
+				packetOwner.resourcesDone = resourcesDone
+				if release {
+					packetOwner.retirement = completion
+				}
+			}
+			completion.allow()
+		}
+		return func() {
+			if reclaim != nil {
+				reclaim()
+			}
+			if release && packetOwner == nil || !release && releaseActivity {
+				completion.retired()
+			}
+			if packetOwner != nil {
+				resourceCompletion.Do(func() { close(resourcesDone) })
+				if conn.packetBuffers != nil {
+					conn.packetBuffers.signal()
+				}
+			}
+		}, allow
+	}
+	m.rollback = func() error {
 		if finished {
 			return nil
 		}
-		finished = true
-		defer func() { session.bufferPlan = nil }()
-		defer unlockReservations()
-		defer func() { conn.mapOperations, conn.reservation = maps, nil }()
-		retirement := func(reclaim func() error, committing bool) (func() error, func()) {
-			release := kind == createSessionMutation && !committing || kind == deleteSessionMutation && committing
-			activity := session.activity
-			releaseActivity := activity != nil && (kind == deleteSessionMutation && committing || !committing && session.activityReserved)
-			releaseBufferOwner := !committing && session.bufferPlan != nil && session.bufferPlan.created && session.bufferPlan.owner != nil
-			if !release && !releaseActivity && !releaseBufferOwner {
-				return reclaim, func() {}
-			}
-			releaseResources := func() {
-				if releaseActivity {
-					activity.controller.ReleaseSessionActivity(activity.slot)
-				}
-				if release {
-					resources.ReleaseSession(owner)
-				}
-			}
-			completion := &sessionRetirement{release: func() {
-				if releaseActivity {
-					activity.afterReadings(releaseResources)
-				} else {
-					releaseResources()
-				}
-			}}
-			var packetOwner *bufferOwner
-			if release && session.buffers != nil && session.bufferPlan != nil && session.bufferPlan.owner != nil {
-				packetOwner = session.buffers.owner
-				packetOwner.retirement = completion
-			} else if releaseBufferOwner {
-				packetOwner = session.bufferPlan.owner
-			}
-			resourcesDone := make(chan struct{})
-			var resourceCompletion sync.Once
-			if packetOwner != nil {
-				packetOwner.resourcesDone = resourcesDone
-			}
-			return func() error {
-				err := reclaimReservations(reclaim)
-				if err == nil {
-					if !release {
-						if releaseActivity {
-							completion.retired()
-						}
-						if packetOwner != nil {
-							resourceCompletion.Do(func() { close(resourcesDone) })
-							if conn.packetBuffers != nil {
-								conn.packetBuffers.signal()
-							}
-						}
-					} else if packetOwner == nil {
-						completion.retired()
-					} else {
-						resourceCompletion.Do(func() { close(resourcesDone) })
-						if conn.packetBuffers != nil {
-							conn.packetBuffers.signal()
-						}
-					}
-				}
-				return err
-			}, completion.allow
+		defer closeJournal()
+		if m.discardIndex != nil {
+			m.discardIndex()
 		}
-		if tx == nil {
-			reclaim, allow := retirement(journal.Rollback(), false)
-			err := reclaimReservations(reclaim)
-			if err == nil {
-				allow()
-			}
-			return err
+		reclaim, allow := retirement(journal.Rollback(), false)
+		if async != nil {
+			retireAfterGrace(async, reclaim)
 		}
-		async, deferred := tx.(interface {
-			RetireResources(func() error)
-			UsageCompletion() <-chan error
-		})
-		rollback := func() error {
-			reclaim, allow := retirement(journal.Rollback(), false)
-			if deferred {
-				async.RetireResources(reclaim)
-			}
-			err := tx.Rollback()
-			if !deferred && err == nil {
-				err = reclaimReservations(reclaim)
-			}
-			// The deferred callback runs only after a successful undo and
-			// reclamation, including when the grace worker repairs the undo.
-			// A creation that never became live needs no later deletion.
-			if deferred || err == nil {
-				allow()
-			}
-			if session.bufferPlan != nil {
-				session.bufferPlan.finish(conn, false, err == nil)
-			}
-			return err
+		var err error
+		if tx != nil {
+			err = tx.Rollback()
 		}
-		if !commit {
-			return rollback()
+		// Deferred reclamation runs only after a successful undo, including
+		// when the grace worker repairs a failed first attempt.
+		if async == nil && err == nil && reclaim != nil {
+			reclaim()
 		}
-		if !deferred && journal.Releases() {
-			if err := tx.SynchronizeRules(); err != nil {
-				return joinRollbackError(err, rollback())
-			}
+		if async != nil || err == nil {
+			allow()
 		}
 		if session.bufferPlan != nil {
-			if err := session.bufferPlan.publish(conn, tx); err != nil {
-				return joinRollbackError(err, rollback())
-			}
+			session.bufferPlan.finish(conn, false, err == nil)
 		}
-		reclaim, allow := retirement(journal.Commit(), true)
-		if deferred {
-			async.RetireResources(reclaim)
-		}
-		if err := tx.Commit(); err != nil {
-			return joinRollbackError(err, rollback())
-		}
+		return err
+	}
+	// TS 29.244 V20.2.0 §§6.3.2.3, 6.3.3.3. Only failures before
+	// publication can reject the draft. A successful Commit has detached
+	// the previous versions, so finishing cannot roll back or return an error.
+	finish := func(reclaim, allow func()) {
 		if session.bufferPlan != nil {
 			session.bufferPlan.finish(conn, true, true)
 		}
 		session.activityReserved = false
-		if deferred {
-			allow()
-			conn.responseWait = async.UsageCompletion()
-			return nil
+		if m.install != nil {
+			m.install()
 		}
-		err := reclaimReservations(reclaim)
-		if err == nil {
-			allow()
+		if async != nil {
+			m.ready = async.UsageCompletion()
+		} else if reclaim != nil {
+			reclaim()
 		}
-		return err
+		allow()
+		closeJournal()
 	}
-	return start, finish
+	m.publish = func() error {
+		if finished || tx == nil {
+			return errors.New("session mutation is not active")
+		}
+		if session.bufferPlan != nil {
+			if err := session.bufferPlan.prepare(conn, tx); err != nil {
+				return joinRollbackError(err, m.rollback())
+			}
+		}
+		if async == nil && (journal.Releases() || m.markers != nil) {
+			if err := tx.SynchronizeRules(); err != nil {
+				return joinRollbackError(err, m.rollback())
+			}
+		}
+		reclaim, allow := retirement(journal.Commit(), true)
+		// TS 29.244 V20.2.0 Table 7.5.4.3-2. Attach the reserved SNDEM
+		// batch to this publication's grace, before Commit can succeed.
+		if batch := m.markers; batch != nil {
+			release := reclaim
+			reclaim = func() {
+				batch.submit()
+				if release != nil {
+					release()
+				}
+			}
+		}
+		if async != nil {
+			retireAfterGrace(async, reclaim)
+		}
+		if err := tx.Commit(); err != nil {
+			return joinRollbackError(err, m.rollback())
+		}
+		finish(reclaim, allow)
+		return nil
+	}
+	return m
 }
 
 func sessionRuleCounts(session *Session) ebpf.RuleCounts {
@@ -366,11 +401,4 @@ func deferUsage(controller ebpf.ForwardingPlaneController, id uint32, report fun
 func (proxy *sessionMapProxy) asynchronousUsage() bool {
 	_, ok := proxy.ForwardingPlaneController.(interface{ UsageCompletion() <-chan error })
 	return ok
-}
-
-func reclaimReservations(reclaim func() error) error {
-	if reclaim == nil {
-		return nil
-	}
-	return reclaim()
 }

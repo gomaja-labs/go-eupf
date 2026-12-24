@@ -65,14 +65,14 @@ func TestPacketBufferCancellationReclaimsPackets(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			start, finish := conn.prepareSessionMutation(after, updateSessionMutation, true)
+			mutation := conn.prepareSessionMutation(after, updateSessionMutation, true)
 			conn.stagePacketBuffering(assoc, before, after, updateSessionMutation, outcome == "DROBU")
-			err := start()
+			err := mutation.start()
 			if err == nil {
-				err = finish(true)
+				err = mutation.publish()
 			}
 			if err != nil {
-				_ = finish(false)
+				_ = mutation.rollback()
 				conn.stateMu.Unlock()
 				t.Fatal(err)
 			}

@@ -195,13 +195,13 @@ func (conn *PfcpConnection) applyPacketBufferReportUpdate(before *Session, work 
 	if work.after != nil {
 		candidate.barRevision = work.after.revision
 	}
-	start, finish := conn.prepareSessionMutation(candidate, updateSessionMutation, true)
-	defer func() { result = errors.Join(result, finish(false)) }()
+	mutation := conn.prepareSessionMutation(candidate, updateSessionMutation, true)
+	defer func() { result = errors.Join(result, mutation.rollback()) }()
 	conn.stagePacketBuffering(work.request.binding.association, before, candidate, updateSessionMutation, work.drop)
-	if err := start(); err != nil {
+	if err := mutation.start(); err != nil {
 		return nil, err
 	}
-	if err := finish(true); err != nil {
+	if err := mutation.publish(); err != nil {
 		return nil, err
 	}
 	work.request.binding.publish(candidate)

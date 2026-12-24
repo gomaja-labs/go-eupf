@@ -169,3 +169,17 @@ func TestAfterRuleGraceDoesNotRunBeforeOldReadersFinish(t *testing.T) {
 		t.Fatal("closed map lifetime admitted callback")
 	}
 }
+
+// A drained queue is the common case when modifications arrive one at a time.
+// The publication path already owns a prepared grace record at this point.
+func TestPreparedGraceEnqueueDoesNotAllocate(t *testing.T) {
+	g := &ruleGrace{wake: make(chan struct{}, 1)}
+	work := &graceWork{sessionID: 1}
+	allocs := testing.AllocsPerRun(100, func() {
+		g.enqueuePrepared(work)
+		g.reclaimBatch(func() error { return nil })
+	})
+	if allocs != 0 {
+		t.Fatalf("prepared grace work required %.0f more allocations after publication", allocs)
+	}
+}

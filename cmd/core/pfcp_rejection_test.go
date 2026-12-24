@@ -6,6 +6,7 @@ package core
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"math"
 	"net"
 	"net/netip"
@@ -324,7 +325,7 @@ func TestRejectionTransactions(t *testing.T) {
 	}
 }
 
-func TestRejectionDeferredUsage(t *testing.T) {
+func TestTerminalGraceFailureKeepsCommittedOutcome(t *testing.T) {
 	for _, req := range []message.Message{
 		message.NewSessionModificationRequest(11, 2, ie.NewRemoveURR(ie.NewURRID(9))),
 		message.NewSessionDeletionRequest(11, 2),
@@ -333,16 +334,37 @@ func TestRejectionDeferredUsage(t *testing.T) {
 			conn := newProtocolConnection(t)
 			plane := &delayedUsagePlane{}
 			conn.mapOperations = plane
-			peer := identityPeer(t, "127.0.0.25", 0)
+			peer := identityPeer(t, "127.0.0.1", 0)
 			identitySetup(t, conn, peer, "cp.example")
 			s := NewSession(11, 22, "", "", false)
 			s.NewUrr(9, 1, ebpf.UrrInfo{})
 			conn.indexSession(conn.associationByID("cp.example"), s, 1)
-			conn.Handle(protocolWire(t, req), peer.LocalAddr().(*net.UDPAddr))
+			wire, addr := protocolWire(t, req), peer.LocalAddr().(*net.UDPAddr)
+			failures := conn.Failures()
+			conn.Handle(wire, addr)
 			done := pendingDone(t, conn)
 			plane.transaction.ready <- syscall.EIO
 			waitUsage(t, done)
-			checkRejection(t, readTransaction(t, peer), req.MessageType()+1, 2, 22, 77)
+			conn.Handle(wire, addr)
+			if reply := pipelineRead(t, peer, 30*time.Millisecond); reply != nil || pendingDone(t, conn) != done {
+				t.Fatal("terminal failure sent a response or replaced the pending replay")
+			}
+			current := conn.associationByID("cp.example").Sessions[11]
+			if req.MessageType() == message.MsgTypeSessionDeletionRequest {
+				if current != nil {
+					t.Fatal("committed deletion rolled back")
+				}
+			} else if current == nil || len(current.URRs) != 0 {
+				t.Fatal("committed modification rolled back")
+			}
+			select {
+			case err := <-failures:
+				if !errors.Is(err, syscall.EIO) || !errors.Is(conn.FatalError(), err) {
+					t.Fatal("missing terminal error")
+				}
+			default:
+				t.Fatal("no shutdown signal")
+			}
 		})
 	}
 }

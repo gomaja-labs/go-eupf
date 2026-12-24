@@ -26,6 +26,13 @@ func (conn *PfcpConnection) reservePacketBuffers(association *NodeAssociation, s
 	return conn.reserveBoundPacketBuffers(&sessionBinding{association: association, session: session}, session)
 }
 
+func (conn *PfcpConnection) activatePacketBuffers(owner *bufferOwner) {
+	conn.registerBindingLocked(owner.binding)
+	owner.active = true
+	conn.applyDownlinkDurationLocked(owner.binding.session, time.Now())
+	conn.packetBuffers.noteQueued(owner)
+}
+
 func packetBufferFixture(t *testing.T) (*ebpf.BpfObjects, *PacketBuffering, *PfcpConnection, *NodeAssociation, *Session, *net.UDPConn) {
 	return packetBufferFixtureOptions(t, BufferingOptions{Packets: 8, PerSession: 4, FrameBytes: ebpf.BufferFrameSize, Retention: time.Minute})
 }
@@ -211,17 +218,17 @@ func TestSessionJournalReservesAndRollsBackPacketBuffers(t *testing.T) {
 		conn.stateMu.Unlock()
 		t.Fatal(err)
 	}
-	start, finish := conn.prepareSessionMutation(session, createSessionMutation, true)
+	mutation := conn.prepareSessionMutation(session, createSessionMutation, true)
 	defer func() {
 		conn.stateMu.Lock()
-		err := finish(false)
+		err := mutation.rollback()
 		conn.stateMu.Unlock()
 		if err != nil {
 			t.Error(err)
 		}
 	}()
 	conn.stagePacketBuffering(assoc, nil, session, createSessionMutation, false)
-	if err := start(); err != nil {
+	if err := mutation.start(); err != nil {
 		conn.stateMu.Unlock()
 		t.Fatal(err)
 	}
@@ -230,7 +237,7 @@ func TestSessionJournalReservesAndRollsBackPacketBuffers(t *testing.T) {
 		t.Fatal("session journal published without reserving packet buffers")
 	}
 	owner := session.buffers.owner
-	if err := finish(false); err != nil {
+	if err := mutation.rollback(); err != nil {
 		conn.stateMu.Unlock()
 		t.Fatal(err)
 	}
@@ -276,14 +283,14 @@ func publishBufferSession(t *testing.T, conn *PfcpConnection, assoc *NodeAssocia
 	if err := conn.ResourceManager.AdmitSession(session.LocalSEID); err != nil {
 		t.Fatal(err)
 	}
-	start, finish := conn.prepareSessionMutation(session, createSessionMutation, true)
+	mutation := conn.prepareSessionMutation(session, createSessionMutation, true)
 	defer func() {
-		if err := finish(false); err != nil {
+		if err := mutation.rollback(); err != nil {
 			t.Error(err)
 		}
 	}()
 	conn.stagePacketBuffering(assoc, nil, session, createSessionMutation, false)
-	if err := start(); err != nil {
+	if err := mutation.start(); err != nil {
 		t.Fatal(err)
 	}
 	slot, err := conn.mapOperations.GetNextFAR()
@@ -301,7 +308,7 @@ func publishBufferSession(t *testing.T, conn *PfcpConnection, assoc *NodeAssocia
 	if err := conn.rebindSessionRules(session); err != nil {
 		t.Fatal(err)
 	}
-	if err := finish(true); err != nil {
+	if err := mutation.publish(); err != nil {
 		t.Fatal(err)
 	}
 	assoc.Sessions[session.LocalSEID] = session
@@ -387,17 +394,17 @@ func switchBufferedFARToForward(t *testing.T, conn *PfcpConnection, assoc *NodeA
 	far.FarInfo.RemoteIP = binary.LittleEndian.Uint32(net.IP{198, 18, 1, 2})
 	far.FarInfo.Teid = 200
 	after.FARs[1] = far
-	start, finish := conn.prepareSessionMutation(after, updateSessionMutation, true)
+	mutation := conn.prepareSessionMutation(after, updateSessionMutation, true)
 	defer func() {
-		if err := finish(false); err != nil {
+		if err := mutation.rollback(); err != nil {
 			t.Error(err)
 		}
 	}()
 	conn.stagePacketBuffering(assoc, before, after, updateSessionMutation, false)
-	if err := start(); err != nil {
+	if err := mutation.start(); err != nil {
 		t.Fatal(err)
 	}
-	if err := finish(true); err != nil {
+	if err := mutation.publish(); err != nil {
 		t.Fatal(err)
 	}
 	assoc.Sessions[after.LocalSEID] = after

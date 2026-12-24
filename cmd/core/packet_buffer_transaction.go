@@ -6,6 +6,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"time"
 
@@ -29,6 +30,7 @@ type packetBufferPlan struct {
 	started, finished          bool
 	activated                  time.Time
 	notify                     map[uint32]bool
+	notifications              *downlinkNotifications
 }
 
 // Stage only private model values. The common session transaction calls begin
@@ -206,10 +208,63 @@ func (plan *packetBufferPlan) applyLimits(conn *PfcpConnection, journal bufferJo
 	return journal.JournalBufferControl(ebpf.BufferCommand{SessionID: plan.after.LocalSEID, Cookie: first.cookie, Lane: first.lane, Operation: 2, Limit: limit, BARLimit: barLimit, BARDLLimit: dlLimit, BARUntilNS: until})
 }
 
+// TS 29.244 V20.2.0 §§5.2.3.1, 5.2.4.2. Check notification epochs,
+// BAR revisions and kernel notice resets while rollback is still possible.
+func (plan *packetBufferPlan) prepareNotifications(conn *PfcpConnection, journal bufferJournal) error {
+	if plan.kind == deleteSessionMutation || plan.after.downlink == nil || plan.after.bar == nil && len(plan.after.buffers.cycles) == 0 {
+		return nil
+	}
+	state := *plan.after.downlink
+	state.fars = maps.Clone(state.fars)
+	state.pending = make([]downlinkNotice, len(state.pending), cap(state.pending))
+	copy(state.pending, plan.after.downlink.pending)
+
+	for id := range plan.notify {
+		flow, exists := state.fars[id]
+		if exists {
+			if err := flow.reset(); err != nil {
+				return err
+			}
+			state.fars[id] = flow
+		}
+	}
+	kept := state.pending[:0]
+	for _, notice := range state.pending {
+		if !plan.notify[notice.farID] {
+			kept = append(kept, notice)
+		}
+	}
+	clear(state.pending[len(kept):])
+	state.pending = kept
+	for id := range state.fars {
+		far, exists := plan.after.FARs[id]
+		if !exists || far.FarInfo.Action&12 != 12 {
+			delete(state.fars, id)
+		}
+	}
+
+	candidate := *plan.after
+	candidate.downlink = &state
+	if plan.before != nil && hasBufferedBAR(plan.before) && !hasBufferedBAR(&candidate) && candidate.bar != nil && (candidate.bar.durationPresent || candidate.bar.dlPacketCountPresent) {
+		if err := conn.endDownlinkDuration(&candidate, plan.activated, journal); err != nil {
+			return err
+		}
+	}
+	if err := conn.updateDownlinkDuration(&candidate, plan.activated, journal); err != nil {
+		return err
+	}
+	plan.after.bar, plan.after.barRevision = candidate.bar, candidate.barRevision
+	plan.notifications = &state
+	return nil
+}
+
 // Controls such as DROBU can replace a cookie without an Update FAR IE. Publish
 // those derived references in a fresh FAR version and rebind its PDR readers in
 // the same journal. Explicit FAR operations have already reserved fresh slots.
-func (plan *packetBufferPlan) publish(conn *PfcpConnection, tx ebpf.RuleTransaction) error {
+func (plan *packetBufferPlan) prepare(conn *PfcpConnection, tx ebpf.RuleTransaction) error {
+	if err := plan.prepareNotifications(conn, tx.(bufferJournal)); err != nil {
+		return err
+	}
 	if plan.kind == deleteSessionMutation || plan.before == nil {
 		return nil
 	}
@@ -277,31 +332,6 @@ func (plan *packetBufferPlan) finish(conn *PfcpConnection, committed, terminal b
 				conn.registerBindingLocked(owner.binding)
 			}
 		}
-		if state := plan.after.downlink; state != nil {
-			for id := range plan.notify {
-				flow, exists := state.fars[id]
-				if exists {
-					if !conn.resetDownlinkFAR(&flow) {
-						state.stopped = true
-					}
-					state.fars[id] = flow
-				}
-			}
-			kept := state.pending[:0]
-			for _, notice := range state.pending {
-				if !plan.notify[notice.farID] {
-					kept = append(kept, notice)
-				}
-			}
-			clear(state.pending[len(kept):])
-			state.pending = kept
-			for id := range state.fars {
-				far, exists := plan.after.FARs[id]
-				if !exists || far.FarInfo.Action&12 != 12 {
-					delete(state.fars, id)
-				}
-			}
-		}
 		for _, cycle := range plan.cancel {
 			cycle.canceled, cycle.terminal, cycle.grace = true, terminal, plan.grace
 		}
@@ -334,10 +364,11 @@ func (plan *packetBufferPlan) finish(conn *PfcpConnection, committed, terminal b
 			}
 		} else {
 			owner.active = true
-			if plan.before != nil && hasBufferedBAR(plan.before) && !hasBufferedBAR(plan.after) && plan.after.downlink != nil && plan.after.bar != nil && (plan.after.bar.durationPresent || plan.after.bar.dlPacketCountPresent) {
-				conn.endDownlinkDurationLocked(plan.after, plan.activated)
+			if plan.notifications != nil {
+				// Pending DLDRs retain the original state pointer.
+				*plan.after.downlink = *plan.notifications
 			}
-			conn.applyDownlinkDurationLocked(plan.after, plan.activated)
+			conn.watchDownlinkSession(plan.after)
 		}
 	} else {
 		for _, cycle := range plan.fresh {

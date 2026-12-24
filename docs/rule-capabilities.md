@@ -346,7 +346,7 @@ for DSCP precedence, ECN propagation and vendor QCI handling.
 
 ## End Marker transmission
 
-TS 29.244 V20.2.0 clause 5.3.2, table 7.5.4.3-1 and clause 8.2.31
+TS 29.244 V20.2.0 clause 5.3.2, table 7.5.4.3-2 and clause 8.2.31
 control UP-constructed End Markers. SNDEM applies to its enclosing updated FAR.
 It is not supported as a top-level Session Modification flag. EMPU is set in
 UP Function Features (table 8.2.25-1, octet 6 bit 1).

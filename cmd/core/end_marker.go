@@ -76,18 +76,17 @@ func (b *endMarkerBatch) release() {
 		}
 	})
 }
-func (b *endMarkerBatch) submit() error {
+func (b *endMarkerBatch) submit() {
 	s := b.sender
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		endMarkerFailures.Add(float64(len(b.packets)))
 		b.release()
-		return nil
+		return
 	}
 	// Each job owns at least one reserved slot, so this bounded send cannot block.
 	s.jobs <- b
-	return nil
 }
 func (s *endMarkerSender) run() {
 	defer func() {
@@ -170,7 +169,7 @@ func sendEndMarker(packet endMarker) error {
 	return nil
 }
 
-// TS 29.244 V20.2.0 table 7.5.4.3-1: SNDEM belongs to the
+// TS 29.244 V20.2.0 table 7.5.4.3-2: SNDEM belongs to the
 // updated FAR, rather than the top-level Session Modification flags.
 func (conn *PfcpConnection) prepareEndMarkers(updates []farUpdate, old, next *Session) (*endMarkerBatch, error) {
 	var packets []endMarker
@@ -234,30 +233,6 @@ func (conn *PfcpConnection) prepareEndMarkers(updates []farUpdate, old, next *Se
 		conn.endMarkers = newEndMarkerSender()
 	}
 	return conn.endMarkers.reserve(packets)
-}
-
-func (conn *PfcpConnection) commitEndMarkers(batch *endMarkerBatch) {
-	if batch == nil {
-		return
-	}
-	// Publication is committed before this barrier is enqueued. No old-path
-	// XDP invocation remains when submit runs. TS 29.281 clause 7.3.2.2/.3.
-	if graced, ok := conn.mapOperations.(interface{ AfterRuleGrace(func() error) error }); ok {
-		if err := graced.AfterRuleGrace(batch.submit); err != nil {
-			batch.release()
-			endMarkerFailures.Add(float64(len(batch.packets)))
-			log.Error().Err(err).Msg("Schedule End Marker grace period")
-		}
-		return
-	}
-	// Controllers without asynchronous reclamation still obey the barrier.
-	if err := conn.mapOperations.SynchronizeRules(); err != nil {
-		batch.release()
-		endMarkerFailures.Add(float64(len(batch.packets)))
-		log.Error().Err(err).Msg("Synchronize End Marker path")
-		return
-	}
-	_ = batch.submit()
 }
 
 // TS 29.244 V20.2.0 clause 5.6.3: a null interface label removes it.

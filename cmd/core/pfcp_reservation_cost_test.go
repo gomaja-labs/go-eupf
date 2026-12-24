@@ -19,8 +19,8 @@ func TestReservationCostIndependentOfPoolSize(t *testing.T) {
 		}
 		conn.ResourceManager = resources
 		allocations := testing.AllocsPerRun(3, func() {
-			_, finish := conn.prepareSessionMutation(NewSession(11, 77, "", "", false), updateSessionMutation, true)
-			if err := finish(false); err != nil {
+			mutation := conn.prepareSessionMutation(NewSession(11, 77, "", "", false), updateSessionMutation, true)
+			if err := mutation.rollback(); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -29,8 +29,8 @@ func TestReservationCostIndependentOfPoolSize(t *testing.T) {
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
 		for range 64 {
-			_, finish := conn.prepareSessionMutation(NewSession(11, 77, "", "", false), updateSessionMutation, true)
-			if err := finish(false); err != nil {
+			mutation := conn.prepareSessionMutation(NewSession(11, 77, "", "", false), updateSessionMutation, true)
+			if err := mutation.rollback(); err != nil {
 				t.Fatal(err)
 			}
 		}

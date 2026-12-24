@@ -445,7 +445,7 @@ type responseBudget struct {
 type responseIndex struct {
 	key                        requestKey
 	wire                       []byte
-	pending                    *usageResponse
+	pending                    *sessionResponse
 	association                *NodeAssociation
 	generation                 uint64
 	delivery                   usageDelivery
@@ -590,7 +590,7 @@ func (entry *responseIndex) current(conn *PfcpConnection) bool {
 
 // The retransmission window starts when final usage is ready (TS 29.244
 // §6.4). Keep the original charge and duplicate lookup live during the wait.
-func (conn *PfcpConnection) deferReply(ctx RequestContext, response *usageResponse) *responseIndex {
+func (conn *PfcpConnection) deferReply(ctx RequestContext, response *sessionResponse) *responseIndex {
 	state := &conn.transport
 	state.mu.Lock()
 	defer state.mu.Unlock()
@@ -606,7 +606,7 @@ func (conn *PfcpConnection) deferReply(ctx RequestContext, response *usageRespon
 
 // A restart or socket change can invalidate this transaction and admit the
 // same key again. Only the original waiter may consume its reservation.
-func (conn *PfcpConnection) completeDeferredReply(ctx RequestContext, response *usageResponse, wire []byte) bool {
+func (conn *PfcpConnection) completeDeferredReply(ctx RequestContext, response *sessionResponse, wire []byte) bool {
 	state := &conn.transport
 	state.mu.Lock()
 	defer state.mu.Unlock()
