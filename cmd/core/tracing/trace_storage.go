@@ -39,5 +39,5 @@ type ErrSubscriberNotFound struct {
 }
 
 func (e ErrSubscriberNotFound) Error() string {
-	return fmt.Sprintf("subscriber not found by %s: %s", e.IdType, e.Val)
+	return fmt.Sprintf("subscriber not found by %s", e.IdType)
 }

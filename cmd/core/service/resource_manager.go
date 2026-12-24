@@ -30,7 +30,8 @@ type ResourceManager struct {
 	RecoveryTimestamp time.Time
 	sessionsMu        sync.Mutex
 	sessionMaximum    uint32
-	sessions          map[uint64]struct{}
+	sessions          map[uint64]*SessionShare
+	sessionPeers      map[*SessionShare]struct{}
 	replay            ReplayBudget
 	nextSEID          atomic.Uint32
 	shuttingDown      atomic.Bool

@@ -87,7 +87,11 @@ func validateSessionRuleIDs(session *Session, views *ruleViews, lists ...[]*ie.I
 		known[ruleKey{ie.RuleIDTypeURR, id}] = true
 	}
 	seen := make(map[ruleKey]bool)
-	var changes []ruleChange
+	count := 0
+	for _, list := range lists {
+		count += len(list)
+	}
+	changes := make([]ruleChange, 0, min(count, 4*ebpf.MaxRulesPerSession))
 	for _, list := range lists {
 		for _, value := range list {
 			change, err := readRuleChange(value, views)

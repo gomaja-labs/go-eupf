@@ -33,7 +33,7 @@ func TestUsageReportsIncludeMeasurementStart(t *testing.T) {
 			urr.unreportedStart, urr.UnreportedUplink = wantStart, 5
 			s.URRs[11] = urr
 			s.PutPDR(1, SPDRInfo{PdrID: 1, Teid: 10, URRIDs: []uint32{11}, PdrInfo: ebpf.PdrInfo{SessionID: 2, PdrID: 1, UrrIDs: []uint32{1}}})
-			conn.GetAssociation("127.0.0.1").Sessions[2] = s
+			conn.indexSession(conn.GetAssociation("127.0.0.1"), s, 1)
 			var start, end *ie.IE
 			switch kind {
 			case "threshold":
@@ -150,7 +150,7 @@ func TestUsageWindowRolloverPreservesEarliestUndeliveredStart(t *testing.T) {
 			urr := s.URRs[11]
 			urr.windowStart = a
 			s.URRs[11] = urr
-			conn.GetAssociation("127.0.0.1").Sessions[2] = s
+			conn.indexSession(conn.GetAssociation("127.0.0.1"), s, 1)
 			conn.SendReports()
 			start, end, first := usageWindow(t, conn, 0)
 			if !start.Equal(a) || !s.URRs[11].windowStart.Truncate(time.Second).Equal(end) {
@@ -201,7 +201,7 @@ func TestUsageAdmissionFailureDoesNotAdvanceMeasurementStart(t *testing.T) {
 	s.CPFSEIDIPv4 = net.ParseIP("127.0.0.1")
 	s.NewUrr(11, 1, ebpf.UrrInfo{VolumeThreshold: 10, VolumeTrigger: true})
 	before := s.URRs[11]
-	conn.GetAssociation("127.0.0.1").Sessions[2] = s
+	conn.indexSession(conn.GetAssociation("127.0.0.1"), s, 1)
 	conn.SendReports()
 	if got := s.URRs[11]; got != before {
 		t.Fatalf("failed admission changed measurement: %+v -> %+v", before, got)
@@ -248,7 +248,7 @@ func TestUsagePollPreservesUnreportedOctets(t *testing.T) {
 	conn, peer := PreparePfcpConnectionWithMock(t, maps, config.UpfConfig{})
 	session := NewSession(2, 42, "", "", false)
 	session.NewUrr(11, 1, ebpf.UrrInfo{VolumeThreshold: 10, VolumeTrigger: true})
-	conn.GetAssociation(peer).Sessions[2] = session
+	conn.indexSession(conn.GetAssociation(peer), session, 1)
 	conn.SendReports()
 	if got := session.URRs[11].UrrInfo.UplinkVolume; got != 0 {
 		t.Fatalf("poll discarded %d unreported octets", got)
@@ -268,7 +268,7 @@ func TestUsageReportCapacityKeepsUnreportedUsage(t *testing.T) {
 	s := NewSession(2, 42, "", "", false)
 	s.CPFSEIDIPv4 = net.ParseIP("127.0.0.1")
 	s.NewUrr(11, 1, ebpf.UrrInfo{VolumeThreshold: 10, VolumeTrigger: true})
-	conn.GetAssociation(peer).Sessions[2] = s
+	conn.indexSession(conn.GetAssociation(peer), s, 1)
 	conn.SendReports()
 	if got := s.URRs[11]; got.ReportSeqNumber != 0 || got.UrrInfo.UplinkVolume != 0 || got.UrrInfo.VolumeThreshold != 10 {
 		t.Fatalf("transport rejection lost usage: %+v", got)
@@ -283,7 +283,7 @@ func TestUsageThresholdReappliesForEveryMeasurementWindow(t *testing.T) {
 	s := NewSession(2, 42, "", "", false)
 	s.CPFSEIDIPv4 = net.ParseIP("127.0.0.1")
 	s.NewUrr(11, 1, ebpf.UrrInfo{VolumeThreshold: 10, VolumeTrigger: true})
-	conn.GetAssociation("127.0.0.1").Sessions[2] = s
+	conn.indexSession(conn.GetAssociation("127.0.0.1"), s, 1)
 	conn.SendReports()
 	if got := s.URRs[11].UrrInfo.VolumeThreshold; got != 10 {
 		t.Fatalf("report erased configured threshold: %d", got)

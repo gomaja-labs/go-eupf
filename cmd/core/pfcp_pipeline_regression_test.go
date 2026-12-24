@@ -233,7 +233,7 @@ func TestHeartbeatPolicyChangeCompletesPendingProbe(t *testing.T) {
 }
 
 func TestEverySessionOriginatorUsesLocalIdentity(t *testing.T) {
-	for _, originator := range []string{"release_id", "release_user", "usage", "adc", "dldr", "queued"} {
+	for _, originator := range []string{"release_id", "release_user", "usage", "dldr", "queued"} {
 		t.Run(originator, func(t *testing.T) {
 			pipelineQuiet(t)
 			conn := identityConnection(t)
@@ -256,8 +256,6 @@ func TestEverySessionOriginatorUsesLocalIdentity(t *testing.T) {
 				}
 			case "usage":
 				SendSessionReportUsage(conn, seid, 0, assoc.ID, 9, 0, 40, 20, time.Now(), false)
-			case "adc":
-				SendSessionReportADC(conn, seid, 0, assoc.ID, 9, 0, "permit out ip from any to any", false)
 			case "dldr":
 				SendDownlinkNotificationReport(conn, seid, 0, assoc.ID, 1, false)
 			case "queued":

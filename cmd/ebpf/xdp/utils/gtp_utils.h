@@ -14,23 +14,48 @@
 #include "xdp/utils/packet_context.h"
 #include "xdp/utils/trace.h"
 
-// One global budget bounds reflection across spoofed peer addresses. Diagnostic
-// control replies share at most 100 responses/s; Echo Responses are not policed.
+// Keep one 10 ms deadline per outer source across CPUs. Echo is exempt.
+struct gtp_peer {
+    __u8 family;
+    __u8 address[16];
+};
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __type(key, struct gtp_peer);
+    __type(value, __u64);
+    __uint(max_entries, 4096);
+} gtp_error_budget SEC(".maps");
+
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
     __type(key, __u32);
     __type(value, __u64);
     __uint(max_entries, 1);
-} gtp_error_budget SEC(".maps");
+} gtp_error_total SEC(".maps");
 
-static __always_inline int allow_gtp_error(void) {
-    __u32 key=0;
-    __u64 *next=bpf_map_lookup_elem(&gtp_error_budget,&key);
+// Varied source addresses each bring a fresh deadline and can evict others from the LRU.
+// Bound aggregate replies to 1,000 per second after a burst of 100.
+static __always_inline int allow_gtp_total(__u64 now) {
+    __u32 key = 0;
+    __u64 *next = bpf_map_lookup_elem(&gtp_error_total, &key);
     if (!next) return 0;
-    __u64 now=bpf_ktime_get_ns();
-    __u64 before=*next;
-    if (before>now) return 0;
-    return __sync_val_compare_and_swap(next,before,now+10000000ULL)==before;
+    __u64 before = *next;
+    __u64 start = before > now ? before : now;
+    return start - now < 100000000ULL &&
+        __sync_val_compare_and_swap(next, before, start + 1000000ULL) == before;
+}
+
+static __always_inline int allow_gtp_error(const struct gtp_peer *key) {
+    __u64 now = bpf_ktime_get_ns();
+    __u64 deadline = now + 10000000ULL;
+    __u64 *next = bpf_map_lookup_elem(&gtp_error_budget, key);
+    // Only the first CPU to insert may respond on a cold bucket.
+    if (!next)
+        return bpf_map_update_elem(&gtp_error_budget, key, &deadline, BPF_NOEXIST) == 0 &&
+            allow_gtp_total(now);
+    __u64 before = *next;
+    return before <= now && __sync_val_compare_and_swap(next, before, deadline) == before &&
+        allow_gtp_total(now);
 }
 
 // Keep packet pointers local to the verifier frame. The caller reconstructs
@@ -157,7 +182,11 @@ static __noinline enum xdp_action reply_gtp_control(struct packet_context *ctx, 
         struct gtp_hdr_ext *request_opt=(void *)(ctx->gtp+1);
         if (!ctx->gtp->s || (const char *)(request_opt+1)>ctx->data_end) return XDP_DROP;
         sequence=request_opt->sqn;
-    } else if (!allow_gtp_error()) return XDP_DROP;
+    } else {
+        struct gtp_peer peer = {.family = 4};
+        __builtin_memcpy(peer.address, &ctx->ip4->saddr, 4);
+        if (!allow_gtp_error(&peer)) return XDP_DROP;
+    }
     __u32 size=14;
     if (type==GTPU_ERROR_INDICATION) size=24;
     else if (type==GTPU_SUPPORTED_EXTENSION_HEADERS_NOTIFICATION) size=16;
@@ -198,6 +227,53 @@ static __noinline enum xdp_action reply_gtp_control(struct packet_context *ctx, 
         ie[0]=141;ie[1]=0;ie[2]=1;ie[3]=GTPU_EXT_TYPE_PDU_SESSION_CONTAINER;
     } else { ie[0]=14;ie[1]=0; }
     context_set_ip4(ctx,data,end,eth,ip,udp,gtp);
+    return XDP_TX;
+}
+
+// TS 29.281 V19.2.0 §§4.4.2.4, 7.3.1 and 8.5. Emit a fresh header
+// without copying extension headers or padding from the triggering G-PDU.
+static __noinline enum xdp_action reply_gtp_error6(struct packet_context *ctx) {
+    if (!ctx->ip6 || !ctx->gtp) return XDP_DROP;
+    struct gtp_peer peer = {.family = 6};
+    __builtin_memcpy(peer.address, &ctx->ip6->saddr, 16);
+    if (!allow_gtp_error(&peer)) return XDP_DROP;
+    __u32 teid = ctx->gtp->teid;
+    struct xdp_md *xdp = ctx->xdp_ctx;
+    const int size = ETH_HLEN + sizeof(struct ipv6hdr) + sizeof(struct udphdr) + 36;
+    __s32 current = xdp->data_end - xdp->data;
+    if (bpf_xdp_adjust_tail(xdp, size - current)) return XDP_ABORTED;
+    char *data = (void *)(long)xdp->data;
+    const char *end = (void *)(long)xdp->data_end;
+    if (data + size > end) return XDP_ABORTED;
+    struct ethhdr *eth = (void *)data;
+    struct ipv6hdr *ip = (void *)(eth + 1);
+    struct udphdr *udp = (void *)(ip + 1);
+    __u8 *gtp = (void *)(udp + 1);
+    swap_mac(eth);
+    ip->saddr = ip->daddr;
+    __builtin_memcpy(&ip->daddr, peer.address, 16);
+    *(__be32 *)ip = bpf_htonl(6U << 28);
+    ip->hop_limit = 64;
+    ip->nexthdr = IPPROTO_UDP;
+    ip->payload_len = bpf_htons(sizeof(*udp) + 36);
+    udp->len = ip->payload_len;
+    udp->source = udp->dest = bpf_htons(GTP_UDP_PORT);
+    udp->check = 0;
+    __builtin_memset(gtp, 0, 36);
+    gtp[0] = 0x32;
+    gtp[1] = GTPU_ERROR_INDICATION;
+    gtp[3] = 28;
+    gtp[12] = 16;
+    __builtin_memcpy(gtp + 13, &teid, 4);
+    gtp[17] = 133;
+    gtp[19] = 16;
+    __builtin_memcpy(gtp + 20, &ip->saddr, 16);
+    // RFC 8200 §8.1 requires a nonzero UDP checksum.
+    int sum = gtp_udp6_checksum(xdp, ETH_HLEN + sizeof(*ip));
+    if (sum < 0) return XDP_ABORTED;
+    udp->check = sum ? sum : 0xffff;
+    context_set_ip4(ctx, data, end, eth, 0, udp, (void *)gtp);
+    ctx->ip6 = ip;
     return XDP_TX;
 }
 

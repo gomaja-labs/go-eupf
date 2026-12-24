@@ -5,10 +5,12 @@ package core
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/gomaja-labs/go-eupf/cmd/ebpf"
+	"github.com/gomaja-labs/go-pfcp/ie"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 )
@@ -16,6 +18,29 @@ import (
 type canceledBufferSender struct{ bufferSenderFunc }
 
 func (canceledBufferSender) initialize(ctx context.Context) error { return ctx.Err() }
+
+func TestPacketBufferPreparationShutdown(t *testing.T) {
+	ready := &PacketBuffering{prepareDone: make(chan struct{}), prepareStop: make(chan struct{})}
+	close(ready.prepareDone)
+	ready.CancelPreparation()
+	failures := 0
+	for range 200 {
+		if err := ready.checkPreparation(); err != nil {
+			failures++
+		}
+	}
+	if failures != 0 {
+		t.Errorf("shutdown revoked initialized output in %d of 200 checks", failures)
+	}
+
+	starting := &PacketBuffering{prepareDone: make(chan struct{}), prepareStop: make(chan struct{})}
+	starting.CancelPreparation()
+	err := starting.checkPreparation()
+	var failure *requestIEError
+	if !errors.As(err, &failure) || failure.cause != ie.CauseSystemFailure || failure.offending != ie.ApplyAction {
+		t.Fatalf("canceled initialization: got %v, want system failure (77) for Apply Action", err)
+	}
+}
 
 func TestPacketBufferPreparationCancellationIsDebug(t *testing.T) {
 	var output bytes.Buffer

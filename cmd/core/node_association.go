@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/gomaja-labs/go-eupf/cmd/core/service"
+
 	"github.com/RoaringBitmap/roaring/roaring64"
 )
 
@@ -22,6 +24,7 @@ type NodeAssociation struct {
 	Addr               string
 	Sessions           map[uint64]*Session
 	sessionIDs         *sessionIDIndex
+	sessionShare       *service.SessionShare
 	RecoveryTimestamp  time.Time // Populated only on snapshots, from the endpoint record.
 	CPFeatures         []byte
 	endpoint           netip.AddrPort

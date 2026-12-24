@@ -52,6 +52,40 @@ func TestSessionCapacityBoundariesAndIdempotentRelease(t *testing.T) {
 	}
 }
 
+func TestIdlePeersLeaveSessionHeadroom(t *testing.T) {
+	manager := new(ResourceManager)
+	if err := manager.SetSessionCapacity(1024); err != nil {
+		t.Fatal(err)
+	}
+	active := manager.SessionPeer(nil)
+	idle := make([]*SessionShare, 1023)
+	for i := range idle {
+		idle[i] = manager.SessionPeer(nil)
+	}
+	for id := uint64(1); id <= 896; id++ {
+		if err := manager.AdmitSessionFor(id, active); err != nil {
+			t.Fatalf("active peer session %d: %v", id, err)
+		}
+	}
+	if err := manager.AdmitSessionFor(897, active); !errors.Is(err, ErrResourceExhausted) {
+		t.Fatalf("active peer entered reserve: %v", err)
+	}
+	// With 1,024 peers the equal share is one, even in the reserve.
+	for i, peer := range idle[:128] {
+		if err := manager.AdmitSessionFor(897+uint64(i), peer); err != nil {
+			t.Fatalf("reserved slot %d: %v", i, err)
+		}
+		if i == 0 {
+			if err := manager.AdmitSessionFor(898, peer); !errors.Is(err, ErrResourceExhausted) {
+				t.Fatalf("peer took a second reserved slot: %v", err)
+			}
+		}
+	}
+	if err := manager.AdmitSessionFor(1025, idle[128]); !errors.Is(err, ErrResourceExhausted) {
+		t.Fatalf("global limit exceeded: %v", err)
+	}
+}
+
 func TestConcurrentSessionAdmissionsRespectCapacity(t *testing.T) {
 	manager, _ := NewResourceManager("", 1)
 	if err := manager.SetSessionCapacity(7); err != nil {

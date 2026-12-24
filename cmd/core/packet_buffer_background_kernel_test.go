@@ -118,3 +118,66 @@ func TestPacketBufferCancellationPreventsLateInstallation(t *testing.T) {
 		})
 	}
 }
+
+type heldBufferSender struct {
+	packetBufferSender
+	entered, release chan struct{}
+}
+
+func (s heldBufferSender) initialize(ctx context.Context) error {
+	close(s.entered)
+	select {
+	case <-s.release:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return s.packetBufferSender.(*bufferPacketSender).initialize(ctx)
+}
+
+func TestBUFFDuringStartupDoesNotBlockPFCP(t *testing.T) {
+	_, buffers, c, _, s, peer := packetBufferFixtureStartOptions(t, false, BufferingOptions{Packets: 8, PerSession: 4, FrameBytes: ebpf.BufferFrameSize, Retention: time.Minute}, func(b *ebpf.BpfObjects) {
+		b.SetBufferCapacity(64, 64)
+		if err := b.ResizeAllMaps(8, 8, 8, 8); err != nil {
+			t.Fatal(err)
+		}
+	})
+	clear(s.FARs)
+	gate := heldBufferSender{buffers.sender, make(chan struct{}), make(chan struct{})}
+	buffers.sender = gate
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ready := buffers.Start(ctx)
+	<-gate.entered
+	request := func(seq uint32) []byte {
+		return protocolWire(t, message.NewSessionModificationRequest(11, seq,
+			ie.NewCreateBAR(ie.NewBARID(0)), ie.NewCreateFAR(ie.NewFARID(2), ie.NewApplyAction(12), ie.NewBARID(0))))
+	}
+	addr := peer.LocalAddr().(*net.UDPAddr)
+	wire := request(201)
+	handled := make(chan struct{})
+	go func() { c.Handle(wire, addr); close(handled) }()
+	select {
+	case <-handled:
+	case <-time.After(time.Second):
+		buffers.CancelPreparation()
+		<-handled
+		t.Fatal("BUFF waited for startup")
+	}
+	if !c.stateMu.TryLock() {
+		t.Fatal("BUFF held the association lock")
+	}
+	c.stateMu.Unlock()
+	if cause := pipelineCause(t, identityRead(t, peer)); cause != ie.CauseNoResourcesAvailable {
+		t.Fatalf("startup cause %d", cause)
+	}
+	c.Handle(protocolWire(t, message.NewHeartbeatRequest(202, ie.NewRecoveryTimeStamp(time.Unix(1700000000, 0)))), addr)
+	if _, ok := identityRead(t, peer).(*message.HeartbeatResponse); !ok {
+		t.Fatal("heartbeat stalled")
+	}
+	close(gate.release)
+	<-ready
+	c.Handle(request(203), addr)
+	if cause := pipelineCause(t, identityRead(t, peer)); cause != ie.CauseRequestAccepted {
+		t.Fatalf("ready cause %d: %v", cause, buffers.prepareError)
+	}
+}

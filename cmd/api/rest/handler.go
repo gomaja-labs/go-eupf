@@ -50,6 +50,7 @@ type ApiHandler struct {
 	// cfgMu protects the API-owned configuration; editMu serializes runtime edits.
 	cfgMu             sync.RWMutex
 	editMu            sync.Mutex
+	traceMu           sync.Mutex
 	BpfObjects        *ebpf.BpfObjects
 	pfcpSrv           map[string]*core.PfcpConnection
 	ForwardPlaneStats *ebpf.UpfXdpActionStatistic
@@ -294,11 +295,7 @@ func (h *ApiHandler) InitMetricsRoute() *gin.Engine {
 	router := newRouter()
 
 	router.Use(h.serveRequest)
-	router.GET("/metrics", func() gin.HandlerFunc {
-		return func(c *gin.Context) {
-			promhttp.Handler().ServeHTTP(c.Writer, c.Request)
-		}
-	}())
+	router.GET("/metrics", gin.WrapH(promhttp.Handler()))
 
 	return router
 }

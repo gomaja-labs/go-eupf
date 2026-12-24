@@ -47,6 +47,14 @@ func TestEstablishmentConstructor(t *testing.T) {
 						}
 						allowed = x.Fun.End()
 					}
+				case *ast.CaseClause:
+					// The metrics type switch reads the final cause. Permit
+					// only the case type, never a constructor in its body.
+					if name == "observeProcessing" && len(x.List) == 1 {
+						if ptr, ok := x.List[0].(*ast.StarExpr); ok && rejectionName(ptr.X) == "SessionEstablishmentResponse" {
+							allowed = ptr.End()
+						}
+					}
 				case *ast.AssignStmt:
 					for _, lhs := range x.Lhs {
 						if sel, ok := lhs.(*ast.SelectorExpr); ok && sel.Sel.Name == "Cause" {
@@ -62,7 +70,9 @@ func TestEstablishmentConstructor(t *testing.T) {
 							t.Errorf("%s: construct rejected responses through rejectEstablishment", fset.Position(x.Pos()))
 						}
 					case "SessionEstablishmentResponse":
-						t.Errorf("%s: use rejectEstablishment instead of the response type", fset.Position(x.Pos()))
+						if x.End() != allowed {
+							t.Errorf("%s: use rejectEstablishment instead of the response type", fset.Position(x.Pos()))
+						}
 					case "Generic", "NewGeneric", "NewHeader":
 						if name != "bundleHeaderNegotiated" {
 							t.Errorf("%s: use a typed constructor instead of a generic message", fset.Position(x.Pos()))

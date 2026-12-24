@@ -180,6 +180,10 @@ func (s *Session) NewUrr(id uint32, internalId uint32, urrInfo ebpf.UrrInfo) {
 	}
 }
 
+func (urr SUrrInfo) thresholdEnabled() bool {
+	return urr.UrrInfo.VolumeTrigger && urr.UrrInfo.VolumeThreshold > 0
+}
+
 func (urr SUrrInfo) measurementStart() time.Time {
 	if !urr.unreportedStart.IsZero() && urr.unreportedStart.Before(urr.windowStart) {
 		return urr.unreportedStart

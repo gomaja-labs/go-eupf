@@ -91,6 +91,7 @@ func (conn *PfcpConnection) stageSessionIndex(m *sessionMutation, assoc *NodeAss
 		conn.registerBindingLocked(binding)
 		binding.session = after
 		assoc.Sessions[id] = after
+		conn.indexThresholds(binding)
 		assoc.sessionEntities[id] = entity
 		conn.watchSessionActivity(assoc, after, 1)
 		for i, addr := range addresses {
@@ -107,7 +108,9 @@ func (conn *PfcpConnection) stageSessionIndex(m *sessionMutation, assoc *NodeAss
 
 func (conn *PfcpConnection) indexSession(assoc *NodeAssociation, session *Session, delta int) {
 	if delta > 0 {
-		conn.bindSessionLocked(assoc, session).publish(session)
+		binding := conn.bindSessionLocked(assoc, session)
+		binding.publish(session)
+		conn.indexThresholds(binding)
 	}
 	conn.watchSessionActivity(assoc, session, delta)
 	conn.indexSessionAddresses(assoc, session, delta)
@@ -129,6 +132,7 @@ func (conn *PfcpConnection) forgetSession(assoc *NodeAssociation, seid uint64) {
 		PfcpCleanupPending.Dec()
 	}
 	conn.moveSessionLocked(assoc, assoc, seid, true)
+	conn.transport.retireReports(conn.sessionBindings[seid])
 	delete(conn.sessionBindings, seid)
 	assoc.removeSessionLocked(seid)
 }

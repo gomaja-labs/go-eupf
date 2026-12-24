@@ -1,8 +1,11 @@
 package core
 
 import (
+	"bytes"
 	"testing"
 	"time"
+
+	"github.com/gomaja-labs/go-eupf/cmd/ebpf"
 
 	"github.com/gomaja-labs/go-pfcp/ie"
 )
@@ -28,49 +31,6 @@ func TestBuildSessionReportUsageIEs(t *testing.T) {
 			}
 			if ies[1].Type != ie.UsageReportWithinSessionReportRequest {
 				t.Errorf("expected UsageReport, got %d", ies[1].Type)
-			}
-			fields, err := ies[1].UsageReportWithinSessionReportRequest()
-			if err != nil {
-				t.Fatal(err)
-			}
-			urseqnVal, err := fields.URSEQN.URSEQN()
-			if err != nil {
-				t.Fatal(err)
-			}
-			vendorCount := 0
-			for _, child := range fields.OtherIEs {
-				if child.EnterpriseID == 2011 {
-					vendorCount++
-				}
-			}
-
-			if urseqnVal != tt.wantURSEQNVal {
-				t.Errorf("URSEQN: expected %d, got %d", tt.wantURSEQNVal, urseqnVal)
-			}
-			if vendorCount != tt.wantVendorCount {
-				t.Errorf("vendor IEs: expected %d, got %d", tt.wantVendorCount, vendorCount)
-			}
-		})
-	}
-}
-
-func TestBuildSessionReportADCIEs(t *testing.T) {
-	tests := []struct {
-		name            string
-		profile         PfcpProfile
-		sdfFilter       string
-		wantVendorCount int
-		wantURSEQNVal   uint32
-	}{
-		{"Default/empty", DefaultProfile{}, "", 0, 7},
-		{"Huawei/empty", testHuaweiProfile, "", 3, 7},
-		{"Huawei/filter", testHuaweiProfile, "permit in 6", 4, 7},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ies := buildSessionReportADCIEs(tt.profile, 1, 7, tt.sdfFilter)
-			if len(ies) != 2 {
-				t.Fatalf("expected 2 top-level IEs, got %d", len(ies))
 			}
 			fields, err := ies[1].UsageReportWithinSessionReportRequest()
 			if err != nil {
@@ -221,5 +181,43 @@ func TestBuildSxbSetupRequestIEsInvalidIP(t *testing.T) {
 	_, err := buildSxbSetupRequestIEs(testHuaweiProfile, "10.0.0.1", time.Now(), "invalid", nil)
 	if err == nil {
 		t.Error("expected error for invalid pa address, got nil")
+	}
+}
+
+// TS 29.244 V20.2.0 Tables 7.5.8.3-1, 7.5.5.2-1 and 7.5.7.2-1.
+func TestOutboundUsageTriggers(t *testing.T) {
+	for _, p := range []PfcpProfile{DefaultProfile{}, testHuaweiProfile} {
+		start := time.Unix(1700000000, 0)
+		usage := &deletedSessionUsage{}
+		usage.report(p, 1, SUrrInfo{windowStart: start}, true)(ebpf.UrrInfo{UplinkVolume: 100})
+		var mod detachedUsage
+		mod.report(p, 1, SUrrInfo{windowStart: start}, false)(ebpf.UrrInfo{UplinkVolume: 100})
+		release := &localSessionRelease{usage: usage}
+		if err := buildLocalReleaseReports(release); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			name    string
+			group   *ie.IE
+			trigger []byte
+		}{
+			{"threshold", buildSessionReportUsageIEs(p, 1, 1, 100, 0, start, start)[1], []byte{2, 0, 0}},
+			{"local release", release.reports[0], []byte{0, 0, 2}},
+			{"modification", mod.reports[0], []byte{0, 8, 0}},
+			{"deletion", usage.reports[0], []byte{0, 8, 0}},
+		} {
+			count := 0
+			for _, child := range tc.group.ChildIEs {
+				if child.Type == ie.UsageReportTrigger {
+					count++
+					if !bytes.Equal(child.Payload, tc.trigger) {
+						t.Errorf("%T %s trigger %x", p, tc.name, child.Payload)
+					}
+				}
+			}
+			if count != 1 {
+				t.Errorf("%T %s has %d triggers", p, tc.name, count)
+			}
+		}
 	}
 }

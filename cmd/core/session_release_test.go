@@ -294,7 +294,7 @@ func TestLocalReleaseDoesNotReissueUnacknowledgedEarlierUsage(t *testing.T) {
 	session := NewSession(11, 77, "", "", false)
 	session.CPFSEIDIPv4 = peer.LocalAddr().(*net.UDPAddr).IP
 	session.NewUrr(9, 1, ebpf.UrrInfo{VolumeTrigger: true, VolumeThreshold: 1})
-	assoc.Sessions[11] = session
+	conn.indexSession(assoc, session, 1)
 	conn.SendReports()
 	_ = identityRead(t, peer)
 	maps.urr.UplinkVolume = 15
@@ -322,7 +322,7 @@ func TestLocalReleaseDoesNotMergeAnotherURRLifetime(t *testing.T) {
 	session := NewSession(11, 77, "", "", false)
 	session.CPFSEIDIPv4 = peer.LocalAddr().(*net.UDPAddr).IP
 	session.NewUrr(9, 1, ebpf.UrrInfo{VolumeTrigger: true, VolumeThreshold: 1})
-	assoc.Sessions[11] = session
+	conn.indexSession(assoc, session, 1)
 	conn.SendReports()
 	old := identityRead(t, peer)
 	session.NewUrr(9, 2, ebpf.UrrInfo{})
@@ -398,7 +398,7 @@ func TestLocalReleaseWaitsForEarlierUsageOutcome(t *testing.T) {
 			session := NewSession(11, 77, "", "", false)
 			session.CPFSEIDIPv4 = peer.LocalAddr().(*net.UDPAddr).IP
 			session.NewUrr(9, 1, ebpf.UrrInfo{VolumeTrigger: true, VolumeThreshold: 1})
-			assoc.Sessions[11] = session
+			conn.indexSession(assoc, session, 1)
 			conn.SendReports()
 			earlier := identityRead(t, peer).(*message.SessionReportRequest)
 			maps.urr.UplinkVolume = 15

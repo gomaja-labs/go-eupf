@@ -128,6 +128,15 @@ func (handlerMap PfcpHandlerMap) handleMessage(conn *PfcpConnection, incomingMsg
 	ctx.replayKey = requestKey{peer: ctx.peer.String(), sequence: incomingMsg.Sequence(), typ: incomingMsg.MessageType(), digest: digest}
 	key := ctx.replayKey
 	startTime := time.Now()
+	// Sample readiness before entering stateMu. Peer validation, response
+	// addressing and replay still precede any resource rejection.
+	if ctx.bufferReady != nil {
+		select {
+		case <-ctx.bufferReady:
+		default:
+			ctx.bufferStarting = true
+		}
+	}
 	conn.stateMu.Lock()
 	if !ctx.currentSocket(conn) {
 		conn.stateMu.Unlock()
@@ -277,6 +286,7 @@ func (handlerMap PfcpHandlerMap) handleMessage(conn *PfcpConnection, incomingMsg
 				ctx.replayEntry.delivery.recordLoss("response encoding failed")
 			}
 			fallback := conn.errorResponse(outgoing.MessageType(), outgoing.SEID(), outgoing.Sequence(), ie.CauseSystemFailure, nil)
+			outgoing = fallback
 			wire = nil
 			if fallback != nil {
 				wire = make([]byte, fallback.MarshalLen())
@@ -330,7 +340,7 @@ func (handlerMap PfcpHandlerMap) handleMessage(conn *PfcpConnection, incomingMsg
 		go conn.completeDeferredResponse(waiting, ctx, trace, startTime)
 		return handlerErr
 	}
-	UpfMessageRxLatency.WithLabelValues(incomingMsg.MessageTypeName()).Observe(time.Since(startTime).Seconds())
+	observeProcessing(incomingMsg.MessageTypeName(), startTime, outgoing)
 	if wire != nil {
 		handlerErr = errors.Join(handlerErr, conn.sendResponse(ctx, wire, outgoing.MessageType(), trace))
 	}

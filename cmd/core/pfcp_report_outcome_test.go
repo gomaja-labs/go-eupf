@@ -24,7 +24,7 @@ func TestFailedUsageReportIsIncludedInNextReport(t *testing.T) {
 			session := NewSession(11, 77, "", "", false)
 			session.CPFSEIDIPv4 = net.ParseIP("127.0.0.25")
 			session.NewUrr(9, 1, ebpf.UrrInfo{VolumeTrigger: true, VolumeThreshold: 10})
-			assoc.Sessions[11] = session
+			conn.indexSession(assoc, session, 1)
 			conn.requestTimeout = time.Millisecond
 			conn.SendReports()
 			first := identityRead(t, cp).(*message.SessionReportRequest)
@@ -105,7 +105,7 @@ func TestFailedUsageReportAfterSessionDeletionIsCounted(t *testing.T) {
 	session := NewSession(11, 77, "", "", false)
 	session.CPFSEIDIPv4 = net.ParseIP("127.0.0.41")
 	session.NewUrr(9, 1, ebpf.UrrInfo{VolumeThreshold: 10, VolumeTrigger: true})
-	assoc.Sessions[11] = session
+	conn.indexSession(assoc, session, 1)
 	conn.SendReports()
 	_ = identityRead(t, cp)
 	registry := prometheus.NewRegistry()

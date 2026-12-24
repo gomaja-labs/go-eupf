@@ -308,7 +308,18 @@ curl -H "Authorization: Bearer $UPF_API_TOKEN" http://127.0.0.1:8080/api/v1/conf
 
 An empty session page returns `[]`. Session deletion takes exactly one query key (`imsi`, `msisdn` or `id`) and returns `seid`, `seidString` and `epfar` on success. A session ID must be a positive decimal uint64.
 All trace methods reject simultaneous `imsi` and `msisdn` with HTTP 400. Trace
-creation returns empty HTTP 201. A lookup with no matches returns empty HTTP
+creation returns empty HTTP 201. Each PFCP endpoint accepts up to 1,024 active
+records across IMSI and MSISDN. Repeating an active identifier preserves its
+timestamp. If any endpoint is full, a new trace returns HTTP 503 and the
+request leaves no partial trace. Delete a trace to free a slot.
+
+The service omits the entire query string from access logs, including IMSI,
+MSISDN, SUPI, GPSI and unrecognized parameters. Configure reverse proxies to
+omit queries too. Capture files can contain subscriber data. The `dumps/`
+directory has mode `0700` and new files have mode `0600`, including on rotation.
+A full capture queue drops the incoming capture and increments `upf_pcap_drops_total`.
+
+A lookup with no matches returns empty HTTP
 404. Concurrent association releases coalesce into one follow-up pass after
 the current release. HTTP 204 acknowledges acceptance by the supervisor. Configuration edits return HTTP 500 when the runtime edit is applied but the selected configuration file cannot be written.
 

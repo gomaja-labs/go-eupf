@@ -206,7 +206,7 @@ func (buffering *PacketBuffering) Start(ctx context.Context) <-chan struct{} {
 	return buffering.prepareDone
 }
 
-// CancelPreparation interrupts admission waits immediately during shutdown.
+// CancelPreparation stops background initialization during shutdown.
 // Verification owns its inputs and can finish later without being joined.
 func (buffering *PacketBuffering) CancelPreparation() {
 	buffering.prepareCancelOnce.Do(func() {
@@ -221,15 +221,26 @@ func (buffering *PacketBuffering) CancelPreparation() {
 	})
 }
 
-func (buffering *PacketBuffering) awaitPreparation() error {
+// A closed channel publishes prepareError and the initialized sender.
+// The verifier never runs or waits on the PFCP dispatch path.
+func (buffering *PacketBuffering) checkPreparation() error {
 	if buffering.prepareDone == nil {
 		return nil
 	}
 	select {
 	case <-buffering.prepareDone:
+		return nil // A later shutdown does not revoke initialized output.
+	default:
+	}
+	// TS 29.244 V20.2.0 Table 8.2.1-1 distinguishes system failure (77)
+	// from temporary resource unavailability (75) during initialization.
+	select {
+	case <-buffering.prepareDone:
 		return nil
 	case <-buffering.prepareStop:
-		return errors.New("packet buffering is closing")
+		return &requestIEError{ie.CauseSystemFailure, ie.ApplyAction, errors.New("packet buffering is closing")}
+	default:
+		return &requestIEError{ie.CauseNoResourcesAvailable, ie.ApplyAction, errors.New("packet buffering is starting")}
 	}
 }
 
@@ -270,7 +281,9 @@ func (conn *PfcpConnection) SetPacketBuffering(buffering *PacketBuffering) error
 	if conn.packetBuffers != nil && conn.packetBuffers != buffering {
 		return errors.New("packet buffering runtime is already bound")
 	}
+	conn.socketMu.Lock()
 	conn.packetBuffers = buffering
+	conn.socketMu.Unlock()
 	return nil
 }
 
@@ -289,7 +302,7 @@ func (conn *PfcpConnection) reserveBoundPacketBuffers(binding *sessionBinding, s
 			break
 		}
 	}
-	if err := buffering.awaitPreparation(); err != nil {
+	if err := buffering.checkPreparation(); err != nil {
 		return nil, err
 	}
 	buffering.mu.Lock()
@@ -971,14 +984,8 @@ func (buffering *PacketBuffering) schedule(owner *bufferOwner) {
 // failure: no such lifetime has been published and no packet can be retained.
 // TS 29.244 V20.2.0 clause 7.5.3, table 8.2.1-1: System failure (77).
 func (buffering *PacketBuffering) prepareOutput(seid uint64) error {
-	started := time.Now()
-	select {
-	case <-buffering.prepareDone:
-	default:
-		if err := buffering.awaitPreparation(); err != nil {
-			return &requestIEError{ie.CauseSystemFailure, ie.ApplyAction, err}
-		}
-		log.Info().Uint64("seid", seid).Dur("duration", time.Since(started)).Msg("BUFF admission waited for background initialization")
+	if err := buffering.checkPreparation(); err != nil {
+		return err
 	}
 	err := buffering.prepareError
 	if err == nil {

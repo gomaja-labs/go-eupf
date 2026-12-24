@@ -29,6 +29,10 @@ type transportState struct {
 	mu              sync.Mutex
 	next            uint32
 	pending         map[uint32]*pendingRequest
+	reports         map[*sessionBinding]map[uint32]*pendingRequest
+	deadlines       requestDeadlines
+	writesMu        sync.Mutex
+	writes          []releaseWrite
 	responses       map[requestKey]*responseIndex
 	bytes           int
 	pendingBytes    int
@@ -42,7 +46,8 @@ type requestKey struct {
 	digest   [32]byte
 }
 type pendingRequest struct {
-	initialWrite           <-chan time.Time // A zero time returns an interrupted send without spending a retry.
+	sequence               uint32
+	heapIndex              int
 	localRelease           *localSessionRelease
 	localReleaseReport     bool
 	localReleaseLast       bool
@@ -118,7 +123,11 @@ func (conn *PfcpConnection) prepareRequestLocked(msg message.Message, peer *net.
 	if socket != conn.socket() {
 		return nil, fmt.Errorf("PFCP local endpoint changed")
 	}
-	if len(state.pending) >= conn.originatedRequestLimit() || state.pendingBytes+msg.MarshalLen() > 16<<20 {
+	if len(state.pending) >= conn.originatedRequestLimit() {
+		return nil, errTransactionCapacity
+	}
+	length := msg.MarshalLen()
+	if length > 16<<20-state.pendingBytes {
 		return nil, errTransactionCapacity
 	}
 	// Sequence numbers are unique across the entire local endpoint, including
@@ -130,17 +139,17 @@ func (conn *PfcpConnection) prepareRequestLocked(msg message.Message, peer *net.
 		}
 	}
 	msg.SetSequenceNumber(state.next)
-	if msg.MarshalLen() > 65535 {
+	if length <= 0 || length > 65535 {
 		return nil, fmt.Errorf("PFCP request exceeds maximum UDP payload")
 	}
-	wire := make([]byte, msg.MarshalLen())
+	wire := make([]byte, length)
 	if err := msg.MarshalTo(wire); err != nil {
 		return nil, err
 	}
 	interval, retries := conn.requestPolicy(msg.MessageType())
 	copied := *peer
 	copied.IP = append(net.IP(nil), peer.IP...)
-	state.pending[state.next] = &pendingRequest{wire: wire, peer: &copied, typ: msg.MessageType(), lastSent: time.Now(), retryAt: time.Now().Add(interval), interval: interval, remaining: retries, trace: trace, entity: entity, socket: socket}
+	state.pending[state.next] = &pendingRequest{wire: wire, peer: &copied, typ: msg.MessageType(), sequence: state.next, heapIndex: -1, interval: interval, remaining: retries, trace: trace, entity: entity, socket: socket}
 	if setup, ok := msg.(*message.AssociationSetupRequest); ok {
 		if features, err := setup.UPFunctionFeatures.UPFunctionFeatures(); err == nil {
 			state.pending[state.next].upFeatures = append([]byte(nil), features...)
@@ -164,7 +173,17 @@ func (conn *PfcpConnection) prepareRequestLocked(msg message.Message, peer *net.
 			request.binding = release.binding
 		}
 	}
+	if b := request.binding; b != nil {
+		if state.reports == nil {
+			state.reports = make(map[*sessionBinding]map[uint32]*pendingRequest)
+		}
+		if state.reports[b] == nil {
+			state.reports[b] = make(map[uint32]*pendingRequest)
+		}
+		state.reports[b][request.sequence] = request
+	}
 	request.onComplete = conn.originatorCompletion(request)
+	state.schedule(request, time.Now())
 	state.pendingBytes += len(wire)
 	return wire, nil
 }
@@ -221,29 +240,28 @@ func (conn *PfcpConnection) serviceTransactions(now time.Time) {
 	}
 	var resend []transmission
 	var failed []*pendingRequest
-	for seq, req := range state.pending {
+	for _, w := range state.takeWrites() {
+		req := w.request
+		if state.pending[req.sequence] != req {
+			continue
+		}
+		if w.sent.IsZero() {
+			// Interrupted before writing. Retry without spending the T1 budget.
+			state.schedule(req, now)
+			resend = append(resend, transmission{request: req})
+		} else {
+			state.schedule(req, w.sent)
+		}
+	}
+	for len(state.deadlines) > 0 {
+		req := state.deadlines[0]
+		if now.Before(req.retryAt) {
+			break
+		}
+		seq := req.sequence
 		if req.retiredSession() {
 			state.deletePending(seq)
 			conn.completeRequestLocked(req, requestResult{outcome: requestCanceled, err: ErrSessionNotFound})
-			continue
-		}
-		if req.initialWrite != nil {
-			select {
-			case sent := <-req.initialWrite:
-				req.initialWrite = nil
-				if sent.IsZero() {
-					req.lastSent = now
-					req.retryAt = now.Add(req.interval)
-					resend = append(resend, transmission{request: req})
-					continue
-				}
-				req.lastSent = sent
-				req.retryAt = sent.Add(req.interval)
-			default:
-				continue
-			}
-		}
-		if now.Before(req.retryAt) {
 			continue
 		}
 		if req.remaining == 0 {
@@ -258,8 +276,7 @@ func (conn *PfcpConnection) serviceTransactions(now time.Time) {
 			continue
 		}
 		req.remaining--
-		req.lastSent = now
-		req.retryAt = now.Add(req.interval)
+		state.schedule(req, now)
 		resend = append(resend, transmission{request: req, retry: true})
 	}
 	conn.expireResponsesLocked(now)
@@ -275,8 +292,9 @@ func (conn *PfcpConnection) serviceTransactions(now time.Time) {
 		}
 		if req.releasePeriod > 0 {
 			state.mu.Lock()
-			req.lastSent = time.Now()
-			req.retryAt = req.lastSent.Add(req.interval)
+			if state.pending[req.sequence] == req {
+				state.schedule(req, time.Now())
+			}
 			state.mu.Unlock()
 		}
 	}
@@ -755,6 +773,13 @@ func (conn *PfcpConnection) admitPeer(ip net.IP) bool {
 
 func (state *transportState) deletePending(seq uint32) {
 	if req := state.pending[seq]; req != nil {
+		if b := req.binding; b != nil {
+			delete(state.reports[b], seq)
+			if len(state.reports[b]) == 0 {
+				delete(state.reports, b)
+			}
+		}
+		state.unschedule(req)
 		state.pendingBytes -= len(req.wire)
 		delete(state.pending, seq)
 	}

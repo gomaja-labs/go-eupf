@@ -328,40 +328,6 @@ func TestProfileUsageReportSessionReportVendorIEs(t *testing.T) {
 	}
 }
 
-func TestProfileUsageReportADCVendorIEs(t *testing.T) {
-	tests := []struct {
-		name      string
-		profile   PfcpProfile
-		sdfFilter string
-		wantLen   int
-		wantTypes []ie.IEType
-	}{
-		{"Default/empty", DefaultProfile{}, "", 0, nil},
-		{"Default/filter", DefaultProfile{}, "permit in 6", 0, nil},
-		{"Huawei/empty", testHuaweiProfile, "", 3, []ie.IEType{34000, 32843, 36001}},
-		{"Huawei/filter", testHuaweiProfile, "permit in 6", 4, []ie.IEType{34000, 32843, 36001, 36017}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ies := tt.profile.UsageReportADCVendorIEs(tt.sdfFilter)
-			if tt.wantLen == 0 {
-				if ies != nil {
-					t.Errorf("expected nil, got %d IEs", len(ies))
-				}
-				return
-			}
-			if len(ies) != tt.wantLen {
-				t.Fatalf("expected %d IEs, got %d", tt.wantLen, len(ies))
-			}
-			for i, et := range tt.wantTypes {
-				if ies[i].Type != et {
-					t.Errorf("IE[%d]: expected type %d, got %d", i, et, ies[i].Type)
-				}
-			}
-		})
-	}
-}
-
 func TestProfileQFIExtensions(t *testing.T) {
 	tests := []struct {
 		name             string

@@ -3,6 +3,7 @@ package utils
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -19,8 +20,14 @@ import (
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/perf"
 	"github.com/gopacket/gopacket"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/rs/zerolog/log"
 )
+
+var PcapDrops = promauto.NewCounter(prometheus.CounterOpts{
+	Name: "upf_pcap_drops_total", Help: "Capture packets dropped because the writer queue was full",
+})
 
 type Dumper interface {
 	DumpRawIn(from netip.AddrPort, to netip.AddrPort, packet []byte)
@@ -65,11 +72,24 @@ func NewPacketDumper(dumpPath string, maxFiles, maxSizeBytes, maxPackets int) (*
 		dir = "."
 	}
 
-	err := os.MkdirAll(dir, os.ModePerm)
+	err := os.MkdirAll(dir, 0700)
 	if err != nil {
 		return nil, fmt.Errorf("can't create directories: %w", err)
 	}
 
+	// An empty path writes in the working directory. Never change its mode.
+	if dir = filepath.Clean(dir); dir != "." {
+		info, err := os.Lstat(dir)
+		if err != nil || !info.IsDir() || dir == filepath.Dir(dir) || filepath.Base(dir) == ".." {
+			return nil, fmt.Errorf("expected a dedicated capture directory at %q", dir)
+		}
+		if err := os.Chmod(dir, 0700); errors.Is(err, os.ErrPermission) {
+			// Only the owner can restrict a mounted volume. Files stay 0600.
+			log.Warn().Err(err).Str("path", dir).Msg("Capture directory permissions are unchanged")
+		} else if err != nil {
+			return nil, fmt.Errorf("secure capture directory: %w", err)
+		}
+	}
 	dumper := &PacketDumper{
 		writeC:       make(chan PacketToWrite, 1024),
 		done:         make(chan struct{}),
@@ -121,9 +141,13 @@ func (dumper *PacketDumper) rotate() error {
 }
 
 func (dumper *PacketDumper) createDumpFile(filename string) error {
-	f, err := os.Create(filename)
+	f, err := os.OpenFile(filename, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
 	if err != nil {
 		return fmt.Errorf("can't create rotated pcap: %w", err)
+	}
+	if err := f.Chmod(0600); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("secure capture file: %w", err)
 	}
 	w, err := pcapgo.NewNgWriter(f, layers.LinkTypeEthernet)
 	if err != nil {
@@ -309,6 +333,8 @@ func (dumper *PacketDumper) enqueue(ctx context.Context, pkt PacketToWrite) {
 		select {
 		case dumper.writeC <- pkt:
 		case <-ctx.Done():
+		default:
+			PcapDrops.Inc()
 		}
 	}
 }

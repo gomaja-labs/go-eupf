@@ -20,7 +20,7 @@ The default values configure a pod with `UPF_*` environment variables (see below
   ```
 
 - **Privileges**: the default container runs as UID/GID 1000 with NET_ADMIN, NET_RAW, SYS_RESOURCE, BPF and PERFMON capabilities. It is not privileged. Adapt capabilities and kernel policy for your cluster.
-- The image provides `/dumps` owned by root:GID 1000, mode `0770`, for packet captures. Root and the default UID/GID 1000 can both write there. If you override the user, provide a writable capture directory at `/dumps`.
+- The image provides `/dumps` owned by UID/GID 1000 with mode `0700`. A mounted volume must allow the runtime user to create and rotate files. If directory ownership prevents `chmod 0700`, eUPF logs a warning and leaves the directory permissions unchanged. Capture files still use mode `0600`.
 - eUPF uses unpinned maps and requires no BPF filesystem, writable sysfs, or hostPath volume. Map state is recreated on startup. NET_RAW is used only for downlink data buffering continuation.
 
 ## Configuration

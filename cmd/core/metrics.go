@@ -6,6 +6,10 @@ package core
 
 import (
 	"net/http"
+	"time"
+
+	"github.com/gomaja-labs/go-pfcp/ie"
+	"github.com/gomaja-labs/go-pfcp/message"
 
 	"github.com/gomaja-labs/go-eupf/cmd/ebpf"
 
@@ -34,9 +38,9 @@ var (
 		Help: "The total number of transmitted PFCP messages",
 	}, []string{"message_name"})
 
-	PfcpMessageRxErrors = promauto.NewCounterVec(prometheus.CounterOpts{
-		Name: "upf_pfcp_rx_errors",
-		Help: "The total number of received PFCP messages with cause code",
+	PfcpSessionOutcomes = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "upf_pfcp_session_outcomes_total",
+		Help: "PFCP session requests by final response cause, excluding replays",
 	}, []string{"message_name", "cause_code"})
 
 	UpfPfcpSessions          prometheus.GaugeFunc
@@ -44,10 +48,33 @@ var (
 
 	UpfMessageRxLatency = promauto.NewSummaryVec(prometheus.SummaryOpts{
 		Name:       "upf_pfcp_rx_duration_seconds",
-		Help:       "Duration of PFCP message processing in seconds",
+		Help:       "PFCP processing time through response preparation, including final usage wait",
 		Objectives: map[float64]float64{0.5: 0.05, 0.9: 0.01, 0.99: 0.001},
 	}, []string{"message_type"})
 )
+
+// Count the final cause after publication, rollback and encoding. Replayed
+// responses bypass this point. Deferred requests arrive here only at send.
+func observeProcessing(name string, started time.Time, reply message.Message) {
+	UpfMessageRxLatency.WithLabelValues(name).Observe(time.Since(started).Seconds())
+	if prepared, ok := reply.(*sessionResponse); ok {
+		reply = prepared.Message
+	}
+	var cause *ie.IE
+	switch r := reply.(type) {
+	case *message.SessionEstablishmentResponse:
+		cause = r.Cause
+	case *message.SessionModificationResponse:
+		cause = r.Cause
+	case *message.SessionDeletionResponse:
+		cause = r.Cause
+	default:
+		return
+	}
+	if code, err := cause.Cause(); err == nil {
+		PfcpSessionOutcomes.WithLabelValues(name, causeToString(code)).Inc()
+	}
+}
 
 func StartMetrics(addr string) error {
 	http.Handle("/metrics", promhttp.Handler())

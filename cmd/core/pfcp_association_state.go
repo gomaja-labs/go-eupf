@@ -55,6 +55,7 @@ func (conn *PfcpConnection) replaceAssociation(id string, source netip.Addr, ret
 		if old.ID != id {
 			continue
 		}
+		fresh.sessionShare = old.sessionShare
 		conn.indexAssociation(old, -1)
 		for seid := range old.Sessions {
 			entity := old.sessionEntities[seid]
@@ -87,6 +88,7 @@ func (conn *PfcpConnection) replaceAssociation(id string, source netip.Addr, ret
 			delete(conn.NodeAssociations, peer)
 		}
 	}
+	fresh.sessionShare = conn.ResourceManager.SessionPeer(fresh.sessionShare)
 	conn.NodeAssociations[id] = fresh
 	conn.indexAssociation(fresh, 1)
 	if replaces {

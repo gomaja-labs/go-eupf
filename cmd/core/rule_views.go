@@ -43,27 +43,5 @@ func (views *ruleViews) qfi(rule *ie.IE, profile PfcpProfile) ParsedQFI {
 	if err != nil {
 		return ParsedQFI{}
 	}
-	if field != nil {
-		// TS 29.244 V20.2.0 §5.6.3. An explicit removal takes precedence
-		// over a vendor extension in the same update.
-		if rule.Type == ie.UpdateQER && isNullIE(field) {
-			return ParsedQFI{Kind: QFIClear}
-		}
-		if value, err := cachedRuleView(views, field, (*ie.IE).QFI); err == nil {
-			return ParsedQFI{Value: value, Kind: QFIStandard}
-		}
-		return ParsedQFI{}
-	}
-	if len(other) > 0 {
-		if vendor, ok := profile.(interface{ extensionQFI([]*ie.IE) (uint8, bool) }); ok {
-			if value, ok := vendor.extensionQFI(other); ok {
-				return ParsedQFI{Value: value, Kind: QFIVendorQCI}
-			}
-			return ParsedQFI{}
-		}
-		// Give other profiles only the extensions. Re-reading the original
-		// rule would restore a QFI discarded on Sxb.
-		return profile.ParseQFI(ie.NewGroupedIE(rule.Type, other...))
-	}
-	return ParsedQFI{}
+	return views.classifyQFI(rule.Type, field, other, profile)
 }

@@ -1249,7 +1249,7 @@ const docTemplate = `{
                 }
             },
             "post": {
-                "description": "Supply exactly one identifier (IMSI or MSISDN).",
+                "description": "Supply exactly one identifier (IMSI or MSISDN). Each PFCP endpoint accepts up to 1024 active traces across both types. Repeating an active identifier is idempotent.",
                 "produces": [
                     "application/json"
                 ],
@@ -1288,7 +1288,7 @@ const docTemplate = `{
                         "description": "Request body exceeds 64 KiB"
                     },
                     "503": {
-                        "description": "Service Unavailable",
+                        "description": "Trace capacity reached or service shutting down",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {

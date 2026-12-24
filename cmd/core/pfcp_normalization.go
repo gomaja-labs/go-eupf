@@ -51,6 +51,7 @@ type validatedRequest struct {
 	timer            *time.Duration
 	flags            uint8
 	hasQFI           bool
+	wantsBuffer      bool
 	imsi, msisdn     string
 	failure          *requestIEError
 	discards         []ie.IEType
@@ -195,16 +196,26 @@ func group[T any](v *validatedRequest, field *ie.IE, decode func(*ie.IE) (*T, er
 	return f
 }
 
+// Reserve space for the common group, identifier and scalar views. A
+// repeated IE in an invalid request must not drive the initial allocation.
+func (v *validatedRequest) reserveRules(n int) {
+	if n > 1 {
+		v.views.values = make(map[*ie.IE]any, min(5*n, 64))
+	}
+}
+
 func normalizeRequest(msg message.Message, point string, profile PfcpProfile) (*validatedRequest, *requestIEError) {
 	v := &validatedRequest{msg: msg, point: point, profile: profile}
 	switch r := msg.(type) {
 	case *message.SessionEstablishmentRequest:
 		req := *r
 		v.msg = &req
+		v.reserveRules(len(req.CreatePDR) + len(req.CreateFAR) + len(req.CreateQER) + len(req.CreateURR))
 		v.establishment(&req)
 	case *message.SessionModificationRequest:
 		req := *r
 		v.msg = &req
+		v.reserveRules(len(req.CreatePDR) + len(req.CreateFAR) + len(req.CreateQER) + len(req.CreateURR) + len(req.UpdatePDR) + len(req.UpdateFAR) + len(req.UpdateQER) + len(req.UpdateURR))
 		v.modification(&req)
 	case *message.AssociationSetupRequest:
 		v.node(r.NodeID, mandatory)
@@ -515,6 +526,7 @@ func (v *validatedRequest) rule(rule *ie.IE, p presence) {
 			return
 		}
 		flags, _ := cachedRuleView(&v.views, f.ApplyAction, decodeAction)
+		v.wantsBuffer = v.wantsBuffer || flags[0]&4 != 0
 		if flags[0]&2 != 0 && f.ForwardingParameters == nil {
 			v.failure = missingIE(conditional, ie.ForwardingParameters)
 			return
@@ -534,7 +546,8 @@ func (v *validatedRequest) rule(rule *ie.IE, p presence) {
 			return
 		}
 		identifier(v, rule, f.FARID, ie.FARID, p, (*ie.IE).FARID)
-		check(v, f.ApplyAction, conditional, decodeAction)
+		flags := decoded(v, f.ApplyAction, conditional, decodeAction)
+		v.wantsBuffer = v.wantsBuffer || len(flags) > 0 && flags[0]&4 != 0
 		if v.point == SxbPFCPKeyName {
 			v.drop(&f.BARID)
 		}

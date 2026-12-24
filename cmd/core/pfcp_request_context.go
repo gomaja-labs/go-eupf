@@ -22,6 +22,8 @@ import (
 // A session binding can move on retention. This association snapshot cannot.
 type RequestContext struct {
 	validated        *validatedRequest
+	bufferReady      <-chan struct{}
+	bufferStarting   bool
 	peer             netip.AddrPort
 	socket           *net.UDPConn
 	raw              syscall.RawConn
@@ -43,6 +45,9 @@ func (conn *PfcpConnection) receiveContext() RequestContext {
 	conn.socketMu.RLock()
 	defer conn.socketMu.RUnlock()
 	ctx := RequestContext{socket: conn.udpConn, socketGeneration: conn.socketGeneration}
+	if conn.packetBuffers != nil {
+		ctx.bufferReady = conn.packetBuffers.prepareDone
+	}
 	if ctx.socket != nil {
 		ctx.raw, _ = ctx.socket.SyscallConn()
 	}

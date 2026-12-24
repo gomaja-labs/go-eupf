@@ -471,8 +471,7 @@ func run(ctx context.Context, deadline func() time.Time) (runErr error) {
 	serverErrors := make(chan error, 2)
 	conns := []*core.PfcpConnection{pfcpConn, sxaConn, sxbConn}
 	release := func(ctx context.Context) error { return releaseAssociations(ctx, conns...) }
-	// Collect failure channels before any PFCP request can hold stateMu
-	// waiting for the API listener to start packet buffering.
+	// Subscribe before starting the listeners so early failures reach the supervisor.
 	events := serviceEvents{
 		resets:    resets,
 		buffering: packetBuffers.Failures(),
@@ -675,6 +674,8 @@ func runAPI(ctx context.Context, api *server.Server, buffers *core.PacketBufferi
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer buffers.CancelPreparation()
+	// PFCP remains live during verification. BUFF admission uses the
+	// completion channel published when each endpoint bound its runtime.
 	go startBufferingAfterAPI(ctx, api.Ready(), buffers.Start)
 	return api.Run()
 }

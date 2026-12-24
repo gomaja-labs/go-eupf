@@ -13,7 +13,14 @@ type IpEntrypointIpv4PrefixKey struct {
 	Address      uint32
 }
 
+type IpEntrypointGtpPeer struct {
+	Family  uint8
+	Address [16]uint8
+}
+
 type IpEntrypointObjects struct {
+	GtpErrorBudget            *ebpf.Map
+	GtpErrorTotal             *ebpf.Map
 	TunnelBudgets             *ebpf.Map
 	TunnelEvents              *ebpf.Map
 	TunnelScratch             *ebpf.Map

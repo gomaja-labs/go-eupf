@@ -9,14 +9,17 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gomaja-labs/go-eupf/cmd/core"
+	"github.com/gomaja-labs/go-eupf/cmd/core/tracing"
 	"github.com/gomaja-labs/go-eupf/cmd/docs"
 	"github.com/gomaja-labs/go-eupf/cmd/ebpf"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 )
@@ -237,8 +240,8 @@ func TestAccessLogOmitsSubscriberQuery(t *testing.T) {
 	h := &ApiHandler{Cfg: validEditConfigPtr()}
 	r := h.InitRoutes()
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://localhost/api/v1/pfcp_sessions?ip=192.0.2.7&imsi=12345&msisdn=67890", nil))
-	if !strings.Contains(buf.String(), "/pfcp_sessions") || strings.Contains(buf.String(), "?") {
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://localhost/api/v1/pfcp_sessions?ip=192.0.2.7&imsi=12345&msisdn=67890&supi=111222&gpsi=888999&token=sensitive", nil))
+	if !strings.Contains(buf.String(), "/pfcp_sessions") || strings.ContainsAny(buf.String(), "?=") || strings.Contains(buf.String(), "sensitive") {
 		t.Errorf("access log: %s", buf.String())
 	}
 }
@@ -536,4 +539,74 @@ func FuzzDeleteTraceSelector(f *testing.F) {
 			t.Fatal("invalid selector status")
 		}
 	})
+}
+
+func TestTraceLimitAcrossIdentifierTypes(t *testing.T) {
+	c, err := core.NewPfcpConnection("127.0.0.1:0", "127.0.0.1", "127.0.0.1", "127.0.0.1", nil, testResources(t), nil, nil, core.DefaultProfile{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	other, err := core.NewPfcpConnection("127.0.0.1:0", "127.0.0.1", "127.0.0.1", "127.0.0.1", nil, testResources(t), nil, nil, core.DefaultProfile{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if _, err := other.GetTracingRecordByImsi("00123456789"); err == nil || strings.Contains(err.Error(), "00123456789") {
+		t.Errorf("unsafe trace lookup error %v", err)
+	}
+	for i := range tracing.MaxTraceRecords {
+		if err := c.EnableTracingByImsi(strconv.Itoa(i + 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := &ApiHandler{Cfg: validEditConfigPtr(), pfcpSrv: map[string]*core.PfcpConnection{"n4": c, "sxa": other}}
+	r := h.InitRoutes()
+	start := func(query string) int {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "http://localhost/api/v1/subscriber_trace?"+query, nil)
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+		return w.Code
+	}
+	if code := start("imsi=1"); code != 201 {
+		t.Fatalf("duplicate status %d", code)
+	}
+	if code := start("msisdn=1234"); code != 503 {
+		t.Errorf("over capacity status %d", code)
+	}
+	if _, err := other.GetTracingRecordByMsisdn("1234"); err == nil {
+		t.Error("capacity rejection left a partial trace")
+	}
+	if records, err := c.GetAllTracingRecords(); err != nil || len(records) != tracing.MaxTraceRecords {
+		t.Errorf("stored %d records: %v", len(records), err)
+	}
+	if _, err := c.DisableTracingByImsi("1"); err != nil {
+		t.Fatal(err)
+	}
+	if code := start("msisdn=1234"); code != 201 {
+		t.Fatalf("released slot status %d", code)
+	}
+}
+
+func TestMetricsRouteRetainsConfiguredGatherer(t *testing.T) {
+	registerer, gatherer := prometheus.DefaultRegisterer, prometheus.DefaultGatherer
+	sessions, associations := core.UpfPfcpSessions, core.UpfPfcpAssociationsTotal
+	defer func() {
+		prometheus.DefaultRegisterer, prometheus.DefaultGatherer = registerer, gatherer
+		core.UpfPfcpSessions, core.UpfPfcpAssociationsTotal = sessions, associations
+	}()
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(prometheus.NewGauge(prometheus.GaugeOpts{Name: "test_route_marker", Help: "Test marker"}))
+	prometheus.DefaultRegisterer, prometheus.DefaultGatherer = prometheus.NewRegistry(), registry
+	h := &ApiHandler{ForwardPlaneStats: &ebpf.UpfXdpActionStatistic{BpfObjects: ebpf.NewBpfObjects()}}
+	r := h.InitMetricsRoute()
+	prometheus.DefaultGatherer = prometheus.NewRegistry()
+	for range 2 {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		if w.Code != 200 || !strings.Contains(w.Body.String(), "test_route_marker") {
+			t.Fatal("scrape did not use the gatherer configured at route initialization")
+		}
+	}
 }
