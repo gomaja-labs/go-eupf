@@ -185,6 +185,7 @@ type IpEntrypointFarInfo struct {
 	_                           [3]byte
 }
 
+// Match the two aligned 64-bit counters in xdp/urr.h.
 type IpEntrypointUrrInfo struct {
 	Ul uint64
 	Dl uint64

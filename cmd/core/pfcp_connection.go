@@ -91,7 +91,6 @@ type PfcpConnection struct {
 	setupRetryAt          map[string]time.Time
 	connectorNodes        map[string]string
 	addressIndex          map[string]map[*NodeAssociation]int
-	responseWait          <-chan error
 	reportCleanup         []reportCleanup
 	reportRetries         []*pendingRequest
 	retiredAssociations   []*NodeAssociation // Invalid CP contexts awaiting safe rule reclamation.
@@ -564,13 +563,7 @@ func (connection *PfcpConnection) Run() {
 			return
 		case err := <-connection.ruleFailureChannel():
 			connection.stateMu.Lock()
-			connection.terminalError = err
-			if connection.failures != nil {
-				select {
-				case connection.failures <- err:
-				default:
-				}
-			}
+			connection.failRulesLocked(err)
 			connection.stateMu.Unlock()
 			return
 		case <-ticker.C:
@@ -889,10 +882,10 @@ type deletedSessionUsage struct {
 
 func (connection *PfcpConnection) deleteSessionWithUsage(session *Session) (_ *deletedSessionUsage, err error) {
 	draft := cloneSession(session)
-	start, finish := connection.prepareSessionMutation(draft, deleteSessionMutation, true)
-	defer func() { err = errors.Join(err, finish(false)) }()
+	mutation := connection.prepareSessionMutation(draft, deleteSessionMutation, true)
+	defer func() { err = errors.Join(err, mutation.rollback()) }()
 	pool := NewOperationPool()
-	pool.Before = start
+	pool.Before = mutation.start
 	usage := &deletedSessionUsage{}
 	context := NewPDRCreationContext(draft, connection.sessionResources())
 	processDeletionRequestRules(connection, pool, context, draft, &usage.detachedUsage)
@@ -903,9 +896,8 @@ func (connection *PfcpConnection) deleteSessionWithUsage(session *Session) (_ *d
 		return nil, err
 	}
 	connection.ReleaseResources(session.LocalSEID)
-	err = finish(true)
-	usage.ready = connection.responseWait
-	connection.responseWait = nil
+	err = mutation.publish()
+	usage.ready = mutation.ready
 	return usage, err
 }
 

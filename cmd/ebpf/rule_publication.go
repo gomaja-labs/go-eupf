@@ -36,6 +36,7 @@ type pdrMutation struct {
 	previous     pdrImage
 	present      bool
 	previousSlot uint32
+	nextSlot     uint32
 }
 
 func (b *BpfObjects) copyPDRImage(entries []IpEntrypointPdrEntry) []IpEntrypointPdrEntry {
@@ -161,14 +162,15 @@ func (tx *ruleTransaction) stagePDRDelete(m *cilium.Map, key interface{}, owner 
 	return nil
 }
 
-// publishPDRs writes each complete final bucket once. Private slices may exceed
-// the fixed map bound while PDRs move between keys; only final capacity counts.
-// New keys precede removals. IPv4/TEID buckets live in stable array slots;
-// IPv6 trie nodes have RCU-delayed frees (Linux v5.15 lpm_trie.c:381,
-// v6.18 lpm_trie.c:451, kfree_rcu / bpf_mem_cache_free_rcu).
-func (tx *ruleTransaction) publishPDRs() error {
+// Reserve and fill every unreachable bucket before changing the first
+// descriptor. Private drafts may exceed the bound until the plan is complete.
+func (tx *ruleTransaction) preparePDRs() error {
 	if err := tx.verifyPDRPlan(); err != nil {
 		return err
+	}
+	// Retired slices enter the bounded reuse pool after commit.
+	if len(tx.pdrOrder) != 0 && tx.objects.freePDRImages == nil {
+		tx.objects.freePDRImages = make([][]IpEntrypointPdrEntry, 0, 2*MaxRulesPerSession)
 	}
 	for _, draft := range tx.pdrOrder {
 		if len(draft.entries) > MaxPDRsPerKey {
@@ -176,61 +178,79 @@ func (tx *ruleTransaction) publishPDRs() error {
 		}
 		if !draft.changed {
 			tx.reusablePDRImages = append(tx.reusablePDRImages, draft.entries)
+			continue
+		}
+		if old := draft.previousSlot; old != 0 {
+			tx.retired = append(tx.retired, func() error { tx.objects.releaseBucket(old); return nil })
+		}
+		if len(draft.entries) == 0 {
+			tx.retiredKey = true
+			continue
+		}
+		if len(draft.entries) > 1 {
+			sort.Slice(draft.entries, func(i, j int) bool {
+				a, b := &draft.entries[i], &draft.entries[j]
+				if a.Precedence != b.Precedence {
+					return a.Precedence < b.Precedence
+				}
+				return a.PdrId < b.PdrId
+			})
+		}
+		if draft.m == tx.objects.PdrMapDownlinkIp6 {
+			continue
+		}
+		slot, err := tx.allocateBucket()
+		if err != nil {
+			return err
+		}
+		draft.nextSlot = slot
+		bucket := &tx.objects.publicationBucket
+		bucket.Key, bucket.Kind = tx.objects.bucketKey(draft.m, draft.key)
+		draft.fill(&bucket.Info)
+		if tx.beforeWrite != nil {
+			if err := tx.beforeWrite(); err != nil {
+				return err
+			}
+		}
+		if err := storeSharedRule(tx.objects.bucketMemory, slot, bucket); err != nil {
+			return err
 		}
 	}
+	return nil
+}
+
+func (draft *pdrMutation) fill(value *IpEntrypointPdrInfo) {
+	*value = IpEntrypointPdrInfo{SessionId: draft.owner, Count: uint32(len(draft.entries))}
+	copy(value.Entries[:], draft.entries)
+}
+
+// publishPDRs writes each final descriptor once, new keys before removals.
+// The journal restores earlier writes on a later map error. IPv6 trie nodes
+// have RCU-delayed frees (Linux v5.15 lpm_trie.c:381, v6.18 lpm_trie.c:451).
+func (tx *ruleTransaction) publishPDRs() error {
 	for _, remove := range []bool{false, true} {
 		for _, draft := range tx.pdrOrder {
 			if !draft.changed || (len(draft.entries) == 0) != remove {
 				continue
 			}
-			if len(draft.entries) > 1 {
-				sort.Slice(draft.entries, func(i, j int) bool {
-					a, b := draft.entries[i], draft.entries[j]
-					if a.Precedence != b.Precedence {
-						return a.Precedence < b.Precedence
-					}
-					return a.PdrId < b.PdrId
-				})
-			}
-			// Put consumes its native value synchronously. Reuse one zeroed buffer
-			// under ruleMutex; immutable images and undo records own separate slices.
-			value := &tx.objects.publicationBucket.Info
-			*value = IpEntrypointPdrInfo{SessionId: draft.owner, Count: uint32(len(draft.entries))}
-			copy(value.Entries[:], draft.entries)
-			// Configuration fields come from the publication image; mutable
-			// notification flags were captured when the draft was created.
 			if tx.beforeWrite != nil {
 				if err := tx.beforeWrite(); err != nil {
 					return err
 				}
 			}
 			var err error
-			var publishedSlot uint32
-			if remove {
+			switch {
+			case remove:
 				err = draft.m.Delete(draft.key)
 				if isKeyAbsent(err) {
 					err = nil
 				}
-			} else {
-				if draft.m == tx.objects.PdrMapDownlinkIp6 {
-					err = draft.m.Put(draft.key, value)
-				} else {
-					var slot uint32
-					slot, err = tx.allocateBucket()
-					publishedSlot = slot
-					if err == nil {
-						key, kind := tx.objects.bucketKey(draft.m, draft.key)
-						bucket := &tx.objects.publicationBucket
-						bucket.Key, bucket.Kind = key, kind
-						err = storeSharedRule(tx.objects.bucketMemory, slot, bucket)
-						if err == nil && tx.beforeWrite != nil {
-							err = tx.beforeWrite()
-						}
-						if err == nil {
-							err = draft.m.Update(draft.key, &IpEntrypointPdrIndex{Slot: slot}, cilium.UpdateLock)
-						}
-					}
-				}
+			case draft.m == tx.objects.PdrMapDownlinkIp6:
+				value := &tx.objects.publicationBucket.Info
+				draft.fill(value)
+				err = draft.m.Put(draft.key, value)
+			default:
+				err = draft.m.Update(draft.key, &IpEntrypointPdrIndex{Slot: draft.nextSlot}, cilium.UpdateLock)
 			}
 			if err != nil {
 				return err
@@ -269,19 +289,13 @@ func (tx *ruleTransaction) publishPDRs() error {
 				delete(tx.objects.ruleImages, draft.pdrMutationKey)
 				tx.reusablePDRImages = append(tx.reusablePDRImages, draft.entries)
 			} else {
-				tx.objects.ruleImages[draft.pdrMutationKey] = publicationImage(draft.owner, draft.entries, publishedSlot)
+				tx.objects.ruleImages[draft.pdrMutationKey] = publicationImage(draft.owner, draft.entries, draft.nextSlot)
 			}
 			// These Go images have no readers outside ruleMutex. Reuse only
 			// after successful Commit makes every undo record unreachable.
 			// Kernel bucket slots still follow their separate RCU grace.
 			tx.reusablePDRImages = append(tx.reusablePDRImages, draft.previous.entries)
-			tx.objects.recordPDRKey(draft.m, draft.key, value.SessionId, !remove)
-			if remove {
-				tx.retiredKey = true
-			}
-			if old := draft.previousSlot; old != 0 {
-				tx.retired = append(tx.retired, func() error { tx.objects.releaseBucket(old); return nil })
-			}
+			tx.objects.recordPDRKey(draft.m, draft.key, draft.owner, !remove)
 			draft.changed = false
 		}
 	}

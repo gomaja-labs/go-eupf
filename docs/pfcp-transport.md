@@ -59,15 +59,31 @@ final-usage response is still waiting is dropped until that response is ready.
 Its state change has already committed, so a later request sees the changed
 session. Responses can leave in sequence-independent order.
 
+Session Establishment and Modification commit when `publishPDRs()` returns
+successfully (TS 29.244 V20.2.0 §§6.3.2.3 and 6.3.3.3). The UPF reserves
+resources, stages buffer and rule changes, and encodes the complete success
+response before publication. A rejected request leaves the previous session
+and counters in place. After publication the UPF can send success or remain
+silent. It cannot reject a change that the datapath has already applied.
+
+Final usage reports reserve fixed-width volume fields in the encoded reply.
+After the RCU grace period, the UPF reads the detached URR counters directly
+from the mapped array and fills those fields. If the barrier exhausts its
+retries, the replay entry stays in progress, duplicates receive no reply,
+and the supervisor shuts down the UPF. The CP can detect the restart from
+the next Heartbeat Recovery Time Stamp (TS 29.244 V20.2.0 §§6.2.2, 7.4.2
+and 8.2.65).
+
 Every reply uses the socket generation that received the datagram, including
 framing errors, unsupported versions and replays. The send path obtains the
 socket descriptor before taking the state lock. It checks the generation and,
 for cached responses, the original association and replay entry immediately
 before one nonblocking UDP send. Cleanup invalidates replies before the first
 session batch. A retained session cannot carry a reply to a new association.
-Deferred modifications also require the same session lifetime and track the CP
-entity committed by the modification. Deletion replies remain replayable after
-the session is gone.
+Deferred Modification replies track the CP entity committed by the request.
+Deleting the session during the grace period still allows the UPF to send the
+final usage report and replay the identical Modification reply. Both Modification
+and Deletion replies remain replayable after session removal (TS 29.244 §6.4).
 
 The replay entry holds per-URR volumes until the first successful UDP send.
 After a failed send a duplicate can still deliver the response. If the entry
@@ -365,7 +381,7 @@ fields](api.md#pfcp-session-identifiers) to preserve all 64 bits.
 
 Automatic TEIDs are available immediately, including on the first start. For a fixed `teid_pool` size n, b = ceil(log2(n + 1)), P = 2^(32-b) - 1 seconds, and the TEID is ((1 + (Recovery Time Stamp in Unix seconds mod P)) << b) + index, with index 1..n. Generation zero is excluded so an upgrade cannot allocate the previous release's TEIDs 1..n. The same timestamp is advertised in Setup and Heartbeat on every endpoint. Two instances with the same pool size can allocate the same automatic TEID only when their integer start seconds differ by an exact multiple of P: 65,535 seconds (18 h 12 min 15 s) for the default 65,535-entry pool, or 2,047 seconds (34 min 7 s) for the maximum 1,048,576-entry pool. This includes two starts in one second. A backward or forward clock step obeys the same modulo rule; a repeated timestamp or exact-period step can reuse a generation. This is not a persistent uniqueness guarantee, and changing pool size changes the bit partition. Explicit RESTI can reserve a predecessor TEID of any generation immediately; a TEID held by another live or retiring session returns Cause 73 with its Failed PDR ID. At session capacity every establishment returns Cause 75. Cause 86 applies only to resources no session could use, such as a restored local F-TEID address unavailable on its requested interface (TS 23.527 V20.0.0 clause 4.3.2 NOTE). A CP-provisioned UE IPv4 address has the same acceptance rules during restoration and new admission; the UPF pool bounds only automatic allocation. Only explicit reservations in the current automatic range consume free-chain indices. Within an instance, freed indices retain FIFO reuse; allocating or reserving a pool index never scans the pool. TS 23.527 V20.0.0 clause 4.3.2; TS 23.007 V19.2.0 clauses 16.1b.1/17.1b.1.
 
-`upf_pfcp_final_usage_wait_seconds{message_type=...}` measures each response's wait from deferred-response construction until its final-usage completion signal. It excludes subsequent encoding and socket transmission.
+`upf_pfcp_final_usage_wait_seconds{message_type=...}` measures the time from commit to the final usage completion signal. It excludes pre-commit encoding and socket transmission.
 
 The synthetic 125-second container run accepted 250,000 requests at approximately 2,000/s across all three endpoints under 512 MiB / one CPU, with 60-second retention. It recorded no OOM kill, a 194,654,208-byte peak cgroup charge, a 163,385,344-byte sampled peak process RSS, and approximately 0.43 CPU cores charged to the cgroup. These are separate measurements, not quantities to add together. The fixture uses the chart's 1,024-session map capacities and 1,024 live sessions; other session/rule populations and forwarding load require separate sizing.
 

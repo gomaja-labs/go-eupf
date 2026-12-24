@@ -254,17 +254,22 @@ func (handlerMap PfcpHandlerMap) handleMessage(conn *PfcpConnection, incomingMsg
 		ctx.validated = nil // deferred work must not retain the datagram
 	}
 
-	if mod, ok := outgoing.(*message.SessionModificationResponse); ok && assoc != nil {
-		if cause, err := mod.Cause.Cause(); err == nil && cause == ie.CauseRequestAccepted {
+	waiting, prepared := outgoing.(*sessionResponse)
+	deferred := prepared && waiting.ready != nil
+	var wire []byte
+	if prepared {
+		if incomingMsg.MessageType() == message.MsgTypeSessionModificationRequest {
 			ctx.entity = assoc.sessionEntities[incomingMsg.SEID()]
 		}
-	}
-	waiting, deferred := outgoing.(*usageResponse)
-	if deferred && incomingMsg.MessageType() == message.MsgTypeSessionModificationRequest {
-		ctx.entity = assoc.sessionEntities[incomingMsg.SEID()]
-	}
-	var wire []byte
-	if outgoing != nil && !deferred {
+		if !deferred {
+			wire = waiting.wire
+			if waiting.usage != nil && ctx.replayEntry != nil {
+				conn.transport.mu.Lock()
+				ctx.replayEntry.delivery = waiting.usage.delivery
+				conn.transport.mu.Unlock()
+			}
+		}
+	} else if outgoing != nil {
 		wire = make([]byte, outgoing.MarshalLen())
 		if err := outgoing.MarshalTo(wire); err != nil {
 			handlerErr = errors.Join(handlerErr, err)

@@ -4,10 +4,12 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unsafe"
 
 	cilium "github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/btf"
 	"github.com/gomaja-labs/go-eupf/cmd/config"
+	"golang.org/x/sys/unix"
 )
 
 // Check the actual map values in the embedded ELF, including nested PDRs,
@@ -136,4 +138,20 @@ func TestMarkingSharedABI(t *testing.T) {
 			checkBTFLayout(t, "global_config", cfg, reflect.TypeOf(IpEntrypointDataplaneConfig{}))
 		})
 	}
+}
+
+func TestURRMappingABI(t *testing.T) {
+	spec, err := LoadIpEntrypoint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := spec.Maps["urr_map"]
+	if m == nil || m.Type != cilium.Array || m.Flags&unix.BPF_F_MMAPABLE == 0 || m.KeySize != 4 || m.ValueSize != 16 {
+		t.Fatalf("expected a mmapable 16-byte URR array, got %v", m)
+	}
+	var v IpEntrypointUrrInfo
+	if unsafe.Offsetof(v.Ul) != 0 || unsafe.Offsetof(v.Dl) != 8 || unsafe.Sizeof(v) != 16 {
+		t.Fatal("URR atomic counters must be on 8-byte boundaries")
+	}
+	checkBTFLayout(t, "urr_map", m.Value, reflect.TypeOf(v))
 }

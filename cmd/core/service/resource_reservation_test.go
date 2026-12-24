@@ -65,13 +65,13 @@ func TestReservationJournalReservesBeforePublicationAndUndoesFailure(t *testing.
 		t.Fatal("rollback released before grace")
 	}
 	if reclaim != nil {
-		_ = reclaim()
+		reclaim()
 	}
 	if id, err := m.FTEIDM.AllocateTEID(20, 1); err != nil || id != m.FTEIDM.generationBase+1 {
 		t.Fatalf("rollback did not return reservation: %d %v", id, err)
 	}
 	if reclaim != nil {
-		_ = reclaim()
+		reclaim()
 	}
 	if _, err := m.FTEIDM.AllocateTEID(30, 1); !errors.Is(err, ErrResourceExhausted) {
 		t.Fatal("late callback released a new lease")
@@ -92,24 +92,18 @@ func TestRetiredLeaseCannotBeReattachedOrFreedByAnOldCallback(t *testing.T) {
 	if err := manager.FTEIDM.ReserveTEID(20, 1, manager.FTEIDM.generationBase+1); !errors.Is(err, ErrResourceCollision) {
 		t.Fatal("reused a retiring TEID")
 	}
-	if err := old(); err != nil {
-		t.Fatal(err)
-	}
+	old()
 	if err := manager.FTEIDM.ReserveTEID(10, 1, manager.FTEIDM.generationBase+1); err != nil {
 		t.Fatal(err)
 	}
 	newer := manager.BeginReservation(10)
 	newer.View().FTEIDM.ReleaseTEID(10)
 	current := newer.Commit()
-	if err := old(); err != nil {
-		t.Fatal(err)
-	}
+	old()
 	if _, err := manager.FTEIDM.AllocateTEID(20, 1); !errors.Is(err, ErrResourceExhausted) {
 		t.Fatal("old callback freed a newer retired lease")
 	}
-	if err := current(); err != nil {
-		t.Fatal(err)
-	}
+	current()
 	if id, err := manager.FTEIDM.AllocateTEID(20, 1); err != nil || id != manager.FTEIDM.generationBase+1 {
 		t.Fatalf("final reclamation: %d %v", id, err)
 	}
@@ -131,9 +125,7 @@ func TestRetiredIPv6PrefixKeepsCollisionClaimUntilGrace(t *testing.T) {
 	if err := manager.IPAM.ReserveIPv6Prefix(10, ip, mask); !errors.Is(err, ErrResourceCollision) {
 		t.Fatal("reattached a retiring prefix")
 	}
-	if err := retire(); err != nil {
-		t.Fatal(err)
-	}
+	retire()
 	if err := manager.IPAM.ReserveIP(20, net.ParseIP("2001:db8:17::2")); err != nil {
 		t.Fatal(err)
 	}
@@ -164,9 +156,7 @@ func TestReservationViewOwnsReturnedAddressesAndPrefixMasks(t *testing.T) {
 	clear(mask)
 	reclaim := journal.Commit()
 	if reclaim != nil {
-		if err := reclaim(); err != nil {
-			t.Fatal(err)
-		}
+		reclaim()
 	}
 	for _, lease := range manager.IPAM.activePrefixes[10] {
 		if bits, _ := lease.Prefix.Mask.Size(); bits != 64 {

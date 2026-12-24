@@ -11,7 +11,6 @@ import (
 	"math"
 	"net"
 	"syscall"
-	"time"
 
 	"github.com/gomaja-labs/go-eupf/cmd/config"
 	"github.com/gomaja-labs/go-eupf/cmd/core/service"
@@ -96,9 +95,9 @@ func HandlePfcpSessionEstablishmentRequest(conn *PfcpConnection, msg message.Mes
 
 	logger := sessionLogger(log.Logger, session)
 
-	start, finish := conn.prepareSessionMutation(session, createSessionMutation, true)
+	mutation := conn.prepareSessionMutation(session, createSessionMutation, true)
 	defer func() {
-		if err := finish(false); err != nil {
+		if err := mutation.rollback(); err != nil {
 			logger.Error().Err(err).Msg("Restore rejected session transaction")
 			result = conn.rejectEstablishment(session.RemoteSEID, req.Sequence(), ie.CauseSystemFailure)
 			handlerErr = nil
@@ -110,7 +109,7 @@ func HandlePfcpSessionEstablishmentRequest(conn *PfcpConnection, msg message.Mes
 	pdrContext.N3Address, pdrContext.N9Address = conn.sessionN3Address(session), cloneIP(conn.n9Address)
 	pdrContext.Restoration = v.flags&1 != 0
 	operationPool := NewOperationPool()
-	operationPool.Before = start
+	operationPool.Before = mutation.start
 	operationPool.Publish = func() error {
 		if err := conn.rebindSessionRules(session); err != nil {
 			return err
@@ -139,16 +138,8 @@ func HandlePfcpSessionEstablishmentRequest(conn *PfcpConnection, msg message.Mes
 		return conn.rejectEstablishment(remoteSEID.SEID, req.Sequence(), cause, details...), isTraced, nil
 	}
 
-	logger.Debug().Msgf("session rules arter commit: \n\tQER%+v, \n\tFAR%+v, \n\tURR%+v, \n\tPDR%+v", session.QERs, session.FARs, session.URRs, session.PDRs)
-
 	conn.reconcileSessionResources(session)
-	if err := finish(true); err != nil {
-		return conn.rejectEstablishment(session.RemoteSEID, req.Sequence(), ie.CauseSystemFailure), isTraced, nil
-	}
-
-	conn.indexSession(association, session, 1)
-	association.sessionEntities[localSEID] = entityAddresses(remoteSEID.IPv4Address, remoteSEID.IPv6Address, association.Addr)
-
+	entity := entityAddresses(remoteSEID.IPv4Address, remoteSEID.IPv6Address, association.Addr)
 	estResp := message.NewSessionEstablishmentResponse(remoteSEID.SEID, req.Sequence(),
 		conn.profile.NodeID(conn.nodeId), ie.NewCause(ie.CauseRequestAccepted), conn.localFSEID(localSEID))
 	estResp.CreatedPDR = processCreatedPDRs(createdPDRs, cloneIP(conn.sessionN3Address(session)), cloneIP(conn.n9Address))
@@ -157,10 +148,20 @@ func HandlePfcpSessionEstablishmentRequest(conn *PfcpConnection, msg message.Mes
 		estResp.OtherIEs = append(estResp.OtherIEs, extraIEs...)
 	}
 
+	reply, err := prepareSessionResponse(estResp, nil, localSEID, ctx.peer.Addr().Is6())
+	if err != nil {
+		return conn.rejectEstablishment(remoteSEID.SEID, req.Sequence(), ie.CauseSystemFailure), isTraced, nil
+	}
+	conn.stageSessionIndex(mutation, association, nil, session, entity)
+	if err := mutation.publish(); err != nil {
+		cause, details := publicationFailure(err)
+		return conn.rejectEstablishment(remoteSEID.SEID, req.Sequence(), cause, details...), isTraced, nil
+	}
+
 	PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(ie.CauseRequestAccepted)).Inc()
 	logger.Debug().Msgf("Session Establishment Request from %s accepted.", ctx.peer)
 
-	return estResp, isTraced, nil
+	return reply.committed(ctx, nil), isTraced, nil
 }
 
 func HandlePfcpSessionDeletionRequest(conn *PfcpConnection, msg message.Message, ctx RequestContext) (result message.Message, tracedResult bool, handlerErr error) {
@@ -190,9 +191,9 @@ func HandlePfcpSessionDeletionRequest(conn *PfcpConnection, msg message.Message,
 
 	traced := session.IsSessionTraced()
 
-	start, finish := conn.prepareSessionMutation(session, deleteSessionMutation, true)
+	mutation := conn.prepareSessionMutation(session, deleteSessionMutation, true)
 	defer func() {
-		if err := finish(false); err != nil {
+		if err := mutation.rollback(); err != nil {
 			logger.Error().Err(err).Msg("Restore rejected session transaction")
 			result = message.NewSessionDeletionResponse(session.RemoteSEID, req.Sequence(), ie.NewCause(ie.CauseSystemFailure))
 			handlerErr = nil
@@ -200,7 +201,7 @@ func HandlePfcpSessionDeletionRequest(conn *PfcpConnection, msg message.Message,
 	}()
 
 	operationPool := NewOperationPool()
-	operationPool.Before = start
+	operationPool.Before = mutation.start
 	var deletedURRs detachedUsage
 	pdrContext := NewPDRCreationContext(session, conn.sessionResources())
 	pdrContext.N3Address, pdrContext.N9Address = conn.sessionN3Address(session), cloneIP(conn.n9Address)
@@ -214,22 +215,17 @@ func HandlePfcpSessionDeletionRequest(conn *PfcpConnection, msg message.Message,
 	}
 
 	conn.ReleaseResources(session.LocalSEID)
-	if err := finish(true); err != nil {
+	delResp := message.NewSessionDeletionResponse(session.RemoteSEID, req.Sequence(), ie.NewCause(ie.CauseRequestAccepted))
+	reply, err := prepareSessionResponse(delResp, &deletedURRs, session.LocalSEID, ctx.peer.Addr().Is6())
+	if err != nil {
 		return message.NewSessionDeletionResponse(session.RemoteSEID, req.Sequence(), ie.NewCause(ie.CauseSystemFailure)), traced, nil
 	}
-
-	additionalIEs := []*ie.IE{
-		ie.NewCause(ie.CauseRequestAccepted),
+	if err := mutation.publish(); err != nil {
+		return message.NewSessionDeletionResponse(session.RemoteSEID, req.Sequence(), ie.NewCause(ie.CauseSystemFailure)), traced, nil
 	}
-
-	logger.Debug().Msgf("Deleting session: %d", req.SEID())
-	binding := conn.bindSessionLocked(association, before)
 	conn.forgetSession(association, req.SEID())
-
 	PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(ie.CauseRequestAccepted)).Inc()
-	delResp := message.NewSessionDeletionResponse(session.RemoteSEID, req.Sequence(), additionalIEs...)
-
-	return conn.deferredUsageResponse(ctx, binding, delResp, &deletedURRs), traced, nil
+	return reply.committed(ctx, mutation.ready), traced, nil
 }
 
 func HandlePfcpSessionModificationRequest(conn *PfcpConnection, msg message.Message, ctx RequestContext) (result message.Message, tracedResult bool, handlerErr error) {
@@ -272,11 +268,11 @@ func HandlePfcpSessionModificationRequest(conn *PfcpConnection, msg message.Mess
 	// Only PDR instructions can change tunnel/address ownership (TS 29.244
 	// V20.2.0 table 7.5.4.1-1). Other rule updates keep those reservations.
 	resourceChanges := len(req.CreatePDR)+len(req.UpdatePDR)+len(req.RemovePDR) > 0
-	start, finish := conn.prepareSessionMutation(session, updateSessionMutation, resourceChanges)
+	mutation := conn.prepareSessionMutation(session, updateSessionMutation, resourceChanges)
 	defer func() {
-		if err := finish(false); err != nil {
+		if err := mutation.rollback(); err != nil {
 			logger.Error().Err(err).Msg("Restore rejected session transaction")
-			result = message.NewSessionModificationResponse(session.RemoteSEID, req.Sequence(), ie.NewCause(ie.CauseSystemFailure))
+			result = message.NewSessionModificationResponse(previousSession.RemoteSEID, req.Sequence(), ie.NewCause(ie.CauseSystemFailure))
 			handlerErr = nil
 		}
 	}()
@@ -287,7 +283,7 @@ func HandlePfcpSessionModificationRequest(conn *PfcpConnection, msg message.Mess
 	pdrContext := NewPDRCreationContext(session, conn.sessionResources())
 	pdrContext.N3Address, pdrContext.N9Address = conn.sessionN3Address(session), cloneIP(conn.n9Address)
 	operationPool := NewOperationPool()
-	operationPool.Before = start
+	operationPool.Before = mutation.start
 	operationPool.Publish = func() error {
 		if err := conn.rebindSessionRules(session); err != nil {
 			return err
@@ -344,31 +340,13 @@ func HandlePfcpSessionModificationRequest(conn *PfcpConnection, msg message.Mess
 	if resourceChanges {
 		conn.reconcileSessionResources(session)
 	}
-	if err := finish(true); err != nil {
-		return message.NewSessionModificationResponse(session.RemoteSEID, req.Sequence(), ie.NewCause(ie.CauseSystemFailure)), traced, nil
-	}
-
-	if dropBuffered && session.downlink != nil {
-		conn.advanceDownlinkGenerationLocked(session.downlink)
-		clear(session.downlink.fars)
-		clear(session.downlink.pending)
-		session.downlink.pending = session.downlink.pending[:0]
-	}
-	conn.commitEndMarkers(markers)
-	markers = nil
-
 	// TS 29.244 V20.2.0 clause 6.3.3.3: rejected requests discard every
 	// context update, including the CP F-SEID used for subsequent messages.
 	if newFSEID := v.cp; newFSEID != nil {
 		session.RemoteSEID = newFSEID.SEID
 		session.CPFSEIDIPv4, session.CPFSEIDIPv6 = slices.Clone(newFSEID.IPv4Address), slices.Clone(newFSEID.IPv6Address)
 	}
-	// A modification replaces the record but keeps its SEID and ordered cursor.
-	conn.indexSession(association, previousSession, -1)
-	conn.indexSession(association, session, 1)
-	binding := conn.sessionBindings[session.LocalSEID]
-	association.sessionEntities[req.SEID()] = entityAddresses(session.CPFSEIDIPv4, session.CPFSEIDIPv6, association.Addr)
-
+	entity := entityAddresses(session.CPFSEIDIPv4, session.CPFSEIDIPv6, association.Addr)
 	additionalIEs := []*ie.IE{
 		ie.NewCause(ie.CauseRequestAccepted),
 	}
@@ -381,9 +359,37 @@ func HandlePfcpSessionModificationRequest(conn *PfcpConnection, msg message.Mess
 	additionalIEs = append(additionalIEs, processUpdatedPDRs(updatedPDRs, cloneIP(defaultN3Address), cloneIP(defaultN9Address))...)
 
 	modResp := message.NewSessionModificationResponse(session.RemoteSEID, req.Sequence(), additionalIEs...)
-	PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(ie.CauseRequestAccepted)).Inc()
+	reply, err := prepareSessionResponse(modResp, &removedURRs, session.LocalSEID, ctx.peer.Addr().Is6())
+	if err != nil {
+		return message.NewSessionModificationResponse(previousSession.RemoteSEID, req.Sequence(), ie.NewCause(ie.CauseSystemFailure)), traced, nil
+	}
+	conn.stageSessionIndex(mutation, association, previousSession, session, entity)
+	mutation.markers = markers
+	if err := mutation.publish(); err != nil {
+		cause, details := publicationFailure(err)
+		return message.NewSessionModificationResponse(previousSession.RemoteSEID, req.Sequence(), append([]*ie.IE{ie.NewCause(cause)}, details...)...), traced, nil
+	}
+	if dropBuffered && session.downlink != nil {
+		session.downlink.generation++ // Checked before publication under stateMu.
+		clear(session.downlink.fars)
+		clear(session.downlink.pending)
+		session.downlink.pending = session.downlink.pending[:0]
+	}
+	markers = nil
 
-	return conn.deferredUsageResponse(ctx, binding, modResp, &removedURRs), traced, nil
+	PfcpMessageRxErrors.WithLabelValues(msg.MessageTypeName(), causeToString(ie.CauseRequestAccepted)).Inc()
+	return reply.committed(ctx, mutation.ready), traced, nil
+}
+
+// A failed journal or undo is a system error unless the publication
+// identified a specific rule or an exhausted pool (TS 29.244 V20.2.0
+// Table 8.2.1-1 and §8.2.80).
+func publicationFailure(err error) (uint8, []*ie.IE) {
+	cause, details := ruleFailureDetails(err)
+	if errors.Is(err, errMutationRollbackFailed) || cause == ie.CauseRuleCreationModificationFailure && len(details) == 0 {
+		return ie.CauseSystemFailure, nil
+	}
+	return cause, details
 }
 
 // ruleFailure identifies a rule that could not be stored or applied.
@@ -483,41 +489,6 @@ func causeToString(cause uint8) string {
 func cloneIP(ip net.IP) net.IP {
 	// A nil address indicates an absent F-TEID family across modifications.
 	return slices.Clone(ip)
-}
-
-func composeFarInfo(far *ie.IE, farInfo ebpf.FarInfo, profile PfcpProfile) (ebpf.FarInfo, error) {
-	var action, outer, marking, destination *ie.IE
-	switch far.Type {
-	case ie.CreateFAR:
-		f, err := far.CreateFAR()
-		if err != nil {
-			return farInfo, err
-		}
-		action = f.ApplyAction
-		if f.ForwardingParameters != nil {
-			forward, err := f.ForwardingParameters.ForwardingParameters()
-			if err != nil {
-				return farInfo, err
-			}
-			outer, marking, destination = forward.OuterHeaderCreation, forward.TransportLevelMarking, forward.DestinationInterface
-		}
-	case ie.UpdateFAR:
-		f, err := far.UpdateFAR()
-		if err != nil {
-			return farInfo, err
-		}
-		action = f.ApplyAction
-		if f.UpdateForwardingParameters != nil {
-			forward, err := f.UpdateForwardingParameters.UpdateForwardingParameters()
-			if err != nil {
-				return farInfo, err
-			}
-			outer, marking, destination = forward.OuterHeaderCreation, forward.TransportLevelMarking, forward.DestinationInterface
-		}
-	default:
-		return farInfo, &ie.InvalidTypeError{Type: far.Type}
-	}
-	return (*ruleViews)(nil).composeDecodedFarInfo(far.Type, action, outer, marking, destination, farInfo, profile)
 }
 
 func (views *ruleViews) composeDecodedFarInfo(farType ie.IEType, action, outer, marking, destination *ie.IE, farInfo ebpf.FarInfo, profile PfcpProfile) (ebpf.FarInfo, error) {
@@ -806,28 +777,9 @@ func processDeletionRequestRules(
 	for urrID, urr := range session.URRs {
 		operationPool.AddRule(ie.RuleIDTypeURR, urrID, Operation{
 			Detach: func() error { return mapOperations.DetachRule(3, urr.GlobalId) },
-			Retire: func(urrID uint32, urr SUrrInfo) func() error {
-				return func() error {
-					collect := deletedURRs.detach(urrID, urr)
-					return deferUsage(mapOperations, urr.GlobalId, func(data ebpf.UrrInfo) {
-
-						uplink, downlink := collect(data)
-						deletionReportIEs := append([]*ie.IE{
-							ie.NewURRID(urrID),
-							conn.profile.URSEQN(urr.ReportSeqNumber),
-							ie.NewUsageReportTrigger(0, 1<<3, 0),
-							// TS 29.244 V20.2.0 table 7.5.7.2-1.
-							ie.NewStartTime(urr.measurementStart()),
-							ie.NewEndTime(time.Now()),
-							ie.NewVolumeMeasurement(0x7, uplink+downlink, uplink, downlink, 0, 0, 0),
-						}, conn.profile.UsageReportDeletionVendorIEs()...)
-						report := ie.NewUsageReportWithinSessionDeletionResponse(deletionReportIEs...)
-
-						deletedURRs.reports = append(deletedURRs.reports, report)
-
-					})
-				}
-			}(urrID, urr),
+			Retire: func() error {
+				return deferUsage(mapOperations, urr.GlobalId, deletedURRs.report(conn.profile, urrID, urr, true))
+			},
 		})
 	}
 }
@@ -1441,25 +1393,7 @@ func removeURRs(
 		operationPool.AddRule(ie.RuleIDTypeURR, urrID, Operation{
 			Detach: func() error { return mapOperations.DetachRule(3, oldUrr.GlobalId) },
 			Retire: func() error {
-				collect := removedURRs.detach(urrID, oldUrr)
-				return deferUsage(mapOperations, oldUrr.GlobalId, func(newReport ebpf.UrrInfo) {
-					uplink, downlink := collect(newReport)
-					report := ie.NewUsageReportWithinSessionModificationResponse(
-						ie.NewURRID(urrID),
-						profile.URSEQN(oldUrr.ReportSeqNumber),
-						ie.NewUsageReportTrigger([]uint8{0, 1 << 3, 0}...),
-						// TS 29.244 V20.2.0 table 7.5.5.2-1.
-						ie.NewStartTime(oldUrr.measurementStart()),
-						ie.NewEndTime(time.Now()),
-						ie.NewVolumeMeasurement(0x7,
-							uplink+downlink,
-							uplink,
-							downlink,
-							0, 0, 0),
-					)
-
-					removedURRs.reports = append(removedURRs.reports, report)
-				})
+				return deferUsage(mapOperations, oldUrr.GlobalId, removedURRs.report(profile, urrID, oldUrr, false))
 			},
 		})
 	}

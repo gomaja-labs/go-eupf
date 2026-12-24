@@ -81,7 +81,7 @@ func TestRuleJournalRestoresEveryFailureStep(t *testing.T) {
 				if applyErr = operation(); applyErr != nil {
 					break
 				}
-				if applyErr = tx.publishPDRs(); applyErr != nil {
+				if applyErr = tx.flushPDRs(); applyErr != nil {
 					break
 				}
 			}
@@ -349,7 +349,7 @@ func TestRollbackGraceConcurrentSyncAndShutdown(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		g.mu.Lock()
-		queued := len(g.pending) > 0 && g.pending[len(g.pending)-1].done != nil
+		queued := g.lastPending != nil && g.lastPending.done != nil
 		g.mu.Unlock()
 		if queued {
 			break
@@ -379,5 +379,33 @@ func TestRollbackGraceConcurrentSyncAndShutdown(t *testing.T) {
 		}
 	default:
 		t.Fatal("shutdown returned before rollback retirement")
+	}
+}
+
+func TestBucketShortageBeforeFirstPublication(t *testing.T) {
+	b := loadDatapath(t)
+	if err := b.SynchronizeRules(); err != nil {
+		t.Fatal(err)
+	}
+	controller, err := b.BeginRuleTransaction(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx := controller.(*ruleTransaction)
+	defer func() { _ = tx.Rollback() }()
+	// Leave just one slot for two new keys.
+	b.bucketIDs.bitmap.RemoveRange(0, uint64(b.bucketIDs.maxSize-1))
+	tx.capacityDeadline = time.Now().Add(-time.Second)
+	for _, key := range []uint32{11, 12} {
+		if err := tx.PutPdrUplink(key, PdrInfo{PdrID: key, FarId: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); !errors.Is(err, ErrRuleCapacity) {
+		t.Fatalf("capacity fault: %v", err)
+	}
+	var index IpEntrypointPdrIndex
+	if err := b.PdrMapTeidIp4.Lookup(uint32(11), &index); !isKeyAbsent(err) {
+		t.Fatalf("published before reserving both slots: %v", err)
 	}
 }

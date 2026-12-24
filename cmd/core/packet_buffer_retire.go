@@ -76,9 +76,9 @@ func (conn *PfcpConnection) detachBufferGuard(owner *bufferOwner, cycle *bufferC
 	far := after.FARs[cycle.farID]
 	oldSlot := far.GlobalId
 	far.FarInfo.BufferSessionID, far.FarInfo.BufferCookie, far.FarInfo.BufferLane = 0, 0, 0
-	start, finish := conn.prepareSessionMutation(after, updateSessionMutation, true)
-	defer func() { result = errors.Join(result, finish(false)) }()
-	if err := start(); err != nil {
+	mutation := conn.prepareSessionMutation(after, updateSessionMutation, true)
+	defer func() { result = errors.Join(result, mutation.rollback()) }()
+	if err := mutation.start(); err != nil {
 		if isRecoverableDetachError(err) {
 			cycle.detachRetryAt = time.Now().Add(100 * time.Millisecond)
 			return nil
@@ -94,7 +94,7 @@ func (conn *PfcpConnection) detachBufferGuard(owner *bufferOwner, cycle *bufferC
 	if err != nil {
 		// No replacement has been published. The existing guard already
 		// forwards packets and the draining cycle stays on the work list.
-		// A failed rollback still propagates through finish(false).
+		// A failed rollback still propagates through mutation.rollback().
 		if isRecoverableDetachError(err) {
 			cycle.detachRetryAt = time.Now().Add(100 * time.Millisecond)
 			return nil
@@ -115,7 +115,7 @@ func (conn *PfcpConnection) detachBufferGuard(owner *bufferOwner, cycle *bufferC
 	if err := conn.bindSessionReplies(after); err != nil {
 		return err
 	}
-	if err := finish(true); err != nil {
+	if err := mutation.publish(); err != nil {
 		// Commit can exhaust PDR bucket capacity before publishing the
 		// replacement. When rollback succeeded, keep the active forwarding
 		// guard intact and retry detachment without failing supervision.

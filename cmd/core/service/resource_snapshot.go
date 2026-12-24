@@ -65,21 +65,21 @@ func (journal *ReservationJournal) View() *ResourceManager { return journal.view
 // Commit publishes the session's active references, returning deferred release
 // work. Reclaim is idempotent; lease generations prevent a late callback from
 // freeing an identifier that has since been allocated again.
-func (journal *ReservationJournal) Commit() func() error {
+func (journal *ReservationJournal) Commit() func() {
 	return journal.publish(false)
 }
 
 // Rollback restores active references and returns the new reservations for
 // deferred reclamation if the failed transaction published any rule pointers.
-func (journal *ReservationJournal) Rollback() func() error { return journal.publish(true) }
-func (journal *ReservationJournal) publish(rollback bool) func() error {
+func (journal *ReservationJournal) Rollback() func() { return journal.publish(true) }
+func (journal *ReservationJournal) publish(rollback bool) func() {
 	if journal.unchanged {
 		return nil
 	}
 	owner := journal.owner
 	var reclaim []func()
 	if journal.manager == nil {
-		return func() error { return nil }
+		return nil
 	}
 	if pool := journal.manager.FTEIDM; pool != nil {
 		active := journal.view.FTEIDM.busyTEIDs[owner]
@@ -179,11 +179,10 @@ func (journal *ReservationJournal) publish(rollback bool) func() error {
 	if len(reclaim) == 0 {
 		return nil
 	}
-	return func() error {
+	return func() {
 		for _, release := range reclaim {
 			release()
 		}
-		return nil
 	}
 }
 

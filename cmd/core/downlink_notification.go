@@ -85,7 +85,8 @@ func (conn *PfcpConnection) noteDownlinkPacketLocked(session *Session, farID uin
 	if flow.cookie != record.Cookie {
 		flow = downlinkFARState{cookie: record.Cookie, epoch: 1, bar: associated}
 	} else if flow.bar != associated {
-		if !conn.resetDownlinkFAR(&flow) {
+		if err := flow.reset(); err != nil {
+			conn.terminalError = err
 			return
 		}
 		flow.bar = associated
@@ -108,34 +109,49 @@ func (conn *PfcpConnection) noteDownlinkPacketLocked(session *Session, farID uin
 func downlinkBARAssociated(session *Session, far SFarInfo) bool {
 	return session.bar != nil && far.BARID != nil && *far.BARID == session.bar.id
 }
-func (conn *PfcpConnection) resetDownlinkFAR(flow *downlinkFARState) bool {
+func (flow *downlinkFARState) reset() error {
 	if flow.epoch == math.MaxUint64 {
-		conn.terminalError = errors.New("downlink FAR notification epoch exhausted")
-		return false
+		return errors.New("downlink FAR notification epoch exhausted")
 	}
 	flow.epoch++
 	flow.flows, flow.absent = 0, false
-	return true
+	return nil
 }
-func (conn *PfcpConnection) resetBARNotifications(session *Session) {
+func (conn *PfcpConnection) resetBARNotifications(session *Session, journal bufferJournal) error {
 	state := session.downlink
+	reset := func(id uint32, cycle *bufferCycle) error {
+		if journal != nil {
+			return journal.JournalBufferControl(ebpf.BufferCommand{SessionID: session.LocalSEID, Cookie: cycle.cookie, Lane: cycle.lane, Operation: 10})
+		}
+		conn.resetKernelNotice(session, id, cycle.cookie, 10, 0)
+		return nil
+	}
 	if session.buffers != nil {
 		for id, cycle := range session.buffers.cycles {
 			if downlinkBARAssociated(session, session.FARs[id]) {
-				conn.resetKernelNotice(session, id, cycle.cookie, 10, 0)
+				if err := reset(id, cycle); err != nil {
+					return err
+				}
 			}
 		}
 	}
 	for id, flow := range state.fars {
 		if flow.bar {
-			conn.resetKernelNotice(session, id, flow.cookie, 10, 0)
-			if !conn.resetDownlinkFAR(&flow) {
-				state.stopped = true
+			// A removed BAR can still have a notice on a draining lane.
+			cycle := noticeCycle(session, id, flow.cookie)
+			if cycle != nil && (session.buffers.cycles[id] != cycle || !downlinkBARAssociated(session, session.FARs[id])) {
+				if err := reset(id, cycle); err != nil {
+					return err
+				}
+			}
+			if err := flow.reset(); err != nil {
+				return err
 			}
 			state.fars[id] = flow
 		}
 	}
 	conn.clearBARPending(state)
+	return nil
 }
 func (conn *PfcpConnection) clearBARPending(state *downlinkNotifications) {
 	kept := state.pending[:0]
@@ -160,20 +176,34 @@ func markSuppressionEnd(state *downlinkNotifications, now time.Time) {
 // TS 29.244 V20.2.0 clause 5.2.4.2: extended buffering suppresses
 // further notifications unless EDBNC is supported, which is not advertised.
 func (conn *PfcpConnection) applyDownlinkDurationLocked(session *Session, now time.Time) {
-	state := session.downlink
-	if state == nil {
+	if session.downlink == nil {
 		return
 	}
-	defer conn.watchDownlinkSession(session)
+	if err := conn.updateDownlinkDuration(session, now, nil); err != nil {
+		session.downlink.stopped = true
+		conn.terminalError = err
+	}
+	conn.watchDownlinkSession(session)
+}
+
+// During mutation this operates on a private copy and journals kernel changes.
+// Outside a transaction the endpoint timer owns the live notification state.
+func (conn *PfcpConnection) updateDownlinkDuration(session *Session, now time.Time, journal bufferJournal) error {
+	state := session.downlink
+	if state == nil {
+		return nil
+	}
 	if session.bar == nil {
 		if state.durationRevision != 0 || state.infinite || !state.extendedUntil.IsZero() {
 			markSuppressionEnd(state, now)
-			conn.resetBARNotifications(session)
+			if err := conn.resetBARNotifications(session, journal); err != nil {
+				return err
+			}
 			state.durationRevision = 0
 			state.extendedUntil = time.Time{}
 			state.infinite = false
 		}
-		return
+		return nil
 	}
 	if state.durationRevision != session.bar.durationRevision {
 		wasActive := state.infinite || !state.extendedUntil.IsZero()
@@ -190,37 +220,41 @@ func (conn *PfcpConnection) applyDownlinkDurationLocked(session *Session, now ti
 			}
 			conn.clearBARPending(state)
 		} else if wasActive || session.bar.durationPresent {
-			conn.endDownlinkDurationLocked(session, now)
+			return conn.endDownlinkDuration(session, now, journal)
 		}
 	}
 	if !state.extendedUntil.IsZero() && !now.Before(state.extendedUntil) {
-		conn.endDownlinkDurationLocked(session, now)
+		return conn.endDownlinkDuration(session, now, journal)
 	}
+	return nil
 }
 
 // Stop applying and remove the extended-only parameters when buffering ends;
 // a later first eligible packet may notify again (clause 5.2.4.2).
-func (conn *PfcpConnection) endDownlinkDurationLocked(session *Session, now time.Time) {
+func (conn *PfcpConnection) endDownlinkDuration(session *Session, now time.Time, journal bufferJournal) error {
 	state := session.downlink
 	markSuppressionEnd(state, now)
-	conn.resetBARNotifications(session)
+	if err := conn.resetBARNotifications(session, journal); err != nil {
+		return err
+	}
 	state.extendedUntil = time.Time{}
 	state.infinite = false
 	if session.bar == nil {
 		state.durationRevision = 0
-		return
+		return nil
 	}
 	if !session.bar.durationPresent && !session.bar.dlPacketCountPresent {
 		state.durationRevision = session.bar.durationRevision
-		return
+		return nil
 	}
 	bar := *session.bar
 	bar.duration, bar.durationPresent = 0, false
 	bar.dlPacketCount, bar.dlPacketCountPresent = 0, false
 	if err := storeBAR(session, &bar, true); err != nil {
-		conn.terminalError = err
+		return err
 	}
 	state.durationRevision = session.bar.durationRevision
+	return nil
 }
 
 // One endpoint service loop admits reports; network writes happen after stateMu
@@ -347,18 +381,25 @@ func (conn *PfcpConnection) advanceDownlinkGenerationLocked(state *downlinkNotif
 	state.generation++
 }
 
+func noticeCycle(session *Session, farID uint32, cookie uint64) *bufferCycle {
+	if session.buffers != nil {
+		for _, cycle := range session.buffers.owner.cycles {
+			if cycle != nil && cycle.farID == farID && cycle.cookie == cookie && !cycle.canceled {
+				return cycle
+			}
+		}
+	}
+	return nil
+}
+
 func (conn *PfcpConnection) resetKernelNotice(session *Session, farID uint32, cookie uint64, operation uint32, sequence uint64) {
-	if conn.packetBuffers == nil || session.buffers == nil {
+	if conn.packetBuffers == nil {
 		return
 	}
-	for _, cycle := range session.buffers.owner.cycles {
-		if cycle == nil || cycle.farID != farID || cycle.cookie != cookie || cycle.canceled {
-			continue
-		}
+	if cycle := noticeCycle(session, farID, cookie); cycle != nil {
 		if _, err := conn.packetBuffers.plane.BufferControl(ebpf.BufferCommand{SessionID: session.LocalSEID, Cookie: cookie, Lane: cycle.lane, Operation: operation, Sequence: sequence}); err != nil {
 			conn.packetBuffers.fail(err)
 		}
-		return
 	}
 }
 

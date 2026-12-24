@@ -38,7 +38,7 @@ type ruleTransaction struct {
 	finished               bool
 	beforeWrite            func() error
 	resourceReclaim        func() error
-	usagePending           bool
+	usage                  []func()
 	completion             chan error
 	expectedPDRs           []PDRKey
 	pdrs                   map[pdrMutationKey]*pdrMutation
@@ -64,36 +64,6 @@ func (b *BpfObjects) BeginRuleTransaction(sessionID uint64) (RuleTransaction, er
 	return &ruleTransaction{ForwardingPlaneController: b, objects: b, sessionID: sessionID}, nil
 }
 
-func journalRule[T any](tx *ruleTransaction, m *cilium.Map, key interface{}, change func() error) error {
-	var previous T
-	err := m.Lookup(key, &previous)
-	present := err == nil
-	if err != nil && !isKeyAbsent(err) {
-		return err
-	}
-	if tx.beforeWrite != nil {
-		if err := tx.beforeWrite(); err != nil {
-			return err
-		}
-	}
-	if err := change(); err != nil {
-		return err
-	}
-	tx.undo = append(tx.undo, func() error {
-		var err error
-		if present {
-			err = m.Put(key, &previous)
-		} else {
-			err = m.Delete(key)
-			if isKeyAbsent(err) {
-				err = nil
-			}
-		}
-		return err
-	})
-	return nil
-}
-
 func (tx *ruleTransaction) Commit() error {
 	if tx.finished {
 		return fmt.Errorf("rule transaction already finished")
@@ -101,11 +71,38 @@ func (tx *ruleTransaction) Commit() error {
 	if err := tx.checkLiveVersionCapacity(); err != nil {
 		return err
 	}
+	if err := tx.preparePDRs(); err != nil {
+		return err
+	}
+	work := tx.prepareReclamation()
 	if err := tx.publishPDRs(); err != nil {
 		return err
 	}
+
+	// TS 29.244 V20.2.0 §§6.3.2.3, 6.3.3.3. This is the commit point.
+	// No later failure can reject these rules or reattach an old counter.
 	tx.commitLiveVersions()
-	work := append([]func() error(nil), tx.retired...)
+	if work != nil {
+		if tx.graced && !tx.dirty {
+			work.graced = true
+			work.collectUsage()
+			if err := work.reclaim(); err != nil {
+				tx.objects.grace.enqueuePrepared(work)
+			}
+		} else {
+			tx.objects.grace.enqueuePrepared(work)
+		}
+	}
+	tx.finished = true
+	for _, entries := range tx.reusablePDRImages {
+		tx.objects.recyclePDRImage(entries)
+	}
+	tx.objects.ruleMutex.Unlock()
+	return nil
+}
+
+func (tx *ruleTransaction) prepareReclamation() *graceWork {
+	work := tx.retired
 	if tx.resourceReclaim != nil {
 		work = append(work, tx.resourceReclaim)
 	}
@@ -120,37 +117,24 @@ func (tx *ruleTransaction) Commit() error {
 	if tx.bufferGrace != nil {
 		work = append(work, tx.finishBufferGrace)
 	}
-	if len(work) > 0 || tx.retiredKey || tx.usagePending {
-		if tx.usagePending {
-			tx.completion = make(chan error, 1)
-		}
-		index := 0
-		reclaim := func() error {
-			for index < len(work) {
-				if err := work[index](); err != nil {
-					return err
-				}
-				index++
-			}
-			return nil
-		}
-		if tx.graced && !tx.dirty {
-			if err := reclaim(); err != nil {
-				tx.objects.grace.enqueue(graceWork{sessionID: tx.sessionID, reclaim: reclaim, graced: true, done: tx.completion})
-			} else if tx.completion != nil {
-				tx.completion <- nil
-			}
-		} else {
-			tx.objects.grace.enqueue(graceWork{sessionID: tx.sessionID, reclaim: reclaim, done: tx.completion})
-		}
+	if len(work) == 0 && !tx.retiredKey && len(tx.usage) == 0 {
+		return nil
 	}
-	tx.finished = true
-	for _, entries := range tx.reusablePDRImages {
-		tx.objects.recyclePDRImage(entries)
+	if len(tx.usage) != 0 {
+		tx.completion = make(chan error, 1)
 	}
-	tx.objects.ruleMutex.Unlock()
-	return nil
+	index := 0
+	return &graceWork{sessionID: tx.sessionID, usage: tx.usage, done: tx.completion, reclaim: func() error {
+		for index < len(work) {
+			if err := work[index](); err != nil {
+				return err
+			}
+			index++
+		}
+		return nil
+	}}
 }
+
 func (tx *ruleTransaction) Rollback() error {
 	if tx.finished {
 		return nil
@@ -180,8 +164,12 @@ func (tx *ruleTransaction) Rollback() error {
 		if err := clearInitializedRules[IpEntrypointQerInfo](b.QerMap, tx.allocatedQER, tx.newQER); err != nil {
 			return err
 		}
-		if err := clearInitializedRules[IpEntrypointUrrInfo](b.UrrMap, tx.allocatedURR, tx.newURR); err != nil {
-			return err
+		for _, id := range tx.allocatedURR {
+			if !tx.newURR[id] {
+				if err := b.ResetUrr(id); err != nil {
+					return err
+				}
+			}
 		}
 
 		if tx.resourceReclaim != nil {
@@ -240,24 +228,18 @@ func (tx *ruleTransaction) UsageCompletion() <-chan error { return tx.completion
 // DeferUsage reads and frees a detached counter after every old reader returns.
 // The callback writes only private response data, never live session state.
 func (tx *ruleTransaction) DeferUsage(id uint32, report func(UrrInfo)) error {
-	if id == 0 {
-		return fmt.Errorf("reserved URR slot")
+	slot, err := tx.objects.urrMemory.urr(id)
+	if err != nil {
+		return err
 	}
 	// Retirement changes committed live capacity immediately; the counter slot
 	// remains reserved until its final usage has been read after rule grace.
 	tx.removedVersions[2] = appendVersionRemoval(tx.removedVersions[2], id)
-	tx.usagePending = true
-	tx.retired = append(tx.retired, func() error {
-		counters, err := tx.objects.GetUrr(id)
-		if err != nil {
-			return err
-		}
-		if err := tx.objects.UrrMap.Put(id, &IpEntrypointUrrInfo{}); err != nil {
-			return err
-		}
+	tx.usage = append(tx.usage, func() {
+		counters := slot.load()
+		slot.store(UrrInfo{})
 		report(counters)
 		tx.objects.ReleaseURR(id)
-		return nil
 	})
 	return nil
 }
@@ -340,8 +322,7 @@ func (tx *ruleTransaction) NewUrr(info UrrInfo) (uint32, error) {
 	if err != nil {
 		return 0, err
 	}
-	value := IpEntrypointUrrInfo{Ul: info.UplinkVolume, Dl: info.DownlinkVolume}
-	if err := initializeRule(tx, tx.objects.UrrMap, id, &value, tx.newURR); err != nil {
+	if err := tx.initializeUrr(id, info); err != nil {
 		return 0, err
 	}
 	return id, nil
@@ -372,9 +353,24 @@ func (tx *ruleTransaction) UpdateQer(id uint32, info QerInfo) error {
 	}
 	return initializeRule(tx, tx.objects.QerMap, id, &value, tx.newQER)
 }
+func (tx *ruleTransaction) initializeUrr(id uint32, info UrrInfo) error {
+	slot, err := tx.objects.urrMemory.urr(id)
+	if err != nil {
+		return err
+	}
+	if tx.beforeWrite != nil {
+		if err := tx.beforeWrite(); err != nil {
+			return err
+		}
+	}
+	slot.store(info)
+	tx.newURR[id] = false
+	return nil
+}
+
 func (tx *ruleTransaction) UpdateUrr(id uint32, info UrrInfo) error {
 	if tx.newURR[id] {
-		return initializeRule(tx, tx.objects.UrrMap, id, &IpEntrypointUrrInfo{}, tx.newURR)
+		return tx.initializeUrr(id, UrrInfo{})
 	}
 	// Configuration is held in the control plane, never in live counters.
 	return tx.objects.UpdateUrr(id, info)
@@ -455,11 +451,7 @@ func (tx *ruleTransaction) DeleteUrr(id uint32) (UrrInfo, error) {
 	if err := tx.detach(3, id); err != nil {
 		return UrrInfo{}, err
 	}
-	result, err := tx.GetUrr(id)
-	if err != nil {
-		return UrrInfo{}, err
-	}
-	err = journalRule[IpEntrypointUrrInfo](tx, tx.objects.UrrMap, id, func() error { return tx.objects.UrrMap.Put(id, &IpEntrypointUrrInfo{}) })
+	result, err := tx.resetUrr(id)
 	if err == nil {
 		tx.removedVersions[2] = appendVersionRemoval(tx.removedVersions[2], id)
 		tx.releases = append(tx.releases, func() { tx.objects.ReleaseURR(id) })
@@ -566,14 +558,40 @@ func (tx *ruleTransaction) GetNextURR() (uint32, error) {
 func (b *BpfObjects) LockRuleSnapshot() func() { b.ruleMutex.Lock(); return b.ruleMutex.Unlock }
 
 func (tx *ruleTransaction) ResetUrr(id uint32) error {
-	if err := tx.synchronize(); err != nil {
-		return err
-	}
-	return journalRule[IpEntrypointUrrInfo](tx, tx.objects.UrrMap, id, func() error { return tx.objects.ResetUrr(id) })
+	_, err := tx.resetUrr(id)
+	return err
 }
 
+// Synchronous callers can undo a reset. PFCP uses DeferUsage instead.
+func (tx *ruleTransaction) resetUrr(id uint32) (UrrInfo, error) {
+	slot, err := tx.objects.urrMemory.urr(id)
+	if err != nil {
+		return UrrInfo{}, err
+	}
+	if err := tx.synchronize(); err != nil {
+		return UrrInfo{}, err
+	}
+	if tx.beforeWrite != nil {
+		if err := tx.beforeWrite(); err != nil {
+			return UrrInfo{}, err
+		}
+	}
+	old := slot.load()
+	tx.undo = append(tx.undo, func() error { slot.store(old); return nil })
+	slot.store(UrrInfo{})
+	return old, nil
+}
+
+// Explicit synchronous map operations can flush a reversible journal.
+// PFCP uses DeferUsage, so only Commit publishes its prepared descriptors.
+func (tx *ruleTransaction) flushPDRs() error {
+	if err := tx.preparePDRs(); err != nil {
+		return err
+	}
+	return tx.publishPDRs()
+}
 func (tx *ruleTransaction) synchronize() error {
-	if err := tx.publishPDRs(); err != nil {
+	if err := tx.flushPDRs(); err != nil {
 		return err
 	}
 	if tx.graced && !tx.dirty {

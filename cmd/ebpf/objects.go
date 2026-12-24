@@ -35,12 +35,11 @@ import (
 //go:generate go tool bpf2go -tags linux,!mips,!mips64,!ppc64,!s390x -target bpf N6Entrypoint 	xdp/n6_entrypoint.c -- -I. -O2 -Wall
 
 type BpfObjects struct {
-	activityMutex                    sync.RWMutex
-	activityMemory                   *ebpf.Memory
-	activityIDs                      *IdTracker
-	renderMutex                      sync.Mutex
-	prepareDone, prepareStop         chan struct{}
-	prepareError                     error
+	activityMutex  sync.RWMutex
+	activityMemory *ebpf.Memory
+	activityIDs    *IdTracker
+	renderMutex    sync.Mutex
+	bufferPreparation
 	renderCollection                 *ebpf.Collection
 	admissionCollection              *ebpf.Collection
 	controllerCollection             *ebpf.Collection
@@ -65,6 +64,8 @@ type BpfObjects struct {
 	ruleImages              map[pdrMutationKey]pdrImage
 	freePDRImages           [][]IpEntrypointPdrEntry // ruleMutex owns retired Go slices.
 	bucketMemory, farMemory *sharedRuleMemory
+	urrMemory               *sharedRuleMemory
+	urrMemoryMu             sync.RWMutex // Exclude non-transactional readers during unmap.
 	// ruleMutex serializes the synchronous map writes that borrow this buffer.
 	publicationBucket IpEntrypointPdrBucket
 	rulePoison        error
@@ -232,6 +233,10 @@ func (bpfObjects *BpfObjects) Load() error {
 	if err != nil {
 		return fmt.Errorf("map FAR storage: %w", err)
 	}
+	bpfObjects.urrMemory, err = newSharedRuleMemory(bpfObjects.UrrMap, unsafe.Sizeof(IpEntrypointUrrInfo{}))
+	if err != nil {
+		return fmt.Errorf("map URR counters: %w", err)
+	}
 	bpfObjects.grace, err = newRuleGrace()
 	if err != nil {
 		return err
@@ -273,10 +278,7 @@ func (bpfObjects *BpfObjects) Close() error {
 	}
 	bpfObjects.renderMutex.Lock()
 	bpfObjects.renderClosed = true
-	if bpfObjects.prepareStop != nil {
-		close(bpfObjects.prepareStop)
-		bpfObjects.prepareStop = nil
-	}
+	bpfObjects.stopPreparationLocked()
 	for _, program := range []*ebpf.Program{bpfObjects.initialEntrypoint, bpfObjects.initialRouter} {
 		if program != nil {
 			err = errors.Join(err, program.Close())
@@ -305,6 +307,11 @@ func (bpfObjects *BpfObjects) Close() error {
 	bpfObjects.renderMutex.Unlock()
 	bpfObjects.activityMutex.Lock()
 	defer bpfObjects.activityMutex.Unlock()
+	// Grace has drained all callbacks that hold mapped counter pointers.
+	bpfObjects.urrMemoryMu.Lock()
+	err = errors.Join(err, bpfObjects.urrMemory.close())
+	bpfObjects.urrMemory = nil
+	bpfObjects.urrMemoryMu.Unlock()
 	err = errors.Join(err, bpfObjects.bucketMemory.close(), bpfObjects.farMemory.close())
 	bpfObjects.bucketMemory, bpfObjects.farMemory = nil, nil
 	bpfObjects.activityMemory = nil

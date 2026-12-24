@@ -30,10 +30,10 @@ func TestCapacityWaitersShareOnePendingBarrier(t *testing.T) {
 	<-entered
 	wait.Wait()
 	g.mu.Lock()
-	pending, ready := len(g.pending), g.capacityReady
+	onePending, ready := g.firstPending != nil && g.firstPending == g.lastPending, g.capacityReady
 	g.mu.Unlock()
-	if pending > 1 || ready == nil {
-		t.Fatalf("timed-out requests retained separate barriers: pending=%d", pending)
+	if !onePending || ready == nil {
+		t.Fatal("timed-out requests did not share one pending barrier")
 	}
 	unblock()
 	select {
@@ -50,7 +50,7 @@ func TestCapacityWaitPreservesRecoveryFailureAndExpiredBudget(t *testing.T) {
 		t.Fatalf("recovery failure became resource exhaustion: %v", err)
 	}
 	g.err = nil
-	if err := g.waitForCapacity(time.Now().Add(-time.Millisecond)); !errors.Is(err, ErrRuleCapacity) || len(g.pending) != 0 {
+	if err := g.waitForCapacity(time.Now().Add(-time.Millisecond)); !errors.Is(err, ErrRuleCapacity) || g.firstPending != nil {
 		t.Fatal("expired budget enqueued another barrier")
 	}
 }

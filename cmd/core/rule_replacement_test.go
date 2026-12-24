@@ -100,6 +100,41 @@ func TestUpdatedRulesReplaceSlotsAndRebindEveryPDR(t *testing.T) {
 
 }
 
+func composeFarInfo(far *ie.IE, farInfo ebpf.FarInfo, profile PfcpProfile) (ebpf.FarInfo, error) {
+	var action, outer, marking, destination *ie.IE
+	switch far.Type {
+	case ie.CreateFAR:
+		f, err := far.CreateFAR()
+		if err != nil {
+			return farInfo, err
+		}
+		action = f.ApplyAction
+		if f.ForwardingParameters != nil {
+			forward, err := f.ForwardingParameters.ForwardingParameters()
+			if err != nil {
+				return farInfo, err
+			}
+			outer, marking, destination = forward.OuterHeaderCreation, forward.TransportLevelMarking, forward.DestinationInterface
+		}
+	case ie.UpdateFAR:
+		f, err := far.UpdateFAR()
+		if err != nil {
+			return farInfo, err
+		}
+		action = f.ApplyAction
+		if f.UpdateForwardingParameters != nil {
+			forward, err := f.UpdateForwardingParameters.UpdateForwardingParameters()
+			if err != nil {
+				return farInfo, err
+			}
+			outer, marking, destination = forward.OuterHeaderCreation, forward.TransportLevelMarking, forward.DestinationInterface
+		}
+	default:
+		return farInfo, &ie.InvalidTypeError{Type: far.Type}
+	}
+	return (*ruleViews)(nil).composeDecodedFarInfo(far.Type, action, outer, marking, destination, farInfo, profile)
+}
+
 func TestComposeFARRetainsDestinationInterface(t *testing.T) {
 	far, err := composeFarInfo(ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(2), ie.NewForwardingParameters(ie.NewDestinationInterface(ie.DstInterfaceCPFunction))), ebpf.FarInfo{}, DefaultProfile{})
 	if err != nil {

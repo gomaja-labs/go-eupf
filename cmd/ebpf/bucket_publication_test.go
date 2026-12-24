@@ -85,7 +85,7 @@ func TestPDRImageRollbackRetainsOtherEntries(t *testing.T) {
 	if err := tx.DeletePdrUplink(10, 0, 2); err != nil {
 		t.Fatal(err)
 	}
-	if err := tx.publishPDRs(); err != nil {
+	if err := tx.flushPDRs(); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Rollback(); err != nil {
@@ -150,7 +150,7 @@ func TestRollbackKeepsNewConfigurationsUntilGrace(t *testing.T) {
 	if err := tx.PutPdrUplink(10, PdrInfo{PdrID: 1, FarId: far, QerIDs: []uint32{qer}, UrrIDs: []uint32{urr}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := tx.publishPDRs(); err != nil {
+	if err := tx.flushPDRs(); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Rollback(); err != nil {
@@ -251,7 +251,7 @@ func TestPDRImageRollbackPreservesNotificationState(t *testing.T) {
 	if err := tx.PutPdrDownlink(ip, info); err != nil {
 		t.Fatal(err)
 	}
-	if err := tx.publishPDRs(); err != nil {
+	if err := tx.flushPDRs(); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Rollback(); err != nil {

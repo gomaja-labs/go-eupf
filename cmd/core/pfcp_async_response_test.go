@@ -332,20 +332,43 @@ func TestPendingModificationCannotReplaceAnotherOutcome(t *testing.T) {
 }
 
 func TestDeferredFailureDuringEndpointUpdate(t *testing.T) {
-	conn, cp, tx, _, _ := pendingModification(t)
+	conn, cp, tx, wire, key := pendingModification(t)
+	original := conn.transport.responses[key]
 	done := pendingDone(t, conn)
+	failures := conn.Failures()
+	fault := errors.New("terminal RCU barrier failure")
 	// Wake the responder while the writer holds stateMu, immediately
 	// before publishing the Node ID. Only the lock orders the two accesses.
 	err := conn.updateEndpoint(conn.GetLocalAddr(), "127.0.0.2", nil, func() error {
-		tx.ready <- errors.New("final counter read failed")
+		tx.ready <- fault
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	waitUsage(t, done)
-	if reply := identityRead(t, cp); reply.Sequence() != 2 || pipelineCause(t, reply) != ie.CauseSystemFailure {
-		t.Fatal("deferred failure lost its transaction")
+	conn.serviceTransactions(time.Now().Add(2 * time.Minute))
+	conn.Handle(wire, cp.LocalAddr().(*net.UDPAddr))
+	if reply := pipelineRead(t, cp, 30*time.Millisecond); reply != nil {
+		t.Error("committed modification sent a negative response or replay")
+	}
+	if conn.transport.responses[key] != original || original.pending == nil || original.wire != nil || original.size != responseReservation {
+		t.Error("terminal failure completed or released the in-progress reservation")
+	}
+	if _, found := conn.associationByID("async.example").Sessions[11].URRs[9]; found {
+		t.Error("grace failure undid committed URR removal")
+	}
+	select {
+	case err := <-failures:
+		if !errors.Is(err, fault) || !errors.Is(conn.FatalError(), fault) {
+			t.Fatalf("supervisor got %v, terminal error %v", err, conn.FatalError())
+		}
+	default:
+		t.Fatal("grace failure did not signal shutdown")
+	}
+	conn.Close()
+	if !conn.isClosed() || !errors.Is(conn.FatalError(), fault) {
+		t.Fatal("shutdown lost the terminal error")
 	}
 }
 
@@ -375,7 +398,7 @@ func TestDeferredModificationFollowsCommittedLifetime(t *testing.T) {
 		t.Run(map[bool]string{true: "restart", false: "deleted"}[restart], func(t *testing.T) {
 			const b = "127.0.0.34"
 			stamp := time.Unix(1700000000, 0)
-			conn, cp, tx, _, key := pendingModificationWith(t, func(a *NodeAssociation, _ *RequestContext, req *message.SessionModificationRequest) {
+			conn, cp, tx, wire, key := pendingModificationWith(t, func(a *NodeAssociation, _ *RequestContext, req *message.SessionModificationRequest) {
 				a.recoveries[b] = recoveryEntry{stamp: stamp}
 				req.CPFSEID = ie.NewFSEID(88, net.ParseIP(b), nil)
 			})
@@ -392,15 +415,36 @@ func TestDeferredModificationFollowsCommittedLifetime(t *testing.T) {
 					t.Fatal("restart retained pending response")
 				}
 			} else {
-				sessionLimitExchange(t, conn, cp, message.NewSessionDeletionRequest(11, 9))
+				deletion := sessionLimitExchange(t, conn, cp, message.NewSessionDeletionRequest(11, 9))
+				if cause := pipelineCause(t, deletion); cause != ie.CauseRequestAccepted {
+					t.Fatalf("deletion rejected with cause %d", cause)
+				}
 			}
 			if assoc.Sessions[11] != nil {
 				t.Fatal("session still live")
 			}
 			tx.finish(t)
 			waitUsage(t, done)
-			if conn.transport.responses[key] != nil || pipelineRead(t, cp, 10*time.Millisecond) != nil {
-				t.Fatal("retired session received deferred response")
+			if restart {
+				if conn.transport.responses[key] != nil || pipelineRead(t, cp, 10*time.Millisecond) != nil {
+					t.Fatal("restarted CP received deferred response")
+				}
+				return
+			}
+
+			accepted := readTransaction(t, cp)
+			msg, err := message.Parse(accepted)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reply, ok := msg.(*message.SessionModificationResponse)
+			if !ok || reply.Sequence() != key.sequence || reply.SEID() != 88 ||
+				pipelineCause(t, reply) != ie.CauseRequestAccepted || len(reply.UsageReport) != 1 {
+				t.Fatalf("missing committed modification or final usage after deletion: %v", msg)
+			}
+			conn.Handle(wire, cp.LocalAddr().(*net.UDPAddr))
+			if replay := readTransaction(t, cp); !bytes.Equal(accepted, replay) {
+				t.Fatalf("modification replay after deletion = %x, want %x", replay, accepted)
 			}
 		})
 	}
@@ -539,11 +583,75 @@ func TestPartialReclamationPreservesCarriedDebt(t *testing.T) {
 	tx.callbacks[0](ebpf.UrrInfo{UplinkVolume: 40, DownlinkVolume: 20})
 	tx.ready <- errors.New("second counter unavailable")
 	waitUsage(t, done)
-	if pipelineCause(t, identityRead(t, cp)) != ie.CauseSystemFailure {
-		t.Fatal("missing failure")
+	if pipelineRead(t, cp, 30*time.Millisecond) != nil || conn.FatalError() == nil {
+		t.Error("partially collected deletion must stay silent and stop the UPF")
 	}
 	conn.serviceTransactions(time.Now().Add(2 * time.Minute))
 	if delta := counterValue(t, PfcpUndeliveredUsage) - before; delta != 33+57 || counterValue(t, unavailableUsageCounters)-missing != 1 {
 		t.Fatalf("partial reclamation lost %g octets, want 90 and one unavailable counter", delta)
+	}
+}
+
+// A profile-owned IE becomes unusable at publication. The committed response
+// and its replay must use the previously encoded datagram.
+type commitEncodingPlane struct {
+	MapOperationsMock
+	field *ie.IE
+}
+type commitEncodingTx struct {
+	ebpf.RuleTransaction
+	field *ie.IE
+}
+
+func (p *commitEncodingPlane) BeginRuleTransaction(id uint64) (ebpf.RuleTransaction, error) {
+	tx, err := p.MapOperationsMock.BeginRuleTransaction(id)
+	return &commitEncodingTx{tx, p.field}, err
+}
+func (tx *commitEncodingTx) Commit() error {
+	if err := tx.RuleTransaction.Commit(); err != nil {
+		return err
+	}
+	*tx.field = *ie.NewVendorSpecificIE(1, 1, nil)
+	return nil
+}
+
+type commitEncodingProfile struct {
+	DefaultProfile
+	field *ie.IE
+}
+
+func (p commitEncodingProfile) SessionEstablishmentResponseAdditionalIEs(uint64, net.IP) []*ie.IE {
+	return []*ie.IE{p.field}
+}
+func (p commitEncodingProfile) URSEQN(uint32) *ie.IE { return p.field }
+
+func TestCommittedRepliesUsePreparedEncoding(t *testing.T) {
+	field := ie.NewURSEQN(11)
+	plane := &commitEncodingPlane{field: field}
+	conn := sessionLimitConnection(t, 1, nil, plane)
+	cp := identityPeer(t, "127.0.0.1", 0)
+	identitySetup(t, conn, cp, "commit.example")
+	conn.profile = commitEncodingProfile{field: field}
+	req := sessionLimitRequest("commit.example", 2, 1)
+	req.CreateURR = []*ie.IE{ie.NewCreateURR(ie.NewURRID(1), ie.NewMeasurementMethod(false, true, false), ie.NewReportingTriggers(2, 0, 0), ie.NewVolumeThreshold(1, 1000, 0, 0))}
+	reply := sessionLimitExchange(t, conn, cp, req).(*message.SessionEstablishmentResponse)
+	if pipelineCause(t, reply) != 1 {
+		t.Fatal("committed establishment lost its success")
+	}
+	fseid, _ := reply.UPFSEID.FSEID()
+	assoc := conn.associationByID("commit.example")
+	first := assoc.Sessions[fseid.SEID]
+	if first == nil || first.URRs[1].GlobalId == 0 {
+		t.Fatal("committed session absent")
+	}
+	*field = *ie.NewURSEQN(12)
+	mod := message.NewSessionModificationRequest(fseid.SEID, 3, ie.NewRemoveURR(ie.NewURRID(1)), ie.NewFSEID(99, net.ParseIP("127.0.0.26"), nil))
+	accepted := sessionLimitExchange(t, conn, cp, mod)
+	now := assoc.Sessions[fseid.SEID]
+	if pipelineCause(t, accepted) != 1 || accepted.SEID() != 99 || now == first || now.RemoteSEID != 99 || len(now.URRs) != 0 || conn.sessionBindings[fseid.SEID].current() != now {
+		t.Fatal("published rules and session diverged")
+	}
+	if replay := sessionLimitExchange(t, conn, cp, mod); !bytes.Equal(protocolWire(t, accepted), protocolWire(t, replay)) {
+		t.Fatal("committed response changed on replay")
 	}
 }

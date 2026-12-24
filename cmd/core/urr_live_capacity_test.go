@@ -66,7 +66,7 @@ func TestURRReplacementAtLiveLimit(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if deferred, ok := result.(*usageResponse); ok {
+			if deferred, ok := result.(*sessionResponse); ok {
 				result = deferred.Message
 			}
 			cause, _ := result.(*message.SessionModificationResponse).Cause.Cause()
@@ -147,7 +147,7 @@ func TestSessionDeletionReturnsLiveURRCapacityBeforeReclamation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if deferred, ok := reply.(*usageResponse); ok {
+	if deferred, ok := reply.(*sessionResponse); ok {
 		reply = deferred.Message
 	}
 	if cause, _ := reply.(*message.SessionDeletionResponse).Cause.Cause(); cause != ie.CauseRequestAccepted {

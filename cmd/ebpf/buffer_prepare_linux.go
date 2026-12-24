@@ -11,6 +11,18 @@ import (
 	cilium "github.com/cilium/ebpf"
 )
 
+type bufferPreparation struct {
+	prepareDone, prepareStop chan struct{}
+	prepareError             error
+}
+
+func (p *bufferPreparation) stopPreparationLocked() {
+	if p.prepareStop != nil {
+		close(p.prepareStop)
+		p.prepareStop = nil
+	}
+}
+
 // StartBufferPrograms verifies private forwarding away from PFCP and readiness.
 // It is idempotent; a failure is final for this process. The loader owns duplicate
 // descriptors so Close never waits for verification or closes its inputs.

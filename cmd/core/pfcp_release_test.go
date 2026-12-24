@@ -497,14 +497,14 @@ func TestShutdownDuringSessionMutation(t *testing.T) {
 	conn := newProtocolConnection(t)
 	base := conn.ResourceManager
 	conn.stateMu.Lock()
-	_, finish := conn.prepareSessionMutation(NewSession(11, 77, "", "", false), updateSessionMutation, true)
+	mutation := conn.prepareSessionMutation(NewSession(11, 77, "", "", false), updateSessionMutation, true)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- conn.BeginShutdownContext(ctx) }()
 	err := <-done
 	latched := base.ShuttingDown()
-	rollback := finish(false)
+	rollback := mutation.rollback()
 	conn.stateMu.Unlock()
 	if rollback != nil || !errors.Is(err, context.DeadlineExceeded) || !latched {
 		t.Fatalf("shared latch=%v shutdown=%v rollback=%v", latched, err, rollback)
@@ -515,8 +515,8 @@ func TestShutdownDuringSessionMutation(t *testing.T) {
 	go func() { done <- conn.BeginShutdownContext(t.Context()) }()
 	for range 100 {
 		conn.stateMu.Lock()
-		_, finish := conn.prepareSessionMutation(NewSession(11, 77, "", "", false), updateSessionMutation, true)
-		err := finish(false)
+		mutation := conn.prepareSessionMutation(NewSession(11, 77, "", "", false), updateSessionMutation, true)
+		err := mutation.rollback()
 		conn.stateMu.Unlock()
 		if err != nil {
 			t.Fatal(err)
