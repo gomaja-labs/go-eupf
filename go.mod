@@ -9,7 +9,7 @@ require (
 	github.com/gin-gonic/gin v1.12.0
 	github.com/go-resty/resty/v2 v2.17.2
 	github.com/go-viper/mapstructure/v2 v2.5.0
-	github.com/gomaja-labs/go-pfcp v0.0.0-20261223054907-2bd2797bbaea
+	github.com/gomaja-labs/go-pfcp v0.0.0-20261224105101-3aa1c8d3bf78
 	github.com/gopacket/gopacket v1.7.7
 	github.com/jedib0t/go-pretty/v6 v6.8.3
 	github.com/korylprince/ipnetgen v1.0.1
@@ -50,7 +50,7 @@ require (
 	github.com/go-openapi/swag/typeutils v0.29.2 // indirect
 	github.com/go-openapi/swag/yamlutils v0.29.2 // indirect
 	github.com/goccy/go-yaml v1.19.2 // indirect
-	github.com/gomaja/go-3gpp-identity v0.0.0-20261015070659-866133e946dc // indirect
+	github.com/gomaja/go-3gpp-identity v0.0.0-20261224074428-a959dcb07fa0 // indirect
 	github.com/gomaja/go-tbcd v0.0.0-20261223024501-827883371843 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/mattn/go-colorable v0.1.16 // indirect
